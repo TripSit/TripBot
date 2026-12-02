@@ -39,8 +39,11 @@ export default async function keycloakAuth(
       // website tab outlives the 5-minute access token. That is the caller's problem, not the bot's, so it stays
       // below warn: warn and error are posted to the bot-errors channel. Any other status means Keycloak failed.
       const message = `Auth middleware - Keycloak userinfo failed: ${userInfoRes.status}`;
-      if (userInfoRes.status === 401) log.info(F, message);
-      else log.error(F, message);
+      if (userInfoRes.status === 401) {
+        log.info(F, message);
+      } else {
+        log.error(F, message);
+      }
       res.status(401).json({ error: 'Invalid or expired token' });
       return;
     }

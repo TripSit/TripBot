@@ -1228,11 +1228,15 @@ function getLastMonday(d:Date) {
   return new Date(d);
 }
 
+type BountyType = 'quest' | 'dungeon' | 'raid';
+
 // A bounty is already claimed if the last claim came after its current window opened: the top of this hour for
 // quests, midnight today for dungeons, Monday midnight for raids. These match the reset times rpgBounties shows.
 // Comparing only the hour or the day of the month also matched claims from an earlier day or month.
-function claimedThisWindow(command: 'quest' | 'dungeon' | 'raid', lastClaim: Date | null): boolean {
-  if (!lastClaim) return false;
+function claimedThisWindow(command: BountyType, lastClaim: Date | null): boolean {
+  if (!lastClaim) {
+    return false;
+  }
   const now = new Date();
   const windowStart = {
     quest: new Date(now).setMinutes(0, 0, 0),
@@ -1321,7 +1325,7 @@ export async function rpgBounties(
   // If the command is not null, we need to check the respective reset time
   if (command !== null) {
     const dbKey = `last_${command}`;
-    const lastBounties = personaData[dbKey as 'last_quest' | 'last_dungeon' | 'last_raid'] as Date | null;
+    const lastBounties = personaData[dbKey as 'last_quest' | 'last_dungeon' | 'last_raid'] as Date;
     const timeout = claimedThisWindow(command, lastBounties);
 
     // Including all reset times in the response
