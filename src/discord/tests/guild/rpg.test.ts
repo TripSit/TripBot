@@ -118,6 +118,30 @@ describe('rpg helpers', () => {
         expect(embedOf(await rpgBounties(interactionFor() as never, command)).title).toContain('Success');
       }
     });
+
+    describe('cooldown windows', () => {
+      // A fixed local time, so the result can't depend on the day the suite runs: 14:30 on Wednesday 2 December 2026.
+      // Monday of that week is 30 November.
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date(2026, 11, 2, 14, 30));
+      });
+      afterEach(() => { vi.useRealTimers(); });
+
+      it.each([
+        ['quest', 'earlier this hour', 'Fail', new Date(2026, 11, 2, 14, 5)],
+        ['quest', 'in the previous hour', 'Success', new Date(2026, 11, 2, 13, 59)],
+        ['quest', 'at the same hour yesterday', 'Success', new Date(2026, 11, 1, 14, 10)],
+        ['dungeon', 'earlier today', 'Fail', new Date(2026, 11, 2, 0, 0)],
+        ['dungeon', 'late yesterday', 'Success', new Date(2026, 11, 1, 23, 59)],
+        ['dungeon', 'on the same day last month', 'Success', new Date(2026, 10, 2, 14, 0)],
+        ['raid', 'earlier this week', 'Fail', new Date(2026, 10, 30, 9, 0)],
+        ['raid', 'late last Sunday', 'Success', new Date(2026, 10, 29, 23, 59)],
+      ] as const)('a %s claimed %s is a %s', async (command, _when, outcome, last) => {
+        mocks.persona.mockResolvedValue(persona({ [`last_${command}`]: last }));
+        expect(embedOf(await rpgBounties(interactionFor() as never, command)).title).toContain(outcome);
+      });
+    });
   });
 
   describe('arcade wager', () => {
