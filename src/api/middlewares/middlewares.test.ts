@@ -63,6 +63,29 @@ describe('keycloakAuth', () => {
     expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or expired token' });
   });
 
+  it('keeps expired tokens out of the bot-errors channel but reports Keycloak failures', async () => {
+    const info = vi.spyOn(log, 'info');
+    const warn = vi.spyOn(log, 'warn');
+    const error = vi.spyOn(log, 'error');
+    try {
+      (fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, status: 401 });
+      await keycloakAuth(request('Bearer expired'), makeRes(), vi.fn());
+      expect(error).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+      expect(info).toHaveBeenCalledWith(expect.anything(), 'Auth middleware - Keycloak userinfo failed: 401');
+
+      (fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, status: 503 });
+      const res = makeRes();
+      await keycloakAuth(request('Bearer abc'), res, vi.fn());
+      expect(error).toHaveBeenCalledWith(expect.anything(), 'Auth middleware - Keycloak userinfo failed: 503');
+      expect(res.status).toHaveBeenCalledWith(401);
+    } finally {
+      info.mockRestore();
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it('does not log the resolved Discord id', async () => {
     const info = vi.spyOn(log, 'info');
     (fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, json: async () => ({ sub: 'kc-secret' }) });
