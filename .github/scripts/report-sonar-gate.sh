@@ -42,3 +42,34 @@ failed=$(jq -er '
 ' <<<"$gate" 2>/dev/null) || unavailable "no failed conditions were reported for this analysis."
 
 printf 'Failed Sonar quality gate conditions:\n%s\n' "$failed"
+
+# Issue search addresses the current project, not an analysis. Read only if the
+# project still points to this run before and after the query.
+[[ "$failed" == *"new_violations:"* ]] || exit 0
+project_key=$(jq -er '.task.componentKey | strings' <<<"$task" 2>/dev/null) \
+  || unavailable "the scan did not return a project key for issue lookup."
+[[ "$project_key" =~ ^[A-Za-z0-9_.:-]{1,200}$ ]] \
+  || unavailable "the project key was not safe to use for issue lookup."
+
+latest_analysis() {
+  local response
+  response=$(api "project_analyses/search?project=$project_key&ps=1") || return 1
+  jq -er '.analyses[0].key | strings' <<<"$response" 2>/dev/null
+}
+
+[[ "$(latest_analysis)" == "$analysis_id" ]] \
+  || unavailable "could not verify that this is still the project's latest scan for issue lookup."
+issues=$(api "issues/search?components=$project_key&inNewCodePeriod=true&resolved=false&ps=100") \
+  || unavailable "the scanner credential could not list new-code issues."
+[[ "$(latest_analysis)" == "$analysis_id" ]] \
+  || unavailable "the project changed while looking up issues."
+locations=$(jq -er '
+  [.issues[] |
+    (.component // "" | sub("^[^:]+:"; "")) as $file |
+    (.rule // "") as $rule |
+    select($file | test("\\Asrc/[A-Za-z0-9_./-]+\\z")) |
+    select($rule | test("\\A[A-Za-z0-9_.:-]+\\z")) |
+    "\($file):\(.line // 0 | if type == "number" then . else 0 end) \($rule)"
+  ] | unique | if length > 0 then join("\n") else empty end
+' <<<"$issues" 2>/dev/null) || unavailable "the issue lookup returned no printable locations."
+printf 'New Sonar issue locations (path:line rule):\n%s\n' "$locations"
