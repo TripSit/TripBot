@@ -5,6 +5,9 @@ import {
   Guild,
   TextChannel,
   PermissionsBitField,
+  escapeMarkdown,
+  time,
+  TimestampStyles,
 } from 'discord.js';
 import {
   GuildAuditLogEntryCreateEvent,
@@ -12,6 +15,18 @@ import {
 import { embedTemplate } from '../utils/embedTemplate';
 
 const F = f(__filename);
+
+const EMBED_DESCRIPTION_LIMIT = 4096;
+const OMITTED_DETAILS = '\n\n… Additional audit details omitted.';
+
+function fitDescription(description: string): string {
+  if (description.length <= EMBED_DESCRIPTION_LIMIT) return description;
+
+  const limit = EMBED_DESCRIPTION_LIMIT - OMITTED_DETAILS.length;
+  // Avoid cutting a supplementary code point in half (e.g. an emoji).
+  const end = (description.codePointAt(limit - 1) ?? 0) > 0xFFFF ? limit - 1 : limit;
+  return description.slice(0, end) + OMITTED_DETAILS;
+}
 
 const NULL_LABELS: Record<string, string> = {
   nick: 'No nickname',
@@ -31,13 +46,13 @@ function formatObjectValue(value: any, key?: string): string {
 
     // Handle specific Discord objects
     if (value.id && value.username) {
-      return `@${value.username}`;
+      return `@${escapeMarkdown(value.username)}`;
     }
     if (value.id && value.name && value.color !== undefined) {
-      return `@${value.name}`;
+      return `@${escapeMarkdown(value.name)}`;
     }
     if (value.id && value.name) {
-      return `#${value.name}`;
+      return `#${escapeMarkdown(value.name)}`;
     }
 
     return JSON.stringify(value, null, 2);
@@ -50,9 +65,11 @@ function formatObjectValue(value: any, key?: string): string {
 function formatStringValue(value: string, key?: string): string | undefined {
   // Handle timestamps
   if (key === 'communication_disabled_until' && value) {
-    const date = new Date(value);
-    return `Until ${date.toLocaleString()}`;
+    const millis = Date.parse(value);
+    return Number.isNaN(millis) ? value : `Until ${time(Math.floor(millis / 1000), TimestampStyles.LongDateTime)}`;
   }
+
+  if (key === 'name' || key === 'nick' || key === 'nickname') return escapeMarkdown(value);
 
   // Handle permission bitfields
   if (key?.includes('permission') && !Number.isNaN(Number(value))) {
@@ -296,8 +313,8 @@ export function createActionDescription(auditLogEntry: any): string {
   const type = targetType.toLowerCase();
 
   // Get safe display names (no pings)
-  const executorName = executor?.tag ?? executor?.username ?? 'System';
-  const targetName = target?.tag ?? target?.username ?? target?.name ?? 'Unknown Target';
+  const executorName = escapeMarkdown(executor?.tag ?? executor?.username ?? 'System');
+  const targetName = escapeMarkdown(target?.tag ?? target?.username ?? target?.name ?? 'Unknown Target');
 
   // Handle different target types with appropriate descriptions
   if (type === 'user') {
@@ -310,7 +327,10 @@ export function createActionDescription(auditLogEntry: any): string {
     const describe = Object.hasOwn(ENTITY_DESCRIPTIONS, entityType)
       ? ENTITY_DESCRIPTIONS[entityType][action]
       : undefined;
-    if (describe) return describe(executorName, targetName, target?.name);
+    if (describe) {
+      const rawName = target?.name;
+      return describe(executorName, targetName, rawName == null ? undefined : escapeMarkdown(rawName));
+    }
     if (entityType === 'automod') return 'AutoMod action triggered';
   }
 
@@ -333,7 +353,7 @@ function describeReason(auditLogEntry: any, reason: string): string {
     const extra = auditLogEntry.extra as Record<string, unknown> | null | undefined;
     const ruleName = extra?.autoModerationRuleName;
     if (typeof ruleName === 'string' && ruleName) {
-      return `\n\n**Rule:** ${ruleName}\n**Reason:** ${reason}`;
+      return `\n\n**Rule:** ${escapeMarkdown(ruleName)}\n**Reason:** ${reason}`;
     }
   }
   return `\n\n**Reason:** ${reason}`;
@@ -405,7 +425,7 @@ export const guildAuditLogEntryCreate: GuildAuditLogEntryCreateEvent = {
         .setAuthor(null)
         .setFooter(null)
         .setTitle(`${emoji} ${targetType} ${actionType}`)
-        .setDescription(description)
+        .setDescription(fitDescription(description))
         .setTimestamp()
         // Set color based on action type
         .setColor(ACTION_COLORS[actionType] ?? Colors.Blue);
