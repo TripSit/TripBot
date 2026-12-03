@@ -61,26 +61,28 @@ function formatObjectValue(value: any, key?: string): string {
   }
 }
 
+const NAME_CHANGE_FIELDS = new Set(['name', 'nick', 'nickname']);
+
+function formatTimeout(value: string): string {
+  const millis = Date.parse(value);
+  if (Number.isNaN(millis)) return value;
+  return `Until ${time(Math.floor(millis / 1000), TimestampStyles.LongDateTime)}`;
+}
+
+function formatPermissionValue(value: string): string {
+  try {
+    const perms = new PermissionsBitField(BigInt(value)).toArray();
+    return perms.length > 0 ? perms.join(', ') : 'No permissions';
+  } catch {
+    return value;
+  }
+}
+
 /** Returns the special formatting for a string value, or undefined when it should be printed as-is. */
 function formatStringValue(value: string, key?: string): string | undefined {
-  // Handle timestamps
-  if (key === 'communication_disabled_until' && value) {
-    const millis = Date.parse(value);
-    return Number.isNaN(millis) ? value : `Until ${time(Math.floor(millis / 1000), TimestampStyles.LongDateTime)}`;
-  }
-
-  if (key === 'name' || key === 'nick' || key === 'nickname') return escapeMarkdown(value);
-
-  // Handle permission bitfields
-  if (key?.includes('permission') && !Number.isNaN(Number(value))) {
-    try {
-      const perms = new PermissionsBitField(BigInt(value));
-      const permArray = perms.toArray();
-      return permArray.length > 0 ? permArray.join(', ') : 'No permissions';
-    } catch {
-      return value;
-    }
-  }
+  if (key === 'communication_disabled_until' && value) return formatTimeout(value);
+  if (key !== undefined && NAME_CHANGE_FIELDS.has(key)) return escapeMarkdown(value);
+  if (key?.includes('permission') && !Number.isNaN(Number(value))) return formatPermissionValue(value);
   return undefined;
 }
 
@@ -304,6 +306,25 @@ const ENTITY_DESCRIPTIONS: Record<string, Record<string, EntityDescriber>> = {
 
 const AUTOMOD_TYPES = ['automoderation', 'auto_moderation', 'automod'];
 
+function describeEntityAction(
+  type: string,
+  action: string,
+  executorName: string,
+  targetName: string,
+  rawName: string | undefined,
+): string | undefined {
+  const entityType = AUTOMOD_TYPES.includes(type) ? 'automod' : type;
+  const describe = Object.hasOwn(ENTITY_DESCRIPTIONS, entityType)
+    ? ENTITY_DESCRIPTIONS[entityType][action]
+    : undefined;
+  if (describe) {
+    const safeName = typeof rawName === 'string' ? escapeMarkdown(rawName) : undefined;
+    return describe(executorName, targetName, safeName);
+  }
+  if (entityType === 'automod') return 'AutoMod action triggered';
+  return undefined;
+}
+
 // Create human-readable action description
 export function createActionDescription(auditLogEntry: any): string {
   const {
@@ -316,23 +337,12 @@ export function createActionDescription(auditLogEntry: any): string {
   const executorName = escapeMarkdown(executor?.tag ?? executor?.username ?? 'System');
   const targetName = escapeMarkdown(target?.tag ?? target?.username ?? target?.name ?? 'Unknown Target');
 
-  // Handle different target types with appropriate descriptions
-  if (type === 'user') {
-    const userDescription = describeUserAction(auditLogEntry.action, executorName, targetName);
-    if (userDescription) return userDescription;
-  } else if (type === 'guild') {
-    return `**${executorName}** updated server settings`;
-  } else {
-    const entityType = AUTOMOD_TYPES.includes(type) ? 'automod' : type;
-    const describe = Object.hasOwn(ENTITY_DESCRIPTIONS, entityType)
-      ? ENTITY_DESCRIPTIONS[entityType][action]
-      : undefined;
-    if (describe) {
-      const rawName = target?.name;
-      return describe(executorName, targetName, rawName == null ? undefined : escapeMarkdown(rawName));
-    }
-    if (entityType === 'automod') return 'AutoMod action triggered';
-  }
+  if (type === 'guild') return `**${executorName}** updated server settings`;
+
+  const description = type === 'user'
+    ? describeUserAction(auditLogEntry.action, executorName, targetName)
+    : describeEntityAction(type, action, executorName, targetName, target?.name);
+  if (description) return description;
 
   // Fallback for any unhandled cases
   const actionSuffix = action.endsWith('e') ? 'd' : 'ed';

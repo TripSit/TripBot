@@ -52,17 +52,30 @@ project_key=$(jq -er '.task.componentKey | strings' <<<"$task" 2>/dev/null) \
   || unavailable "the project key was not safe to use for issue lookup."
 
 latest_analysis() {
-  local response
+  local response latest
+  # The scanner credential may have access to CE task state but not analysis history.
+  if response=$(api "ce/component?component=$project_key") &&
+    latest=$(jq -er '.current | select(.status == "SUCCESS") | .analysisId | strings' <<<"$response" 2>/dev/null); then
+    printf '%s\n' "$latest"
+    return
+  fi
   response=$(api "project_analyses/search?project=$project_key&ps=1") || return 1
   jq -er '.analyses[0].key | strings' <<<"$response" 2>/dev/null
 }
 
-[[ "$(latest_analysis)" == "$analysis_id" ]] \
-  || unavailable "could not verify that this is still the project's latest scan for issue lookup."
+before=$(latest_analysis) || before=''
+if [[ -n "$before" && "$before" != "$analysis_id" ]]; then
+  unavailable "the project already has a newer scan; not attributing its issues to this one."
+fi
 issues=$(api "issues/search?components=$project_key&inNewCodePeriod=true&resolved=false&ps=100") \
   || unavailable "the scanner credential could not list new-code issues."
-[[ "$(latest_analysis)" == "$analysis_id" ]] \
-  || unavailable "the project changed while looking up issues."
+after=$(latest_analysis) || after=''
+if [[ -n "$after" && "$after" != "$analysis_id" ]]; then
+  unavailable "the project changed while looking up issues."
+fi
+if [[ "$before" != "$analysis_id" || "$after" != "$analysis_id" ]]; then
+  printf '%s\n' 'Issue locations are from the project, not independently verified against this analysis.'
+fi
 locations=$(jq -er '
   [.issues[] |
     (.component // "" | sub("^[^:]+:"; "")) as $file |
