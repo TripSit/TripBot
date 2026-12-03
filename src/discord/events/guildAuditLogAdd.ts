@@ -6,8 +6,6 @@ import {
   TextChannel,
   PermissionsBitField,
   escapeMarkdown,
-  time,
-  TimestampStyles,
 } from 'discord.js';
 import {
   GuildAuditLogEntryCreateEvent,
@@ -66,7 +64,7 @@ const NAME_CHANGE_FIELDS = new Set(['name', 'nick', 'nickname']);
 function formatTimeout(value: string): string {
   const millis = Date.parse(value);
   if (Number.isNaN(millis)) return value;
-  return `Until ${time(Math.floor(millis / 1000), TimestampStyles.LongDateTime)}`;
+  return `Until <t:${Math.floor(millis / 1000)}:F>`;
 }
 
 function formatPermissionValue(value: string): string {
