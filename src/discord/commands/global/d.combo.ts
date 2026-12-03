@@ -55,6 +55,24 @@ async function replyWithComboError(
   await interaction.editReply(wrapped);
 }
 
+// Discord rejects embed field values longer than 1024 characters.
+const FIELD_VALUE_LIMIT = 1024;
+
+function fitFieldValue(lines: string[]): string {
+  let used = 0;
+  let length = 0;
+  while (used < lines.length) {
+    const remaining = lines.length - used - 1;
+    const reserve = remaining > 0 ? `* …and ${remaining} more\n`.length : 0;
+    if (length + lines[used].length + reserve > FIELD_VALUE_LIMIT) break;
+    length += lines[used].length;
+    used += 1;
+  }
+  const omitted = lines.length - used;
+  const suffix = omitted > 0 ? `* …and ${omitted} more\n` : '';
+  return (lines.slice(0, used).join('') + suffix).slice(0, FIELD_VALUE_LIMIT);
+}
+
 function addSourceFields(embed: EmbedBuilder, sources: NonNullable<ComboSuccess['sources']>): void {
   const experiences = [] as string[];
   const journals = [] as string[];
@@ -70,7 +88,7 @@ function addSourceFields(embed: EmbedBuilder, sources: NonNullable<ComboSuccess[
   if (journals.length > 0) {
     embed.addFields({
       name: '⚗️ Research Articles',
-      value: journals.join(''),
+      value: fitFieldValue(journals),
       inline: false,
     });
   }
@@ -78,7 +96,7 @@ function addSourceFields(embed: EmbedBuilder, sources: NonNullable<ComboSuccess[
   if (experiences.length > 0) {
     embed.addFields({
       name: `<:erowidLogo:${env.EMOJI_EROWID}> Erowid Experiences`,
-      value: experiences.join(''),
+      value: fitFieldValue(experiences),
       inline: false,
     });
   }
