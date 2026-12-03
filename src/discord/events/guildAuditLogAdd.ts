@@ -5,6 +5,7 @@ import {
   Guild,
   TextChannel,
   PermissionsBitField,
+  escapeMarkdown,
 } from 'discord.js';
 import {
   GuildAuditLogEntryCreateEvent,
@@ -12,6 +13,18 @@ import {
 import { embedTemplate } from '../utils/embedTemplate';
 
 const F = f(__filename);
+
+const EMBED_DESCRIPTION_LIMIT = 4096;
+const OMITTED_DETAILS = '\n\n… Additional audit details omitted.';
+
+function fitDescription(description: string): string {
+  if (description.length <= EMBED_DESCRIPTION_LIMIT) return description;
+
+  const limit = EMBED_DESCRIPTION_LIMIT - OMITTED_DETAILS.length;
+  // Avoid cutting a supplementary code point in half (e.g. an emoji).
+  const end = (description.codePointAt(limit - 1) ?? 0) > 0xFFFF ? limit - 1 : limit;
+  return description.slice(0, end) + OMITTED_DETAILS;
+}
 
 const NULL_LABELS: Record<string, string> = {
   nick: 'No nickname',
@@ -31,13 +44,13 @@ function formatObjectValue(value: any, key?: string): string {
 
     // Handle specific Discord objects
     if (value.id && value.username) {
-      return `@${value.username}`;
+      return `@${escapeMarkdown(value.username)}`;
     }
     if (value.id && value.name && value.color !== undefined) {
-      return `@${value.name}`;
+      return `@${escapeMarkdown(value.name)}`;
     }
     if (value.id && value.name) {
-      return `#${value.name}`;
+      return `#${escapeMarkdown(value.name)}`;
     }
 
     return JSON.stringify(value, null, 2);
@@ -46,24 +59,28 @@ function formatObjectValue(value: any, key?: string): string {
   }
 }
 
+const NAME_CHANGE_FIELDS = new Set(['name', 'nick', 'nickname']);
+
+function formatTimeout(value: string): string {
+  const millis = Date.parse(value);
+  if (Number.isNaN(millis)) return value;
+  return `Until <t:${Math.floor(millis / 1000)}:F>`;
+}
+
+function formatPermissionValue(value: string): string {
+  try {
+    const perms = new PermissionsBitField(BigInt(value)).toArray();
+    return perms.length > 0 ? perms.join(', ') : 'No permissions';
+  } catch {
+    return value;
+  }
+}
+
 /** Returns the special formatting for a string value, or undefined when it should be printed as-is. */
 function formatStringValue(value: string, key?: string): string | undefined {
-  // Handle timestamps
-  if (key === 'communication_disabled_until' && value) {
-    const date = new Date(value);
-    return `Until ${date.toLocaleString()}`;
-  }
-
-  // Handle permission bitfields
-  if (key?.includes('permission') && !Number.isNaN(Number(value))) {
-    try {
-      const perms = new PermissionsBitField(BigInt(value));
-      const permArray = perms.toArray();
-      return permArray.length > 0 ? permArray.join(', ') : 'No permissions';
-    } catch {
-      return value;
-    }
-  }
+  if (key === 'communication_disabled_until' && value) return formatTimeout(value);
+  if (key !== undefined && NAME_CHANGE_FIELDS.has(key)) return escapeMarkdown(value);
+  if (key?.includes('permission') && !Number.isNaN(Number(value))) return formatPermissionValue(value);
   return undefined;
 }
 
@@ -287,6 +304,25 @@ const ENTITY_DESCRIPTIONS: Record<string, Record<string, EntityDescriber>> = {
 
 const AUTOMOD_TYPES = ['automoderation', 'auto_moderation', 'automod'];
 
+function describeEntityAction(
+  type: string,
+  action: string,
+  executorName: string,
+  targetName: string,
+  rawName: string | undefined,
+): string | undefined {
+  const entityType = AUTOMOD_TYPES.includes(type) ? 'automod' : type;
+  const describe = Object.hasOwn(ENTITY_DESCRIPTIONS, entityType)
+    ? ENTITY_DESCRIPTIONS[entityType][action]
+    : undefined;
+  if (describe) {
+    const safeName = typeof rawName === 'string' ? escapeMarkdown(rawName) : undefined;
+    return describe(executorName, targetName, safeName);
+  }
+  if (entityType === 'automod') return 'AutoMod action triggered';
+  return undefined;
+}
+
 // Create human-readable action description
 export function createActionDescription(auditLogEntry: any): string {
   const {
@@ -296,23 +332,15 @@ export function createActionDescription(auditLogEntry: any): string {
   const type = targetType.toLowerCase();
 
   // Get safe display names (no pings)
-  const executorName = executor?.tag ?? executor?.username ?? 'System';
-  const targetName = target?.tag ?? target?.username ?? target?.name ?? 'Unknown Target';
+  const executorName = escapeMarkdown(executor?.tag ?? executor?.username ?? 'System');
+  const targetName = escapeMarkdown(target?.tag ?? target?.username ?? target?.name ?? 'Unknown Target');
 
-  // Handle different target types with appropriate descriptions
-  if (type === 'user') {
-    const userDescription = describeUserAction(auditLogEntry.action, executorName, targetName);
-    if (userDescription) return userDescription;
-  } else if (type === 'guild') {
-    return `**${executorName}** updated server settings`;
-  } else {
-    const entityType = AUTOMOD_TYPES.includes(type) ? 'automod' : type;
-    const describe = Object.hasOwn(ENTITY_DESCRIPTIONS, entityType)
-      ? ENTITY_DESCRIPTIONS[entityType][action]
-      : undefined;
-    if (describe) return describe(executorName, targetName, target?.name);
-    if (entityType === 'automod') return 'AutoMod action triggered';
-  }
+  if (type === 'guild') return `**${executorName}** updated server settings`;
+
+  const description = type === 'user'
+    ? describeUserAction(auditLogEntry.action, executorName, targetName)
+    : describeEntityAction(type, action, executorName, targetName, target?.name);
+  if (description) return description;
 
   // Fallback for any unhandled cases
   const actionSuffix = action.endsWith('e') ? 'd' : 'ed';
@@ -333,7 +361,7 @@ function describeReason(auditLogEntry: any, reason: string): string {
     const extra = auditLogEntry.extra as Record<string, unknown> | null | undefined;
     const ruleName = extra?.autoModerationRuleName;
     if (typeof ruleName === 'string' && ruleName) {
-      return `\n\n**Rule:** ${ruleName}\n**Reason:** ${reason}`;
+      return `\n\n**Rule:** ${escapeMarkdown(ruleName)}\n**Reason:** ${reason}`;
     }
   }
   return `\n\n**Reason:** ${reason}`;
@@ -405,7 +433,7 @@ export const guildAuditLogEntryCreate: GuildAuditLogEntryCreateEvent = {
         .setAuthor(null)
         .setFooter(null)
         .setTitle(`${emoji} ${targetType} ${actionType}`)
-        .setDescription(description)
+        .setDescription(fitDescription(description))
         .setTimestamp()
         // Set color based on action type
         .setColor(ACTION_COLORS[actionType] ?? Colors.Blue);

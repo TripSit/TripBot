@@ -67,7 +67,8 @@ describe('formatChange', () => {
   });
 
   it('handles timeouts', () => {
-    expect(change('communication_disabled_until', null, '2030-01-01T00:00:00Z')).toMatch(/^\*\*Timeout:\*\* Until /);
+    expect(change('communication_disabled_until', null, '2030-01-01T00:00:00Z')).toBe('**Timeout:** Until <t:1893456000:F>');
+    expect(change('communication_disabled_until', null, 'invalid date')).toBe('**Timeout:** invalid date');
     expect(change('communication_disabled_until', '2030-01-01T00:00:00Z', null)).toBe('**Timeout:** Removed');
   });
 
@@ -77,6 +78,13 @@ describe('formatChange', () => {
     expect(formatChange({ key: '$add', new: roles }, 'Channel')).toBe('**Added:** @Mod');
     expect(formatChange({ key: '$remove', new: roles }, 'User')).toBe('**Roles Removed:** @Mod');
     expect(formatChange({ key: '$remove', new: [] }, 'Role')).toBe('**Removed:** None');
+  });
+
+  it('escapes markdown in names and nickname changes', () => {
+    expect(change('name', '*previous*', '*current*')).toBe(String.raw`**Name:** \*previous\* → \*current\*`);
+    expect(change('nick', null, '_current_')).toBe(String.raw`**Nickname:** No nickname → \_current\_`);
+    const roles = [{ id: '1', name: '*Mod*', color: 5 }];
+    expect(formatChange({ key: '$add', new: roles }, 'User')).toBe(String.raw`**Roles Added:** @\*Mod\*`);
   });
 
   it('formats permission keys as diffs', () => {
@@ -156,6 +164,12 @@ describe('createActionDescription', () => {
     expect(createActionDescription(entry(targetType, actionType))).toBe(text);
   });
 
+  it('escapes names without changing the surrounding markup', () => {
+    const names = { executor: { tag: '*moderator*' }, target: { name: '_channel_' } };
+    expect(createActionDescription(entry('Channel', 'Update', names))).toBe(String.raw`**\*moderator\*** updated channel **#\_channel\_**`);
+    expect(createActionDescription(entry('Channel', 'Delete', names))).toBe(String.raw`**\*moderator\*** deleted channel **#\_channel\_**`);
+  });
+
   it('uses placeholder names when the executor or target is missing', () => {
     expect(createActionDescription(entry('Role', 'Delete', { executor: null, target: null }))).toBe('**System** deleted role **a role**');
     expect(createActionDescription(entry('Channel', 'Delete', { target: null }))).toBe('**mod#1** deleted channel **#a channel**');
@@ -217,6 +231,18 @@ describe('guildAuditLogEntryCreate', () => {
     expect(data.color).toBe(color);
     expect(data.title).toContain(`Channel ${actionType}`);
     expect(data.description).toContain('**Name:** None');
+  });
+
+  it('sends an oversized description with a truncation notice without splitting an emoji', async () => {
+    const prefix = '**mod#1** created channel **#new**\n\n**Topic:** None → ';
+    const notice = '\n\n… Additional audit details omitted.';
+    const leadingTopic = 'x'.repeat(4096 - prefix.length - notice.length - 1);
+    const topic = `${leadingTopic}😀${'y'.repeat(100)}`;
+    await run(base({ changes: [{ key: 'topic', new: topic }] }));
+    expect(send).toHaveBeenCalledOnce();
+    const { description } = send.mock.calls[0][0].embeds[0].toJSON();
+    expect(description).toBe(`${prefix}${leadingTopic}${notice}`);
+    expect(description.length).toBeLessThanOrEqual(4096);
   });
 
   it('appends a plain reason, with an executor footer', async () => {
