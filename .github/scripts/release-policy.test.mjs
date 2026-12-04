@@ -124,6 +124,18 @@ test('verification fails closed on API failures and never needs the promotion cr
   await assert.rejects(policy.verify(c, 1, sha), /API unavailable/);
 });
 
+test('promotion without the App token stops before any API call and names the App credentials', async () => {
+  const saved = process.env.PROMOTION_TOKEN;
+  delete process.env.PROMOTION_TOKEN;
+  const github = new Proxy({}, { get: () => assert.fail('no API call is made without a promotion token') });
+  try {
+    await assert.rejects(policy.promote({ github, core: {}, context: { repo: { owner: 'TripSit', repo: 'website' },
+      payload: { review: approval(), pull_request: pr() } } }), /PROMOTION_APP_ID.*PROMOTION_APP_PRIVATE_KEY/);
+  } finally {
+    if (saved !== undefined) process.env.PROMOTION_TOKEN = saved;
+  }
+});
+
 function mockAPI(options = {}) {
   const config = require('../cicd.json');
   const writes = [];
