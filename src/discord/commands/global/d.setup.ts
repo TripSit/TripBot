@@ -586,12 +586,40 @@ export async function helperButton(
     return;
   }
 
+  const role = await interaction.guild.roles.fetch(guildData.role_helper);
+  if (!role) {
+    await interaction.reply({
+      content: stripIndents`It looks like the guilds helper role was deleted, talk to the server admin about this! They may need to re-run \`/setup tripsit\``,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  // Removing the role needs no course or account checks, so answer it before the slow Moodle lookup can
+  // run past Discord's three-second window for the first reply.
+  if (target.roles.cache.has(role.id)) {
+    await target.roles.remove(role);
+    await interaction.reply({
+      content: stripIndents`Your helper role has been removed. If you ever want to re-apply it, just click the button again!`,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  if (userData.helper_role_ban) {
+    await interaction.reply({
+      content: 'Unable to add this role. If you feel this is an error, please talk to the team!',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
   const moodleProfile = await profile(interaction.user.id);
   log.debug(F, `Moodle Profile: ${JSON.stringify(moodleProfile, null, 2)}`);
   if (!moodleProfile.fullName) {
     await interaction.reply({
       content: stripIndents`You need to link your Trip Sit Learn account to your Discord account first!
-      
+
       Visit [Trip Sit Learn](<${env.MOODLE_URL}>) to create an account and then use \`/learn link\``,
       flags: MessageFlags.Ephemeral,
     });
@@ -606,45 +634,7 @@ export async function helperButton(
     return;
   }
 
-  // Do everything else
-
-  const role = await interaction.guild?.roles.fetch(guildData.role_helper);
-
-  const user = await db.users.findUnique({
-    where: {
-      discord_id: target.user.id,
-    },
-  });
-
-  const userHasBeenAHelper = user?.last_was_helper !== null;
-
-  if (!user) {
-    log.error(F, `No user found for discord_id: ${target.user.id}`);
-    return;
-  }
-
-  if (!role) {
-    await interaction.reply({
-      content: stripIndents`It looks like the guilds helper role was deleted, talk to the server admin about this! They may need to re-run \`/setup tripsit\``,
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
-
-  // If the role being requested is the Helper or Contributor role, check if they have been banned first
-  if (role.id === guildData.role_helper && userData.helper_role_ban) {
-    await interaction.editReply({ content: 'Unable to add this role. If you feel this is an error, please talk to the team!' });
-    return;
-  }
-
-  if (target.roles.cache.has(role.id)) {
-    await target.roles.remove(role);
-    await interaction.reply({
-      content: stripIndents`Your helper role has been removed. If you ever want to re-apply it, just click the button again!`,
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
+  const userHasBeenAHelper = Boolean(userData.last_was_helper);
 
   if (userHasBeenAHelper && !target.roles.cache.has(role.id)) {
     await target.roles.add(role);
@@ -703,7 +693,6 @@ export async function helperButton(
       const {
         II,
       } = JSON.parse(`{${i.customId}}`);
-      await (interaction.member as GuildMember).roles.add(role);
 
       if (II !== interaction.id) return;
       if (!i.guild) return;
