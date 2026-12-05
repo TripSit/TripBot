@@ -136,4 +136,19 @@ describe('levels', () => {
     const { result } = await run(data, member(roles));
     expect(result).toBe(true);
   });
+  it('ranks only users still in the guild, fetching members in batches of 100', async () => {
+    const { stub } = await run(levelData(1));
+    const keep = mocks.levels.mock.calls[0][1] as (ids: string[]) => Promise<Set<string>>;
+    const guild = stub.guild as unknown as { members: { fetch: ReturnType<typeof vi.fn>; cache?: Map<string, unknown> } };
+    guild.members.cache = new Map([['a', {}], ['c', {}]]);
+    guild.members.fetch.mockClear();
+    const ids = ['a', 'b', 'c', ...Array.from({ length: 150 }, (_v, i) => `z${i}`)];
+    const kept = await keep(ids);
+    expect([...kept]).toEqual(['a', 'c']);
+    expect(guild.members.fetch).toHaveBeenCalledTimes(2);
+    expect(guild.members.fetch).toHaveBeenNthCalledWith(1, { user: ids.slice(0, 100) });
+
+    guild.members.fetch.mockRejectedValueOnce(new Error('gateway timeout'));
+    expect([...await keep(['a', 'x'])]).toEqual(['a']);
+  });
 });

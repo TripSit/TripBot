@@ -4,7 +4,7 @@ import {
   NICE_LEVEL, removeLevelFreeze, setLevelFreeze,
 } from '../../commands/g.levelFreeze';
 import { leaderboardV2 } from '../../commands/g.leaderboard';
-import { levels } from '../../commands/g.levels';
+import { levels, RANKED_ROWS } from '../../commands/g.levels';
 import { MAX_EXPERIENCE_LEVEL, MIN_EXPERIENCE_LEVEL } from '../../utils/experience';
 
 const asMock = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
@@ -139,5 +139,34 @@ describe('levels', () => {
     expect(result.ALL.TOTAL).toMatchObject({ level: 20, total_exp: 0, rank: 0 });
     expect(result.TEXT.TOTAL.level).toBe(20);
     expect(result.VOICE.TOTAL.level).toBe(0);
+  });
+  it('skips users the rank filter drops, matching /leaderboard', async () => {
+    board(['gone1', 'kept', 'gone2', 'me']);
+    dbMock.users.findUnique.mockResolvedValueOnce(null);
+    const keep = vi.fn(async (ids: string[]) => new Set(ids.filter(id => !id.startsWith('gone'))));
+    const result = await levels('me', keep);
+    expect(keep).toHaveBeenCalledTimes(1);
+    expect(keep.mock.calls[0][0].sort()).toEqual(['gone1', 'gone2', 'kept']);
+    expect(result.ALL.TOTAL.rank).toBe(2);
+    expect(result.TEXT.TOTAL.rank).toBe(2);
+  });
+
+  it('does not call the rank filter for the top user', async () => {
+    board(['me', 'other']);
+    dbMock.users.findUnique.mockResolvedValueOnce(null);
+    const keep = vi.fn(async () => new Set<string>());
+    const result = await levels('me', keep);
+    expect(keep).not.toHaveBeenCalled();
+    expect(result.ALL.TOTAL.rank).toBe(1);
+  });
+
+  it('keeps the database rank below the ranked window', async () => {
+    const ids = Array.from({ length: RANKED_ROWS + 5 }, (_v, i) => `x${i}`);
+    board([...ids, 'me']);
+    dbMock.users.findUnique.mockResolvedValueOnce(null);
+    const keep = vi.fn(async () => new Set<string>());
+    const result = await levels('me', keep);
+    expect(keep).not.toHaveBeenCalled();
+    expect(result.ALL.TOTAL.rank).toBe(RANKED_ROWS + 6);
   });
 });
