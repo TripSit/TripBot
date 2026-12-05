@@ -29,9 +29,9 @@ type Collector = EventEmitter & { stop: ReturnType<typeof vi.fn> };
 const makeCollector = (): Collector => Object.assign(new EventEmitter(), { stop: vi.fn() });
 
 describe.each([
-  ['tictactoe', dTicTacToe, mocks.tttInit, mocks.ttt, 9],
-  ['triptacgo', dTripTacGo, mocks.ttgInit, mocks.ttgMove, 16],
-])('%s', (_name, cmd, init, move, size) => {
+  ['tictactoe', dTicTacToe, mocks.tttInit, mocks.ttt, 9, 'ttt'],
+  ['triptacgo', dTripTacGo, mocks.ttgInit, mocks.ttgMove, 16, 'ttg'],
+])('%s', (_name, cmd, init, move, size, prefix) => {
   const opponent = { id: 'u2', username: 'bob', bot: false };
   const setup = (opp = opponent) => {
     const collector = makeCollector();
@@ -40,6 +40,9 @@ describe.each([
     return { stub, collector, channel };
   };
   beforeEach(() => { init.mockReset(); move.mockReset(); init.mockReturnValue(newGame(size)); });
+  const button2 = (id: string) => ({
+    customId: id, user: { id: 'u2', username: 'bob' }, update: vi.fn(), reply: vi.fn(),
+  });
 
   it('rejects self, bots', async () => {
     const self = setup({ ...opponent, id: 'u1' });
@@ -55,27 +58,29 @@ describe.each([
     expect(stub.editReply).toHaveBeenCalled();
   });
 
-  it('plays moves through to a win, ignoring foreign buttons', async () => {
+  it('plays moves through to a win, telling outsiders they are not playing', async () => {
     const { stub, collector } = setup();
     expect(await cmd.execute(stub as never)).toBe(true);
     expect(stub.reply).toHaveBeenCalledTimes(1);
 
-    const button = (id: string) => ({
-      customId: id, user: { id: 'u2', username: 'bob' }, update: vi.fn(), reply: vi.fn(),
+    const button = (id: string, userId = 'u2') => ({
+      customId: id, user: { id: userId, username: 'bob' }, update: vi.fn(), reply: vi.fn(),
     });
     move.mockReturnValue({ success: true, gameUpdated: newGame(size, { currentPlayer: 'O' }) });
-    const foreign = button('x_OTHER_1');
-    await collector.emit('collect', foreign);
-    await vi.waitFor(() => expect(move).toHaveBeenCalled());
-    expect(foreign.update).not.toHaveBeenCalled();
+    const outsider = button(`${prefix}_G1_1`, 'u3');
+    collector.emit('collect', outsider);
+    await vi.waitFor(() => expect(outsider.reply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('not part of this game') })));
+    expect(move).not.toHaveBeenCalled();
+    expect(outsider.update).not.toHaveBeenCalled();
 
-    const ok = button('x_G1_1');
+    const ok = button(`${prefix}_G1_1`);
     collector.emit('collect', ok);
     await vi.waitFor(() => expect(ok.update).toHaveBeenCalled());
+    expect(move).toHaveBeenCalledWith(expect.anything(), 1, 'u2');
 
     for (const winner of ['X', 'O', 'tie']) {
       move.mockReturnValue({ success: true, gameUpdated: newGame(size, { isGameOver: true, winner }) });
-      const b = button('x_G1_2');
+      const b = button(`${prefix}_G1_2`);
       collector.emit('collect', b);
       await vi.waitFor(() => expect(b.update).toHaveBeenCalled());
       expect(collector.stop).toHaveBeenCalled();
@@ -84,12 +89,22 @@ describe.each([
     }
   });
 
+  it('replies with the reason for an illegal move instead of updating the board', async () => {
+    const { stub, collector } = setup();
+    await cmd.execute(stub as never);
+    move.mockReturnValue({ success: false, errorMessage: 'It\'s not your turn!', gameUpdated: newGame(size) });
+    const b = button2(`${prefix}_G1_1`);
+    collector.emit('collect', b);
+    await vi.waitFor(() => expect(b.reply).toHaveBeenCalledWith(expect.objectContaining({ content: 'It\'s not your turn!' })));
+    expect(b.update).not.toHaveBeenCalled();
+  });
+
   it('reports an illegal move (tictactoe) and handles timeouts', async () => {
     const { stub, collector } = setup();
     await cmd.execute(stub as never);
     move.mockReturnValue({ success: false, errorMessage: 'nope', gameUpdated: newGame(size) });
     const b = {
-      customId: 'x_G1_1', user: { id: 'u2', username: 'bob' }, update: vi.fn(), reply: vi.fn(),
+      customId: `${prefix}_G1_1`, user: { id: 'u2', username: 'bob' }, update: vi.fn(), reply: vi.fn(),
     };
     collector.emit('collect', b);
     await vi.waitFor(() => expect(move).toHaveBeenCalled());
@@ -199,17 +214,18 @@ describe('prReview', () => {
 });
 
 describe.each([
-  ['tictactoe', dTicTacToe, mocks.tttInit, 9],
-  ['triptacgo', dTripTacGo, mocks.ttgInit, 16],
-])('%s collector filter', (_name, cmd, init, size) => {
-  it('only accepts clicks from the two players', async () => {
+  ['tictactoe', dTicTacToe, mocks.tttInit, 9, 'ttt'],
+  ['triptacgo', dTripTacGo, mocks.ttgInit, 16, 'ttg'],
+])('%s collector filter', (_name, cmd, init, size, prefix) => {
+  it('only collects this game\'s buttons, from anyone', async () => {
     init.mockReturnValue(newGame(size));
     const channel = { createMessageComponentCollector: vi.fn(() => makeCollector()) };
     const stub = slashStub({ options: { opponent: { id: 'u2', username: 'bob', bot: false } }, channel });
     await cmd.execute(stub as never);
-    const { filter } = (channel.createMessageComponentCollector.mock.calls as unknown as unknown[][])[0][0] as unknown as { filter: (i: { user: { id: string } }) => boolean };
-    expect(filter({ user: { id: 'u1' } })).toBe(true);
-    expect(filter({ user: { id: 'u2' } })).toBe(true);
-    expect(filter({ user: { id: 'u3' } })).toBe(false);
+    const { filter } = (channel.createMessageComponentCollector.mock.calls as unknown as unknown[][])[0][0] as unknown as { filter: (i: { customId: string }) => boolean };
+    expect(filter({ customId: `${prefix}_G1_4` })).toBe(true);
+    expect(filter({ customId: `${prefix}_G2_4` })).toBe(false);
+    expect(filter({ customId: `${prefix}_G10_4` })).toBe(false);
+    expect(filter({ customId: 'rps_G1_rock' })).toBe(false);
   });
 });

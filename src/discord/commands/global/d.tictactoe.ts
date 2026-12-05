@@ -115,7 +115,8 @@ export const dTicTacToe: SlashCommand = {
       components: buttons,
     });
 
-    const filter = (i: ButtonInteraction): boolean => i.user.id === interaction.user.id || i.user.id === opponent.id;
+    // Only this game's buttons: the collector listens on the whole channel, so other games' clicks arrive here too.
+    const filter = (i: ButtonInteraction): boolean => i.customId.startsWith(`ttt_${game.gameId}_`);
 
     const collector = interaction.channel?.createMessageComponentCollector({
       componentType: ComponentType.Button,
@@ -133,20 +134,17 @@ export const dTicTacToe: SlashCommand = {
     }
 
     collector.on('collect', async (i: ButtonInteraction) => {
-      const [, gameIdFromButton, positionStr] = i.customId.split('_');
-      const position = parseInt(positionStr, 10);
-      const moveResult = executeMove(game, position, i.user.id);
-      log.info(F, `[${game.gameId}] Move result: success=${moveResult.success}`);
-
-      log.info(F, `[${game.gameId}] Button clicked by ${i.user.username} (${i.user.id})`);
-      log.info(F, `[${game.gameId}] CustomId: ${i.customId}`);
-      // eslint-disable-next-line max-len
-      log.info(F, `[${game.gameId}] Current turn: ${game.currentPlayer}, Player1: ${game.player1}, Player2: ${game.player2}`);
-
-      // Verify this button belongs to this game
-      if (gameIdFromButton !== game.gameId) {
+      if (i.user.id !== game.player1 && i.user.id !== game.player2) {
+        await i.reply({
+          content: 'You\'re not part of this game!',
+          flags: MessageFlags.Ephemeral,
+        });
         return false;
       }
+
+      const position = parseInt(i.customId.split('_')[2], 10);
+      const moveResult = executeMove(game, position, i.user.id);
+      log.info(F, `[${game.gameId}] Move by ${i.user.id} at ${position}: success=${moveResult.success}`);
 
       if (!moveResult.success) {
         await i.reply({
