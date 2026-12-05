@@ -652,6 +652,58 @@ describe('tickets', () => {
       expect(empty.delete).not.toHaveBeenCalled();
       expect(broken.delete).not.toHaveBeenCalled();
     });
+
+    it('deletes untracked meta threads after 30 idle days and leaves ticket meta threads to the ticket cleanup', async () => {
+      dbMock.discord_guilds.findMany.mockResolvedValue([{ id: 'g1', channel_tripsit: null, channel_tripsitmeta: 'cm' }] as never);
+      dbMock.user_tickets.findMany.mockImplementation((async (args?: { where?: { meta_thread_id?: unknown } }) => (
+        args?.where?.meta_thread_id ? [{ meta_thread_id: 'tracked' }] : []
+      )) as never);
+      const at = (days: number) => ({ createdAt: new Date(Date.now() - days * 86_400_000), system: false });
+      const thread = (id: string, days: number) => ({
+        id, name: id, fetch: vi.fn(), delete: vi.fn(), messages: { fetch: vi.fn(async () => messages([at(days)])) },
+      });
+      const old = thread('old', 31);
+      const week = thread('week', 7);
+      const tracked = thread('tracked', 60);
+      const oldPrivate = thread('oldPrivate', 45);
+      const threadsFetch = vi.fn(async (opts: { archived: { type: string; before: number } }) => ({
+        threads: opts.archived.type === 'public'
+          ? new Collection<string, any>([['old', old], ['week', week], ['tracked', tracked]])
+          : new Collection<string, any>([['oldPrivate', oldPrivate]]),
+      }));
+      const { guild } = makeGuild();
+      guild.channels.fetch = vi.fn(async () => ({ name: 'tripsit-meta', threads: { fetch: threadsFetch } }));
+      client().guilds.fetch = vi.fn(async () => guild);
+      const { run } = await start();
+      await run('tickets');
+      expect(guild.channels.fetch).toHaveBeenCalledWith('cm');
+      expect(threadsFetch).toHaveBeenCalledWith(expect.objectContaining({
+        archived: expect.objectContaining({ type: 'public', fetchAll: true }),
+      }));
+      const { before } = threadsFetch.mock.calls[0][0].archived;
+      expect(Date.now() - before).toBeGreaterThanOrEqual(29 * 86_400_000);
+      expect(old.delete).toHaveBeenCalled();
+      expect(oldPrivate.delete).toHaveBeenCalled();
+      expect(week.delete).not.toHaveBeenCalled();
+      expect(tracked.delete).not.toHaveBeenCalled();
+    });
+
+    it('skips meta cleanup without a meta channel, a reachable channel, or permissions', async () => {
+      dbMock.discord_guilds.findMany.mockResolvedValue([{ id: 'g1', channel_tripsit: null, channel_tripsitmeta: 'cm' }] as never);
+      const { guild } = makeGuild();
+      guild.channels.fetch = vi.fn(async () => { throw new Error('Unknown Channel'); });
+      client().guilds.fetch = vi.fn(async () => guild);
+      const { run } = await start();
+      await run('tickets');
+      expect(mocks.checkPerms).not.toHaveBeenCalled();
+      expect(dbMock.discord_guilds.update).not.toHaveBeenCalled();
+
+      const threadsFetch = vi.fn();
+      guild.channels.fetch = vi.fn(async () => ({ threads: { fetch: threadsFetch } }));
+      mocks.checkPerms.mockResolvedValue({ hasPermission: false });
+      await run('tickets');
+      expect(threadsFetch).not.toHaveBeenCalled();
+    });
   });
 });
 
