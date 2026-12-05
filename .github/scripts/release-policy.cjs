@@ -136,6 +136,10 @@ async function verify(c, prNumber, reviewed) {
 }
 
 async function promote({ github, context, core }) {
+  // The workflow mints this GitHub App installation token. Check it before any API call, so a
+  // missing App credential fails at once with a message that names what to fix.
+  requireThat(process.env.PROMOTION_TOKEN, 'No promotion App token: check the PROMOTION_APP_ID variable and ' +
+    'the PROMOTION_APP_PRIVATE_KEY secret in the production-promotion environment.');
   const c = client(github, context);
   const review = context.payload.review;
   requireThat(review?.state?.toLowerCase() === 'approved' && review.user?.type === 'User',
@@ -143,7 +147,6 @@ async function promote({ github, context, core }) {
   requireThat(WRITE.has(await c.permission(review.user.login)), 'Review author must have repository write access.');
   const number = context.payload.pull_request.number;
   const before = await verify(c, number, review.commit_id);
-  requireThat(process.env.PROMOTION_TOKEN, 'PROMOTION_BOT_TOKEN is not configured.');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tripsit-promotion-'));
   try {
     const askpass = path.join(directory, 'askpass.sh');
