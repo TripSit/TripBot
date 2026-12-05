@@ -698,6 +698,10 @@ describe('tickets', () => {
       expect(mocks.checkPerms).not.toHaveBeenCalled();
       expect(dbMock.discord_guilds.update).not.toHaveBeenCalled();
 
+      guild.channels.fetch = vi.fn(async () => null);
+      await run('tickets');
+      expect(mocks.checkPerms).not.toHaveBeenCalled();
+
       const threadsFetch = vi.fn();
       guild.channels.fetch = vi.fn(async () => ({ threads: { fetch: threadsFetch } }));
       mocks.checkPerms.mockResolvedValue({ hasPermission: false });

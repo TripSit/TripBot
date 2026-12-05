@@ -147,5 +147,8 @@ describe('levels', () => {
     expect([...kept]).toEqual(['a', 'c']);
     expect(guild.members.fetch).toHaveBeenCalledTimes(2);
     expect(guild.members.fetch).toHaveBeenNthCalledWith(1, { user: ids.slice(0, 100) });
+
+    guild.members.fetch.mockRejectedValueOnce(new Error('gateway timeout'));
+    expect([...await keep(['a', 'x'])]).toEqual(['a']);
   });
 });
