@@ -64,9 +64,9 @@ async function autocompletePills(interaction: AutocompleteInteraction) {
     if (results.length > 0) {
       const top25 = results.slice(0, 25);
       const listResults = top25.map(choice => ({ name: choice.item, value: choice.item }));
-      interaction.respond(listResults);
+      await interaction.respond(listResults);
     } else {
-      interaction.respond(defaultPillColors.map(choice => ({ name: choice, value: choice })));
+      await interaction.respond(defaultPillColors.map(choice => ({ name: choice, value: choice })));
     }
   }
   if (focusedOption === 'shape') {
@@ -76,9 +76,9 @@ async function autocompletePills(interaction: AutocompleteInteraction) {
     if (results.length > 0) {
       const top25 = results.slice(0, 25);
       const listResults = top25.map(choice => ({ name: choice.item, value: choice.item }));
-      interaction.respond(listResults);
+      await interaction.respond(listResults);
     } else {
-      interaction.respond(defaultShapes.map(choice => ({ name: choice, value: choice })));
+      await interaction.respond(defaultShapes.map(choice => ({ name: choice, value: choice })));
     }
   }
 }
@@ -120,10 +120,10 @@ async function autocompleteBenzos(interaction: AutocompleteInteraction) {
   const results = fuse.search(focusedValue);
   if (results.length > 0) {
     const top25 = results.slice(0, 25);
-    interaction.respond(top25.map(choice => ({ name: choice.item.name, value: choice.item.name })));
+    await interaction.respond(top25.map(choice => ({ name: choice.item.name, value: choice.item.name })));
   } else {
     const defaultBenzoNames = benzoNames.slice(0, 25);
-    interaction.respond(defaultBenzoNames.map(choice => ({ name: choice, value: choice })));
+    await interaction.respond(defaultBenzoNames.map(choice => ({ name: choice, value: choice })));
   }
 }
 
@@ -144,11 +144,11 @@ async function autocompleteTimezone(interaction: AutocompleteInteraction) {
       name: choice.item.label,
       value: choice.item.label,
     }));
-    interaction.respond(listResults);
+    await interaction.respond(listResults);
   } else {
     const defaultTimezones = timezoneNames.slice(0, 25);
     const listResults = defaultTimezones.map(choice => ({ name: choice, value: choice }));
-    interaction.respond(listResults);
+    await interaction.respond(listResults);
   }
 }
 
@@ -187,13 +187,13 @@ async function autocompleteConvert(interaction: AutocompleteInteraction) {
     value: unit.abbr,
   }));
   if (results.length > 0) {
-    interaction.respond(abbrChoices(results.map(choice => choice.item)));
+    await interaction.respond(abbrChoices(results.map(choice => choice.item)));
   } else if (measure !== '') {
-    interaction.respond(abbrChoices(displayUnits));
+    await interaction.respond(abbrChoices(displayUnits));
   } else {
     const defaultMeasurements = measurementNames.slice(0, 25);
     const listResults = defaultMeasurements.map(choice => ({ name: choice, value: choice }));
-    interaction.respond(listResults);
+    await interaction.respond(listResults);
   }
 }
 
@@ -221,7 +221,7 @@ async function autocompleteDrugNames(interaction: AutocompleteInteraction) {
   let top25 = [];
   if (results.length > 0) {
     top25 = results.slice(0, 25);
-    interaction.respond(top25.map(choice => (
+    await interaction.respond(top25.map(choice => (
       { name: choice.item.name, value: choice.item.name })));
   } else {
     const TOP_PSYCHS = ['Cannabis', 'MDMA', 'LSD', 'DMT', 'Mushrooms'];
@@ -230,7 +230,7 @@ async function autocompleteDrugNames(interaction: AutocompleteInteraction) {
     const TOP_BENZOS = ['Alprazolam', 'Clonazepam', 'Diazepam', 'Lorazepam', 'Flunitrazepam'];
     const TOP_SPEEDS = ['Nicotine', 'Amphetamine', 'Cocaine', 'Methamphetamine', 'Methylphenidate'];
     const TOP_DRUGS = TOP_PSYCHS.concat(TOP_DISSOS, TOP_OPIATE, TOP_BENZOS, TOP_SPEEDS);
-    interaction.respond(TOP_DRUGS.map(choice => ({ name: choice, value: choice })));
+    await interaction.respond(TOP_DRUGS.map(choice => ({ name: choice, value: choice })));
   }
 }
 
@@ -322,7 +322,6 @@ async function autocompleteQuotes(interaction: AutocompleteInteraction) {
   }
 }
 
-export default autocomplete;
 /**
  * Handles autocomplete information
  * @param {AutocompleteInteraction} interaction
@@ -330,7 +329,7 @@ export default autocomplete;
  * @return {Promise<void>}
  */
 
-export async function autocomplete(interaction: AutocompleteInteraction): Promise<void> {
+async function routeAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
   if (interaction.commandName === 'pill-id') {
     await autocompletePills(interaction);
   } else if (interaction.commandName === 'calc' && interaction.options.getSubcommand() === 'benzo') {
@@ -338,7 +337,7 @@ export async function autocomplete(interaction: AutocompleteInteraction): Promis
   } else if (interaction.commandName === 'timezone') {
     await autocompleteTimezone(interaction);
   } else if (interaction.commandName === 'convert') {
-    autocompleteConvert(interaction);
+    await autocompleteConvert(interaction);
   } else if (interaction.commandName === 'calc' && interaction.options.getSubcommand() === 'opioid') {
     await autocompleteOpioids(interaction);
   } else if (interaction.commandName === 'quote') {
@@ -347,3 +346,14 @@ export async function autocomplete(interaction: AutocompleteInteraction): Promis
     await autocompleteDrugNames(interaction);
   }
 }
+
+export async function autocomplete(interaction: AutocompleteInteraction): Promise<void> {
+  // interactionCreate does not await this, so a failed respond (e.g. Discord 503) must not become an unhandled rejection
+  try {
+    await routeAutocomplete(interaction);
+  } catch (error) {
+    log.error(F, `Autocomplete failed: ${error}`);
+  }
+}
+
+export default autocomplete;
