@@ -739,6 +739,39 @@ async function removeNeedsHelpRole(
   return roleNeedshelp;
 }
 
+export async function readdHelperToActiveThreads(
+  guild: Guild,
+  guildData: GuildData,
+  target: GuildMember,
+  restoredRoleIds: string[],
+  ownThreadId?: string | null,
+): Promise<void> {
+  if (!guildData.channel_tripsit) return;
+  const restoredTeamRole = (guildData.role_helper && restoredRoleIds.includes(guildData.role_helper))
+    || (guildData.role_tripsitter && restoredRoleIds.includes(guildData.role_tripsitter));
+  if (!restoredTeamRole) return;
+
+  try {
+    const channelTripsit = await guild.channels.fetch(guildData.channel_tripsit) as TextChannel | null;
+    if (!channelTripsit?.threads) return;
+    const fetchedThreads = await channelTripsit.threads.fetch();
+    await Promise.all(fetchedThreads.threads.map(async thread => {
+      if (thread?.parentId === guildData.channel_tripsit
+        && thread.id !== ownThreadId
+        && !thread.archived) {
+        try {
+          await thread.members.add(target.id);
+          log.debug(F, `Re-added ${target.displayName} to ${thread.name}`);
+        } catch (err) {
+          log.error(F, `Could not re-add ${target.displayName} to ${thread.name}: ${err}`);
+        }
+      }
+    }));
+  } catch (err) {
+    log.error(F, `Could not fetch tripsit threads to re-add ${target.displayName}: ${err}`);
+  }
+}
+
 /** Gives a user back the roles that were saved when they asked for help. */
 async function restoreOldRoles(
   guild: Guild,
@@ -746,6 +779,8 @@ async function restoreOldRoles(
   target: GuildMember,
   userData: UserData,
   roleNeedshelp: Role,
+  guildData: GuildData,
+  ownThreadId?: string | null,
 ): Promise<void> {
   // Patch for BlueLight: Since we didn't remove roles, don't re-add them
   if (!userData.roles || target.guild.id === env.DISCORD_BL_ID) return;
@@ -753,6 +788,7 @@ async function restoreOldRoles(
   const myMember = await guild.members.fetch(botUserId);
   const myRole = myMember.roles.highest;
   const targetRoles:string[] = userData.roles.split(',');
+  const restoredRoleIds: string[] = [];
 
   log.debug(F, `Adding ${targetRoles.length} old roles to ${target.displayName} (${target.id})`);
 
@@ -790,6 +826,7 @@ async function restoreOldRoles(
 
       try {
         await target.roles.add(roleObj);
+        restoredRoleIds.push(roleObj.id);
         log.debug(F, `${roleObj.name} (${roleObj.id}) added to ${target.displayName} (${target.id})`);
       } catch (err) {
         log.error(F, `Error adding role to target: ${err}`);
@@ -797,6 +834,8 @@ async function restoreOldRoles(
       }
     }));
   }
+
+  await readdHelperToActiveThreads(guild, guildData, target, restoredRoleIds, ownThreadId);
 }
 
 /**
@@ -823,7 +862,7 @@ export async function restoreRolesForDeletedTicket(guild: Guild, ticket: user_ti
 
   const guildData = await getOrCreateGuild(guild.id);
   const roleNeedshelp = await removeNeedsHelpRole(guild, guild.client.user.id, guildData, target);
-  await restoreOldRoles(guild, guild.client.user.id, target, userData, roleNeedshelp);
+  await restoreOldRoles(guild, guild.client.user.id, target, userData, roleNeedshelp, guildData, ticket.thread_id);
 
   if (userData.roles) {
     await db.users.update({ where: { id: userData.id }, data: { roles: null } });
@@ -969,7 +1008,15 @@ export async function tripsitmeUserClose(
   channelTripsitmeta = await fetchMetaChannel(interaction.guild, guildData);
 
   // Re-add old roles
-  await restoreOldRoles(interaction.guild, interaction.client.user.id, target, userData, roleNeedshelp);
+  await restoreOldRoles(
+    interaction.guild,
+    interaction.client.user.id,
+    target,
+    userData,
+    roleNeedshelp,
+    guildData,
+    ticketData.thread_id,
+  );
 
   // Roles are only kept in the database while a ticket is open
   if (userData.roles) {

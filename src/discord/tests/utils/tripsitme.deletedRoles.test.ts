@@ -1,6 +1,7 @@
 import { DiscordAPIError, RESTJSONErrorCodes } from 'discord.js';
-import { restoreRolesForDeletedTicket } from '../../utils/tripsitme';
+import { readdHelperToActiveThreads, restoreRolesForDeletedTicket } from '../../utils/tripsitme';
 import { dbMock } from '../../../vitest/utils/mockDb';
+import { collectionOf } from '../../../vitest/utils/discordStubs';
 
 const role = (id: string, name = `role-${id}`, cmp = -1) => ({ id, name, comparePositionTo: () => cmp });
 const ticket = { id: 't1', user_id: 'uid', thread_id: 'th' };
@@ -86,5 +87,52 @@ describe('restoreRolesForDeletedTicket', () => {
     await restoreRolesForDeletedTicket(guild, ticket as never);
     expect(target.roles.add).not.toHaveBeenCalled();
     expect(dbMock.users.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('readdHelperToActiveThreads', () => {
+  const thread = (over: Record<string, unknown> = {}) => ({
+    id: 't1', parentId: 'ct', archived: false, name: 'thread', members: { add: vi.fn() }, ...over,
+  });
+
+  const guildData = { channel_tripsit: 'ct', role_helper: 'helper', role_tripsitter: 'tripsitter' } as never;
+  const target = { id: 'm1', displayName: 'Helper' } as never;
+
+  function makeGuild(threads: ReturnType<typeof thread>[]) {
+    return {
+      channels: {
+        fetch: vi.fn(async () => ({
+          threads: {
+            fetch: vi.fn(async () => ({ threads: collectionOf(threads.map(t => [t.id, t] as [string, typeof t])) })),
+          },
+        })),
+      },
+    } as never;
+  }
+
+  it('re-adds helpers to active tripsit threads except their own, archived, or other channels', async () => {
+    const own = thread({ id: 'own' });
+    const other = thread({ id: 'other' });
+    const archived = thread({ id: 'old', archived: true });
+    const elsewhere = thread({ id: 'else', parentId: 'different' });
+    const guild = makeGuild([own, other, archived, elsewhere]);
+    await readdHelperToActiveThreads(guild, guildData, target, ['helper'], 'own');
+    expect(other.members.add).toHaveBeenCalledWith('m1');
+    expect(own.members.add).not.toHaveBeenCalled();
+    expect(archived.members.add).not.toHaveBeenCalled();
+    expect(elsewhere.members.add).not.toHaveBeenCalled();
+  });
+
+  it('skips when neither helper nor tripsitter role was restored', async () => {
+    const other = thread({ id: 'other' });
+    await readdHelperToActiveThreads(makeGuild([other]), guildData, target, ['r1'], 'own');
+    expect(other.members.add).not.toHaveBeenCalled();
+  });
+
+  it('continues re-adding other threads if one thread add fails', async () => {
+    const bad = thread({ id: 'bad', members: { add: vi.fn().mockRejectedValue(new Error('nope')) } });
+    const good = thread({ id: 'good' });
+    await readdHelperToActiveThreads(makeGuild([bad, good]), guildData, target, ['tripsitter'], 'own');
+    expect(good.members.add).toHaveBeenCalledWith('m1');
   });
 });
