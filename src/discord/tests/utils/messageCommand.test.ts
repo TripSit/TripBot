@@ -104,6 +104,11 @@ describe('old tilde commands', () => {
     expect(sentText(m.send)).toContain('someone from the @');
     expect(sentText(m.send)).toContain('medical emergency');
     expect(JSON.stringify((m.send.mock.calls[1] as unknown[])[0])).toContain('Warm line directory');
+    // Regression test for TripSit/TripBot#806: source indentation must not leak into the rendered message
+    expect(sentText(m.send)).not.toMatch(/^[ \t]+\S/m);
+    expect(sentText(m.send).endsWith('on behalf of anyone.')).toBe(true);
+    const embed = (m.send.mock.calls[1] as unknown as [{ embeds: Array<{ data: { description: string } }> }])[0].embeds[0];
+    expect(embed.data.description).not.toMatch(/^[ \t]+/m);
     await messageCommand(m.message);
     expect(sentText(m.send, 2)).toContain('you just used that command');
     expect(m.send).toHaveBeenCalledTimes(3);

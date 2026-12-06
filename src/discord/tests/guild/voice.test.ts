@@ -1,6 +1,6 @@
 /* eslint-disable max-len, sonarjs/no-duplicate-string */
 import { PermissionsBitField, TextChannel } from 'discord.js';
-import { dVoice } from '../../commands/guild/d.voice';
+import { dVoice, TENT_NAME_MAX_LENGTH, TENT_RENAME_WAIT_MS } from '../../commands/guild/d.voice';
 import { lastReply, slashStub } from '../../../vitest/utils/commandStubs';
 import { stubInstance } from '../../../vitest/utils/discordStubs';
 
@@ -28,7 +28,7 @@ const tent = (over: Record<string, unknown> = {}) => {
     permissionsFor: vi.fn(() => ({ has: () => true })),
     guild: { roles: { cache: roles, everyone: { id: 'everyone' } } },
     members: new Map([['m1', { id: 'm1' }]]),
-    setName: vi.fn(),
+    setName: vi.fn(async () => undefined),
     setUserLimit: vi.fn(),
     send: vi.fn(),
     overwrites,
@@ -123,6 +123,56 @@ describe('tent name', () => {
     mocks.bigBrother.mockResolvedValueOnce('offensive');
     const bad = await run('name', c, { name: 'bad' });
     expect(title(bad.stub)).toBe('Tent not renamed');
+  });
+
+  it('caps the name option and refuses blank or overlong names before touching the channel', async () => {
+    const subcommand = (dVoice.data.toJSON().options ?? []).find(option => option.name === 'name') as { options: Array<{ name: string; max_length?: number }> };
+    expect(subcommand.options.find(option => option.name === 'name')?.max_length).toBe(TENT_NAME_MAX_LENGTH);
+
+    const c = tent();
+    mocks.bigBrother.mockClear();
+    const long = await run('name', c, { name: 'x'.repeat(5000) });
+    expect(title(long.stub)).toBe('Tent not renamed');
+    const blank = await run('name', c, { name: '   ' });
+    expect(title(blank.stub)).toBe('Tent not renamed');
+    expect(c.setName).not.toHaveBeenCalled();
+    expect(mocks.bigBrother).not.toHaveBeenCalled();
+
+    mocks.bigBrother.mockResolvedValueOnce('clean');
+    await run('name', c, { name: `  ${'y'.repeat(TENT_NAME_MAX_LENGTH)}  ` });
+    expect(c.setName).toHaveBeenCalledWith(`⛺│${'y'.repeat(TENT_NAME_MAX_LENGTH)}`);
+  });
+
+  it('reports a rename Discord rejects instead of throwing', async () => {
+    const c = tent({ setName: vi.fn(async () => { throw new Error('Invalid Form Body'); }) });
+    mocks.bigBrother.mockResolvedValueOnce('clean');
+    const { result, stub } = await run('name', c, { name: 'Chill' });
+    expect(result).toBe(true);
+    expect(title(stub)).toBe('Tent not renamed');
+    expect(c.send).not.toHaveBeenCalled();
+  });
+
+  it('answers right away when Discord holds the rename for its rate limit', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(log, 'error').mockImplementation(() => undefined as never);
+    try {
+      const held: { reject?: (error: Error) => void } = {};
+      const c = tent({ setName: vi.fn(() => new Promise((_resolve, reject) => { held.reject = reject; })) });
+      mocks.bigBrother.mockResolvedValueOnce('clean');
+      const pending = run('name', c, { name: 'Chill' });
+      await vi.advanceTimersByTimeAsync(TENT_RENAME_WAIT_MS);
+      const { result, stub } = await pending;
+      expect(result).toBe(true);
+      expect(title(stub)).toBe('Tent rename queued');
+      expect(c.send).not.toHaveBeenCalled();
+      // A late failure is logged, not left as an unhandled rejection.
+      held.reject?.(new Error('late'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(errorSpy).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('late'));
+    } finally {
+      errorSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

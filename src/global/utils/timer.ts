@@ -33,6 +33,7 @@ import {
 import { deleteDiscordPrivacyData, deleteStaleModThread } from '../../discord/utils/privacyDeletion';
 import { fetchGuildBanIds } from '../../discord/utils/guildBans';
 import { remindUnansweredTripSitTicket } from '../../discord/utils/tripsitResponseReminder';
+import { readdHelperToActiveThreads } from '../../discord/utils/tripsitme';
 
 const F = f(__filename);
 
@@ -137,6 +138,7 @@ async function restoreTicketRoles(ticket: TicketRow, userData: UserRow): Promise
     const myRole = myMember.roles.highest;
 
     // Restore the old roles
+    const restoredRoleIds: string[] = [];
     await waitForTimerTasks(userData.roles.split(',').map(async role => {
       const roleObj = await guild.roles.fetch(role);
       if (roleObj && roleObj.name !== '@everyone'
@@ -148,12 +150,15 @@ async function restoreTicketRoles(ticket: TicketRow, userData: UserRow): Promise
         log.debug(F, `Adding ${userData.discord_id}'s ${role} role`);
         try {
           await member.roles.add(roleObj);
+          restoredRoleIds.push(roleObj.id);
         } catch (err) {
           log.error(F, stripIndents`Failed to add ${member.displayName}'s ${roleObj.name}\
            role in ${member.guild.name}: ${err}`);
         }
       }
     }));
+
+    await readdHelperToActiveThreads(guild, guildData, member, restoredRoleIds, ticket.thread_id);
 
     // Remove the needshelp role
     const needshelpRole = await guild.roles.fetch(guildData.role_needshelp as string);
@@ -278,8 +283,12 @@ async function processTicket(ticket: TicketRow): Promise<void> {
   await remindUnansweredTripSitTicket(ticket);
 }
 
-async function deleteStaleThread(thread: ThreadChannel, channel: TextChannel): Promise<void> {
-  // Failsafe for orphaned archived TripSit threads after the six-day retention window.
+// Archived threads in the meta channel that no ticket tracks (made with Discord's own "Create Thread") are deleted
+// after this many days without a message.
+const META_THREAD_IDLE_DAYS = 30;
+
+async function deleteStaleThread(thread: ThreadChannel, channel: TextChannel, idleDays = 6): Promise<void> {
+  // Failsafe for orphaned archived threads after their retention window (six days for TripSit threads).
   try {
     await thread.fetch();
 
@@ -288,9 +297,9 @@ async function deleteStaleThread(thread: ThreadChannel, channel: TextChannel): P
     const userMessages = messages.filter(msg => !msg.system);
     const lastUserMessage = userMessages.first();
 
-    if (lastUserMessage && DateTime.fromJSDate(lastUserMessage.createdAt) <= DateTime.local().minus({ days: 6 })) {
+    if (lastUserMessage && DateTime.fromJSDate(lastUserMessage.createdAt) <= DateTime.local().minus({ days: idleDays })) {
       await thread.delete();
-      log.debug(F, `Deleted thread ${thread.name} in ${channel.name} after six days of inactivity`);
+      log.debug(F, `Deleted thread ${thread.name} in ${channel.name} after ${idleDays} days of inactivity`);
     }
   } catch {
     // Thread was likely manually deleted
@@ -344,6 +353,40 @@ async function cleanTripsitThreads(guildData: GuildRow): Promise<void> {
   await waitForTimerTasks(threadList.threads.map(thread => deleteStaleThread(thread, channel)));
 }
 
+async function cleanMetaThreads(guildData: GuildRow): Promise<void> {
+  if (!guildData.channel_tripsitmeta) return;
+  let channel: TextChannel;
+  try {
+    const guild = await discordClient.guilds.fetch(guildData.id);
+    channel = await guild.channels.fetch(guildData.channel_tripsitmeta) as TextChannel;
+  } catch {
+    // Guild or channel is gone; the meta channel setting is managed by /setup, so leave it alone.
+    return;
+  }
+  if (!channel) return;
+  const metaPerms = await checkChannelPermissions(channel, [
+    'ViewChannel' as PermissionResolvable,
+    'ManageThreads' as PermissionResolvable,
+  ]);
+  if (!metaPerms.hasPermission) return;
+
+  // Threads a ticket still points at are deleted together with that ticket, so leave them to the ticket cleanup.
+  const ticketThreads = await db.user_tickets.findMany({
+    where: { meta_thread_id: { not: null } },
+    select: { meta_thread_id: true },
+  });
+  const ticketThreadIds = new Set(ticketThreads.map(ticket => ticket.meta_thread_id));
+
+  const before = new Date().setDate(new Date().getDate() - META_THREAD_IDLE_DAYS);
+  const archived = await Promise.all((['public', 'private'] as const).map(type => channel.threads.fetch({
+    archived: { type, fetchAll: true, before },
+  })));
+  const untracked = archived
+    .flatMap(list => [...list.threads.values()])
+    .filter(thread => !ticketThreadIds.has(thread.id));
+  await waitForTimerTasks(untracked.map(thread => deleteStaleThread(thread, channel, META_THREAD_IDLE_DAYS)));
+}
+
 async function checkTickets() { // eslint-disable-line @typescript-eslint/no-unused-vars
   // Process tickets
   const ticketData = await db.user_tickets.findMany();
@@ -353,6 +396,7 @@ async function checkTickets() { // eslint-disable-line @typescript-eslint/no-unu
   // As a failsafe, delete orphaned archived TripSit threads after six days of inactivity.
   const guildDataList = await db.discord_guilds.findMany();
   await waitForTimerTasks(guildDataList.map(guildData => cleanTripsitThreads(guildData)));
+  await waitForTimerTasks(guildDataList.map(guildData => cleanMetaThreads(guildData)));
 }
 
 async function expireMindsetRole(mindsetUser: UserRow): Promise<void> {

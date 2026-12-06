@@ -64,6 +64,12 @@ type LevelData = {
 
 type LeaderboardData = Awaited<ReturnType<typeof leaderboardV2>>;
 
+/** Returns which of the given Discord ids still count for ranking, for example the ones still in the guild. */
+export type RankFilter = (discordIds: string[]) => Promise<Set<string>>;
+
+/** /leaderboard only ranks the top rows of each board, so ranks are only re-counted within that window. */
+export const RANKED_ROWS = 100;
+
 const emptyLevelEntry = () => ({
   level: 0,
   level_exp: 0,
@@ -133,8 +139,42 @@ async function applyLevelFreeze(
   }
 }
 
+/**
+ * Re-count this user's rank in every board where they sit in the top RANKED_ROWS, skipping the users above them
+ * that the filter drops, so /levels matches the rank /leaderboard shows. Lower ranks keep their database position.
+ */
+async function rankAmongKept(
+  leaderboardData: LeaderboardData,
+  discordId: string,
+  results: LevelData,
+  keep: RankFilter,
+): Promise<void> {
+  const above = new Map<string, string[]>();
+  for (const type of Object.keys(leaderboardData)) {
+    const typeKey = type as keyof typeof leaderboardData;
+    const typeData = leaderboardData[typeKey];
+    for (const category of Object.keys(typeData)) {
+      const categoryData = typeData[category as keyof typeof typeData];
+      const index = categoryData.findIndex(user => user.discord_id === discordId);
+      if (index === -1 || index >= RANKED_ROWS) continue;
+      above.set(`${typeKey}.${category}`, categoryData.slice(0, index).map(user => user.discord_id));
+    }
+  }
+
+  const candidates = [...new Set([...above.values()].flat())];
+  if (candidates.length === 0) return;
+  const kept = await keep(candidates);
+
+  for (const [key, ids] of above) {
+    const [typeKey, category] = key.split('.') as [keyof LevelData, string];
+    const entry = results[typeKey][category];
+    if (entry) entry.rank = ids.filter(id => kept.has(id)).length + 1;
+  }
+}
+
 export async function levels(
   discordId: string,
+  keepForRank?: RankFilter,
 ):Promise<LevelData> {
   const leaderboardData = await leaderboardV2();
 
@@ -148,6 +188,9 @@ export async function levels(
   } as LevelData;
 
   const participatingKeys = await fillUserLevels(leaderboardData, discordId, results);
+  if (keepForRank) {
+    await rankAmongKept(leaderboardData, discordId, results, keepForRank);
+  }
 
   if (frozenLevel !== null) {
     await applyLevelFreeze(leaderboardData, results, frozenLevel, participatingKeys);

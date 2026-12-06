@@ -2,6 +2,7 @@
 import {
   Message,
   MessageReaction,
+  PartialMessageReaction,
   TextChannel,
 } from 'discord.js';
 import { stripIndents } from 'common-tags';
@@ -65,6 +66,44 @@ type MessageCounterType = {
  *
  * @param {Message} message
  */
+const bigAnnouncementPoints = {
+  '❤': 'empathy_points',
+  '🕴': 'move_points',
+  '💧': 'sparkle_points',
+};
+
+// Reacting to a big announcement with its emoji earns (and un-reacting takes back) one of its /h2flow points
+async function awardBigAnnouncementReactions(msg: Message, emoji: string): Promise<void> {
+  await msg.react(emoji);
+  const filter = (reaction:MessageReaction) => reaction.emoji.name === emoji;
+  const collector = msg.createReactionCollector({ filter, time: 0, dispose: true });
+
+  const adjustPoints = async (reaction: MessageReaction | PartialMessageReaction, userId: string, amount: number) => {
+    const pointType = bigAnnouncementPoints[reaction.emoji.name as keyof typeof bigAnnouncementPoints];
+    await db.users.upsert({
+      where: {
+        discord_id: userId,
+      },
+      create: {
+        discord_id: userId,
+        [pointType]: amount,
+      },
+      update: {
+        [pointType]: {
+          increment: amount,
+        },
+      },
+    });
+  };
+
+  collector.on('collect', async (reaction, user) => adjustPoints(reaction, user.id, 1));
+  collector.on('remove', async (reaction, user) => adjustPoints(reaction, user.id, -1));
+}
+
+function isGeneralChat(channel: Message['channel'], categories: string[]): channel is TextChannel {
+  return channel instanceof TextChannel && channel.parentId !== null && categories.includes(channel.parentId);
+}
+
 export async function announcements(message:Message) {
   const hrAnnouncements = [
     '**Reminder:** For the safety of everyone involved, sourcing (buying or selling anything) is against our network rules. If someone contacts you to find, buy, trade, or give you drugs, you can report it by using /report or by clicking their name > Apps > TripBot Report User. This rule also applies to private messages. Be safe, and don\'t trust random internet folk.',
@@ -131,17 +170,17 @@ export async function announcements(message:Message) {
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/largest-sandwich) The largest sandwich ever made weighed 2,467kg (5,440 lb) and was close to half a metre thick!.',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/longest-sausage) The longest sausage ever made was 62.75km (38.99 miles) long.',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/largest-pizza) The largest pizza ever made was 1,296.72 m² (13,957.77 ft²) and included over 630,000 pepperoni slices!',
-    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/111847-longest-jump-by-a-cat) The longest jump by a cat is 230 cm (7 ft 6.551 in) achieved by Sputnik the cat.',
-    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/largest-collection-of-rubber-ducks) The largest collection of rubber ducks is 5,631.',
+    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/111847-longest-jump-by-a-cat) The longest jump by a cat is 2.58 m (8 ft 5 in), achieved by Oscar the cat in 2025.',
+    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/largest-collection-of-rubber-ducks) The largest collection of rubber ducks is 12,209.',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/oldest-message-in-a-bottle) The oldest message in a bottle spent 131 years, 223 days at sea.',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/fastest-time-to-eat-a-bowl-of-pasta) The fastest time to eat a bowl of pasta is 17.03 seconds.',
-    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/most-ice-cream-scoops-balanced-on-a-cone) The most ice cream scoops balanced on a cone is 125.',
+    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/most-ice-cream-scoops-balanced-on-a-cone) The most ice cream scoops balanced on a cone is 132.',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/largest-collection-of-pokemon-memorabilia) The largest collection of Pokémon memorabilia is 17,127 items.',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/69605-longest-conga-line) The record for the longest conga line is 119,986 people.',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/longest-cake) The longest cake ever made was 5300m (17,388 ft) long, and was eaten in 10 minutes!',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/heaviest-train-pulled-with-beard) The heaviest train pulled with a beard weighed 2,753kg (6,069 lb)!',
-    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/70851-largest-cow-ever) The tallest cow recorded was "Blossom" who stood at 190cm (74.8 in) tall!',
-    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/372384-fastest-marathon-dressed-as-an-elf-male) The fastest marathon dressed as an elf is 2 hours, 56 minutes!',
+    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/70851-largest-cow-ever) The tallest cow recorded was "Blosom" who stood at 190cm (74.8 in) tall!',
+    '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/372384-fastest-marathon-dressed-as-an-elf-male) The fastest marathon dressed as an elf is 2 hours, 56 minutes and 59 seconds!',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/longest-noodle) The longest noodle ever made was 3,084m (10,119 ft) long!',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/103131-most-spoons-balanced-on-the-body) The most spoons balanced on a human body is 96!',
     '[**Did you know?**](https://www.guinnessworldrecords.com/world-records/most-t-shirts-worn-at-once) The most t-shirts worn at once is 260!',
@@ -161,12 +200,8 @@ export async function announcements(message:Message) {
     return;
   }
 
-  if (message.channel instanceof TextChannel
-    && message.channel.parentId
-    && generalChatCategories.includes(message.channel.parentId)) {
-    messageCounter[message.channel.id] = messageCounter[message.channel.id]
-      ? messageCounter[message.channel.id] + 1
-      : 1;
+  if (isGeneralChat(message.channel, generalChatCategories)) {
+    messageCounter[message.channel.id] = (messageCounter[message.channel.id] ?? 0) + 1;
 
     if (messageCounter[message.channel.id] % bigFrequency === 0) {
       const bigAnnouncementDict = {
@@ -207,56 +242,9 @@ export async function announcements(message:Message) {
       embed.setAuthor(null);
       embed.setFooter({ text: bigAnnouncementDict[bigFrequencyCounter as keyof typeof bigAnnouncementDict].footer });
       embed.setDescription(bigAnnouncementDict[bigFrequencyCounter as keyof typeof bigAnnouncementDict].message);
-      await message.channel.send({ embeds: [embed] })
-        .then(async msg => {
-          await msg.react(bigAnnouncementDict[bigFrequencyCounter as keyof typeof bigAnnouncementDict].emoji);
-          const filter = (reaction:MessageReaction) => reaction.emoji.name === bigAnnouncementDict[bigFrequencyCounter as keyof typeof bigAnnouncementDict].emoji;
-          const collector = msg.createReactionCollector({ filter, time: 0, dispose: true });
-
-          const pointDict = {
-            '❤': 'empathy_points',
-            '🕴': 'move_points',
-            '💧': 'sparkle_points',
-          };
-
-          collector.on('collect', async (reaction, user) => {
-            const pointType = pointDict[reaction.emoji.name as keyof typeof pointDict];
-            await db.users.upsert({
-              where: {
-                discord_id: user.id,
-              },
-              create: {
-                discord_id: user.id,
-                [pointType]: 1,
-              },
-              update: {
-                [pointType]: {
-                  increment: 1,
-                },
-              },
-            });
-          });
-
-          collector.on('remove', async (reaction, user) => {
-            const pointType = pointDict[reaction.emoji.name as keyof typeof pointDict];
-            // Increment the users's pointType
-
-            await db.users.upsert({
-              where: {
-                discord_id: user.id,
-              },
-              create: {
-                discord_id: user.id,
-                [pointType]: -1,
-              },
-              update: {
-                [pointType]: {
-                  increment: -1,
-                },
-              },
-            });
-          });
-        });
+      const bigAnnouncement = bigAnnouncementDict[bigFrequencyCounter as keyof typeof bigAnnouncementDict];
+      const msg = await message.channel.send({ embeds: [embed] });
+      await awardBigAnnouncementReactions(msg, bigAnnouncement.emoji);
     } else if (messageCounter[message.channel.id] % frequency === 0) {
       // If the number of messages sent in the channel / by (frequency) has no remainder..
 

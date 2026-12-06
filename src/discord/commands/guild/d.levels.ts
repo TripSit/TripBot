@@ -6,11 +6,12 @@ import {
   ButtonStyle,
   ChatInputCommandInteraction,
   // UserContextMenuCommandInteraction,
+  Guild,
   GuildMember,
   MessageFlags,
   SlashCommandBuilder,
 } from 'discord.js';
-import { levels } from '../../../global/commands/g.levels';
+import { levels, RankFilter } from '../../../global/commands/g.levels';
 import { profile } from '../../../global/commands/g.profile';
 import { getPersonaInfo } from '../../../global/commands/g.rpg';
 import { SlashCommand } from '../../@types/commandDef';
@@ -247,6 +248,18 @@ function drawIcons(
   });
 }
 
+/** Ranks count only users still in the guild, the same way /leaderboard ranks them. */
+function guildMembersOnly(guild: Guild): RankFilter {
+  return async discordIds => {
+    for (let i = 0; i < discordIds.length; i += 100) {
+      // One gateway member request takes at most 100 user ids; ids that left the guild are simply not returned.
+      const batch = discordIds.slice(i, i + 100);
+      await guild.members.fetch({ user: batch }).catch(() => null); // eslint-disable-line no-await-in-loop
+    }
+    return new Set(discordIds.filter(id => guild.members.cache.has(id)));
+  };
+}
+
 export const dLevels: SlashCommand = {
   data: new SlashCommandBuilder()
     .setName('levels')
@@ -290,7 +303,7 @@ export const dLevels: SlashCommand = {
       // Check get fresh persona data
       await getPersonaInfo(targetUser.id),
       // Get the levels of the user
-      await levels(targetUser.id),
+      await levels(targetUser.id, guildMembersOnly(interaction.guild)),
       // Load Images
       await Canvas.loadImage(await getAsset('cardLevelIcons')),
       await Canvas.loadImage(targetUser.displayAvatarURL({ extension: 'jpg' })),

@@ -252,12 +252,7 @@ describe('helperButton', () => {
     expect(content(d)).toContain('Intro to Tripsitting');
   });
 
-  it('handles missing users and deleted roles', async () => {
-    db.users.findUnique = vi.fn().mockResolvedValue(null) as never;
-    const noUser = press();
-    await helperButton(noUser as never);
-    expect(noUser.reply).not.toHaveBeenCalled();
-    db.users.findUnique = vi.fn().mockResolvedValue({ last_was_helper: null }) as never;
+  it('handles deleted roles', async () => {
     const noRole = press({ guild: { id: 'g1', roles: { fetch: vi.fn(async () => null) } } });
     await helperButton(noRole as never);
     expect(content(noRole)).toContain('was deleted');
@@ -267,11 +262,12 @@ describe('helperButton', () => {
     mocks.user.mockResolvedValueOnce({ id: 'db1', helper_role_ban: true });
     const banned = press();
     await helperButton(banned as never);
-    expect(banned.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('Unable to add') });
+    expect(banned.reply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Unable to add') }));
+    expect(banned.editReply).not.toHaveBeenCalled();
     const holder = press({}, ['h']);
     await helperButton(holder as never);
     expect(holder.member.roles.remove).toHaveBeenCalled();
-    db.users.findUnique = vi.fn().mockResolvedValue({ last_was_helper: new Date() }) as never;
+    mocks.user.mockResolvedValue({ id: 'db1', last_was_helper: new Date() });
     const returning = press({}, [], e.DISCORD_GUILD_ID);
     await helperButton(returning as never);
     expect(returning.member.roles.add).toHaveBeenCalled();
@@ -279,6 +275,16 @@ describe('helperButton', () => {
     const elsewhere = press();
     await helperButton(elsewhere as never);
     expect(content(elsewhere)).toContain('Welcome back');
+  });
+
+  it('removes the role without the Moodle lookup, even for users who never linked an account or are role-banned', async () => {
+    mocks.profile.mockClear();
+    mocks.user.mockResolvedValueOnce({ id: 'db1', helper_role_ban: true });
+    const holder = press({}, ['h']);
+    await helperButton(holder as never);
+    expect(holder.member.roles.remove).toHaveBeenCalled();
+    expect(content(holder)).toContain('has been removed');
+    expect(mocks.profile).not.toHaveBeenCalled();
   });
 
   it('stops quietly when the guild or member vanish between the click and the submission', async () => {
@@ -306,6 +312,23 @@ describe('helperButton', () => {
     expect((await attempt({}, row => { row.channel_tripsitmeta = null; })).submit.editReply).not.toHaveBeenCalled();
     expect((await attempt({}, row => { row.channel_tripsit = null; })).submit.editReply).not.toHaveBeenCalled();
     expect(db.users.upsert).not.toHaveBeenCalled();
+    expect(guild.roles.fetch).toHaveBeenCalled();
+  });
+
+  it('does not add the role for a modal submitted from another click', async () => {
+    const guild = {
+      id: 'g1',
+      roles: { fetch: vi.fn(async (id: string) => ({ id, name: 'Helper' })) },
+      channels: { fetch: vi.fn(async () => ({ id: 'meta', send: vi.fn() })) },
+    };
+    const submit = {
+      customId: '"ID":"RR","II":"other"', guild, member: {}, deferReply: vi.fn(), editReply: vi.fn(), fields: { getTextInputValue: vi.fn(() => 'answer') },
+    };
+    const b = press({ guild });
+    b.awaitModalSubmit = vi.fn(resolvingModal(submit));
+    await helperButton(b as never);
+    await flushPromises();
+    expect(b.member.roles.add).not.toHaveBeenCalled();
   });
 
   it('collects an application for new helpers and announces them', async () => {

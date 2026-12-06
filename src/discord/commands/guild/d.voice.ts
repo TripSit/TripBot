@@ -38,10 +38,45 @@ function hasExplicitPermission(channel: VoiceBasedChannel, member: GuildMember, 
   return null; // No explicit permission overwrite for this permission
 }
 
+// Discord caps channel names at 100 characters, and the `⛺│` prefix takes two of them. Leaving extra room keeps
+// the name valid however Discord counts the emoji.
+export const TENT_NAME_MAX_LENGTH = 90;
+// Discord allows two renames per channel every 10 minutes, and discord.js holds a rate-limited rename until the
+// window opens. Wait this long for the rename before telling the user it is queued instead of leaving them hanging.
+export const TENT_RENAME_WAIT_MS = 5000;
+
+type RenameOutcome = 'renamed' | 'queued';
+
+async function renameTent(voiceChannel: VoiceBasedChannel, newName: string): Promise<RenameOutcome> {
+  let answered = false;
+  let timer: NodeJS.Timeout | undefined;
+  const rename = voiceChannel.setName(`⛺│${newName}`).then((): RenameOutcome => 'renamed');
+  // A rename that fails after we have already answered must still be handled, or it becomes an unhandled rejection.
+  rename.catch(error => {
+    if (answered) log.error(F, `Queued tent rename failed: ${(error as Error).message}`);
+  });
+  const queued = new Promise<RenameOutcome>(resolve => {
+    timer = setTimeout(() => resolve('queued'), TENT_RENAME_WAIT_MS);
+  });
+  try {
+    return await Promise.race([rename, queued]);
+  } finally {
+    answered = true;
+    clearTimeout(timer);
+  }
+}
+
 async function tentName(
   voiceChannel: VoiceBasedChannel,
-  newName: string,
+  rawName: string,
 ):Promise<EmbedBuilder> {
+  const newName = rawName.trim();
+  // The option is capped too, but check here as well so an outdated command registration cannot get past it.
+  if (newName.length === 0 || newName.length > TENT_NAME_MAX_LENGTH) {
+    return errorEmbed(`Tent names must be between 1 and ${TENT_NAME_MAX_LENGTH} characters long.`)
+      .setTitle('Tent not renamed');
+  }
+
   // Run the new name through the same keyword automod used on chat messages (bigBrother).
   // If it flags the name, keep the current name and tell the user why.
   const nameCategory = await bigBrother(newName.toLowerCase());
@@ -50,7 +85,22 @@ async function tentName(
       .setTitle('Tent not renamed');
   }
 
-  voiceChannel.setName(`⛺│${newName}`);
+  let outcome: RenameOutcome;
+  try {
+    outcome = await renameTent(voiceChannel, newName);
+  } catch (error) {
+    log.error(F, `Tent rename failed: ${(error as Error).message}`);
+    return errorEmbed('Discord would not accept that name, so your tent was not renamed.')
+      .setTitle('Tent not renamed');
+  }
+
+  if (outcome === 'queued') {
+    return embedTemplate()
+      .setTitle('Tent rename queued')
+      .setColor(Colors.Yellow)
+      .setDescription(`Discord only allows two renames every 10 minutes, so ${voiceChannel} will be renamed to `
+        + `"${newName}" when that limit resets.`);
+  }
 
   // Send the tent update message
   const embed = new EmbedBuilder()
@@ -408,6 +458,7 @@ export const dVoice: SlashCommand = {
       .addStringOption(option => option
         .setName('name')
         .setDescription('The new name for your Tent')
+        .setMaxLength(TENT_NAME_MAX_LENGTH)
         .setRequired(true)))
     .addSubcommand(subcommand => subcommand
       .setName('limit')
