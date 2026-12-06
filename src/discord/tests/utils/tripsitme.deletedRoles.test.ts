@@ -135,4 +135,11 @@ describe('readdHelperToActiveThreads', () => {
     await readdHelperToActiveThreads(makeGuild([bad, good]), guildData, target, ['tripsitter'], 'own');
     expect(good.members.add).toHaveBeenCalledWith('m1');
   });
+
+  it('handles missing tripsit channel or fetch failures gracefully', async () => {
+    const missing = { channels: { fetch: vi.fn().mockResolvedValue(null) } } as never;
+    const failing = { channels: { fetch: vi.fn().mockRejectedValue(new Error('gone')) } } as never;
+    await expect(readdHelperToActiveThreads(missing, guildData, target, ['helper'])).resolves.toBeUndefined();
+    await expect(readdHelperToActiveThreads(failing, guildData, target, ['helper'])).resolves.toBeUndefined();
+  });
 });
