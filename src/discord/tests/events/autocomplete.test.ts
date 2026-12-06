@@ -224,3 +224,25 @@ describe('autocomplete: refreshed drug cache', () => {
     }
   });
 });
+
+describe('autocomplete: failed respond', () => {
+  it.each([
+    { commandName: 'pill-id', focusedName: 'color', focused: 'red' },
+    { commandName: 'timezone', focused: 'utc' },
+    { commandName: 'convert', focused: 'm', data: [] },
+    { commandName: 'drug', focused: 'mdma' },
+  ])('awaits respond and swallows its failure for $commandName', async c => {
+    // interactionCreate does not await autocomplete(), so a respond nobody awaits is an unhandled rejection
+    let awaited = 0;
+    const respond = vi.fn(() => ({
+      then: (_resolve: unknown, reject: (e: Error) => void) => {
+        awaited += 1;
+        reject(new Error('Service Unavailable'));
+      },
+    }));
+    const i = interaction({ ...c, respond: respond as never });
+    await expect(autocomplete(i.raw)).resolves.toBeUndefined();
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(awaited).toBe(1);
+  });
+});
