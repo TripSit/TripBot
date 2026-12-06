@@ -33,6 +33,7 @@ import {
 import { deleteDiscordPrivacyData, deleteStaleModThread } from '../../discord/utils/privacyDeletion';
 import { fetchGuildBanIds } from '../../discord/utils/guildBans';
 import { remindUnansweredTripSitTicket } from '../../discord/utils/tripsitResponseReminder';
+import { readdHelperToActiveThreads } from '../../discord/utils/tripsitme';
 
 const F = f(__filename);
 
@@ -137,6 +138,7 @@ async function restoreTicketRoles(ticket: TicketRow, userData: UserRow): Promise
     const myRole = myMember.roles.highest;
 
     // Restore the old roles
+    const restoredRoleIds: string[] = [];
     await waitForTimerTasks(userData.roles.split(',').map(async role => {
       const roleObj = await guild.roles.fetch(role);
       if (roleObj && roleObj.name !== '@everyone'
@@ -148,12 +150,15 @@ async function restoreTicketRoles(ticket: TicketRow, userData: UserRow): Promise
         log.debug(F, `Adding ${userData.discord_id}'s ${role} role`);
         try {
           await member.roles.add(roleObj);
+          restoredRoleIds.push(roleObj.id);
         } catch (err) {
           log.error(F, stripIndents`Failed to add ${member.displayName}'s ${roleObj.name}\
            role in ${member.guild.name}: ${err}`);
         }
       }
     }));
+
+    await readdHelperToActiveThreads(guild, guildData, member, restoredRoleIds, ticket.thread_id);
 
     // Remove the needshelp role
     const needshelpRole = await guild.roles.fetch(guildData.role_needshelp as string);
