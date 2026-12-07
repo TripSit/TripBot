@@ -4,7 +4,6 @@ import {
   GuildMemberUpdateEvent,
 } from '../@types/eventDef';
 import { getOrCreateGuild } from '../../global/utils/dbRecords';
-import { getOpenTicket } from '../../global/utils/tickets';
 import { randomItem } from '../../global/utils/random';
 import {
   MINDSET_ROLES, TTS_MINDSET_ROLES, LEVEL_COLOR_ROLES, DONOR_COLOR_ROLES, vipRolesAtOrAbove,
@@ -199,12 +198,20 @@ async function removeExTeamFromThreads(
     // Only look the user up; a helper leaving a role shouldn't create a record
     const userData = await db.users.findUnique({ where: { discord_id: newMember.user.id }, select: { id: true } });
 
-    const ticketData = userData ? await getOpenTicket(userData.id) : null;
+    // Never remove someone from their own ticket threads. Matching only an *open* ticket missed the reopen case:
+    // help mode strips the helper role before the reopened ticket is marked open again (#1636).
+    const ownTickets = userData
+      ? await db.user_tickets.findMany({
+        where: { user_id: userData.id, status: { not: 'DELETED' }, thread_id: { not: null } },
+        select: { thread_id: true },
+      })
+      : [];
+    const ownThreadIds = new Set(ownTickets.map(ticket => ticket.thread_id));
 
     const fetchedThreads = await channelTripsit.threads.fetch();
     fetchedThreads.threads.forEach(async thread => {
       if (thread?.parentId === guildData.channel_tripsit
-        && thread.id !== ticketData?.thread_id
+        && !ownThreadIds.has(thread.id)
         && !thread.archived) {
         log.debug(F, `Removing ${newMember.displayName} from ${thread.name}`);
         await thread.members.remove(newMember.id);

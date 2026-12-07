@@ -162,7 +162,7 @@ describe('guildMemberUpdate', () => {
     function setup(threads: ReturnType<typeof thread>[], ticketThread: string | null = null) {
       dbMock.discord_guilds.upsert.mockResolvedValue({ channel_tripsit: 'ct', role_helper: 'helper', role_tripsitter: 'tripsitter' } as never);
       dbMock.users.findUnique.mockResolvedValue({ id: 'uid' } as never);
-      getOpenTicket.mockResolvedValue(ticketThread ? { thread_id: ticketThread } : null);
+      dbMock.user_tickets.findMany.mockResolvedValue((ticketThread ? [{ thread_id: ticketThread }] : []) as never);
       (global as unknown as { discordClient: unknown }).discordClient = {
         channels: {
           fetch: vi.fn(async (id: string) => (id === 'ct'
@@ -185,6 +185,18 @@ describe('guildMemberUpdate', () => {
       expect(elsewhere.members.remove).not.toHaveBeenCalled();
     });
 
+    it('keeps a helper in their own ticket when help mode strips the role before a reopen marks it open (#1636)', async () => {
+      const own = thread({ id: 'own' });
+      const other = thread({ id: 'other' });
+      setup([own, other], 'own');
+      await change(['helper'], []);
+      expect(dbMock.user_tickets.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { user_id: 'uid', status: { not: 'DELETED' }, thread_id: { not: null } },
+      }));
+      expect(other.members.remove).toHaveBeenCalledWith('m1');
+      expect(own.members.remove).not.toHaveBeenCalled();
+    });
+
     it('removes helpers from other active threads even when help mode saved their role', async () => {
       const own = thread({ id: 'own' });
       const other = thread({ id: 'other' });
@@ -201,7 +213,7 @@ describe('guildMemberUpdate', () => {
       dbMock.users.findUnique.mockResolvedValue(null);
       await change(['helper'], []);
       expect(dbMock.users.upsert).not.toHaveBeenCalled();
-      expect(getOpenTicket).not.toHaveBeenCalled();
+      expect(dbMock.user_tickets.findMany).not.toHaveBeenCalled();
       expect(t.members.remove).toHaveBeenCalledWith('m1');
     });
 
