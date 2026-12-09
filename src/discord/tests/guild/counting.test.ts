@@ -50,6 +50,13 @@ describe('countingSetup', () => {
     expect(db.counting.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ type }) }));
   });
 
+  it('lists the no-repeat-breaking rule', async () => {
+    const c = channel();
+    await countingSetup(c, 'NORMAL', 0, false, true);
+    const intro = (c.send as ReturnType<typeof vi.fn>).mock.calls[0][0].embeds[0].data.description;
+    expect(intro).toContain("You can't count twice in a row, and you can't break the combo twice in a row.");
+  });
+
   it('refuses to overwrite without override, and keeps history with it', async () => {
     db.counting.findFirst = vi.fn().mockResolvedValue(row({
       last_number: 3, last_number_message_id: 'l', last_number_broken_date: new Date(), last_number_message_author: 'a', last_number_broken_by: 'b', current_stakeholders: 'a,b',
@@ -400,6 +407,34 @@ describe('countMessage', () => {
       expect(mocks.sleep).toHaveBeenCalledWith(10000);
       expect(db.counting.upsert).toHaveBeenCalled();
       if (type === 'TOKEN') expect(db.personas.upsert).toHaveBeenCalled();
+    });
+
+    it('refuses to let whoever broke the last combo break this one too', async () => {
+      for (const type of ['NORMAL', 'TOKEN', 'HARDCORE']) {
+        data({
+          type, current_number: 20, record_number: 5, last_number_broken_by: 'me',
+        });
+        const m = message('99');
+        // eslint-disable-next-line no-await-in-loop
+        await countMessage(m as never);
+        expect(m.reply).toHaveBeenCalledWith({
+          content: "You broke the last combo, so you can't break this one too. Let someone else have a turn! The current number is 20.",
+          allowedMentions: { parse: [] },
+        });
+        expect(m.channel.send).not.toHaveBeenCalled();
+        expect(m.guild.members.fetch).not.toHaveBeenCalled();
+      }
+      expect(db.counting.upsert).not.toHaveBeenCalled();
+      expect(db.personas.upsert).not.toHaveBeenCalled();
+    });
+
+    it('lets the owner break the combo again (for testing)', async () => {
+      data({ current_number: 20, last_number_broken_by: e.DISCORD_OWNER_ID.toString() });
+      const m = message('99', { author: { id: e.DISCORD_OWNER_ID.toString() } });
+      await countMessage(m as never);
+      const broken = (m.channel.send as ReturnType<typeof vi.fn>).mock.calls.filter(c => c[0]?.embeds?.[0]?.data?.title === 'Combo Broken!');
+      expect(broken).toHaveLength(1);
+      expect(saved().last_number_broken_by).toBe(e.DISCORD_OWNER_ID.toString());
     });
 
     it('does not announce a record when the old one stands', async () => {
