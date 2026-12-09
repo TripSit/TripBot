@@ -1,5 +1,5 @@
 import {
-  ButtonInteraction, ChannelType, GuildMember, MessageFlags, TextChannel,
+  ButtonInteraction, ChannelType, MessageFlags, TextChannel,
 } from 'discord.js';
 import { getOrCreateGuild } from '../../global/utils/dbRecords';
 import {
@@ -23,7 +23,7 @@ export default async function guestHelperButton(interaction: ButtonInteraction):
     const config = await getOrCreateGuild(interaction.guildId);
     const coordinationId = config.channel_tripsitmeta;
     if (!coordinationId) throw new Error('No coordination channel');
-    const actor = await interaction.guild.members.fetch({ user: interaction.user.id, force: true }) as GuildMember;
+    const actor = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
     if (!actor.permissions.has('ManageThreads') && ![config.role_tripsitter, config.role_helper].some(id => id && actor.roles.cache.has(id))) {
       await interaction.editReply('Only the support team can use this control.'); return;
     }

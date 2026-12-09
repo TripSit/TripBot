@@ -1174,12 +1174,12 @@ export async function createTripSitThread(
   tripsitChannel: TextChannel,
   channelTripsitmeta: TextChannel,
   subject: TripSitSubject,
-  triage: string,
-  intro: string,
-  targetIsTeamMember = false,
-  roleTripsitter = `<@&${guildData.role_tripsitter}>`,
-  roleHelper = `<@&${guildData.role_helper}>`,
+  request: { triage: string; intro: string; targetIsTeamMember?: boolean; roleTripsitter?: string; roleHelper?: string },
 ): Promise<ThreadChannel> {
+  const {
+    triage, intro, targetIsTeamMember = false,
+    roleTripsitter = `<@&${guildData.role_tripsitter}>`, roleHelper = `<@&${guildData.role_helper}>`,
+  } = request;
   // Create a new thread in the channel
   const threadHelpUser = await tripsitChannel.threads.create({
     name: ticketChannelName('new', subject.displayName, 'channel'),
@@ -1375,7 +1375,9 @@ export async function tripSitMe(
   const targetIsTeamMember = target.roles.cache.some(role => teamRoles.includes(role.id));
   return createTripSitThread(interaction.guild, guildData, tripsitChannel, channelTripsitmeta, {
     userId: userData.id, displayName: target.displayName, mention: target.toString(), buttonId: target.id,
-  }, triage, intro, targetIsTeamMember, roleTripsitter.toString(), roleHelper.toString());
+  }, {
+    triage, intro, targetIsTeamMember, roleTripsitter: roleTripsitter.toString(), roleHelper: roleHelper.toString(),
+  });
 }
 
 interface ReopenTicketOptions {

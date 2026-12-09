@@ -69,10 +69,11 @@ async function acquireLockSlot(): Promise<() => void> {
 export async function withGuestLock<T>(sessionId: string, action: () => Promise<T>): Promise<T> {
   const release = await acquireLockSlot();
   try {
-    return await db.$transaction(async tx => {
+    const result: T = await db.$transaction(async tx => {
       await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${sessionId}, 0))`;
       return action();
     }, { timeout: 60000 });
+    return result;
   } finally { release(); }
 }
 
@@ -153,7 +154,7 @@ export async function startGuestRequest(session: GuestSession, displayName: stri
       buttonId: `web:${current.id}`,
       guest: true,
       ticketId: current.ticket_id as string,
-    }, escapeMarkdown(triage), escapeMarkdown(intro));
+    }, { triage: escapeMarkdown(triage), intro: escapeMarkdown(intro) });
     await db.webchat_sessions.update({ where: { id: session.id }, data: { ready_at: new Date(), failed_at: null } });
   } catch {
     await db.webchat_sessions.update({ where: { id: session.id }, data: { failed_at: new Date() } });

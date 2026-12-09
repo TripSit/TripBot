@@ -1,4 +1,7 @@
 /* eslint-disable sonarjs/no-duplicate-string */
+import {
+  afterEach, beforeEach, expect, it, vi,
+} from 'vitest';
 import express from 'express';
 import supertest from 'supertest';
 import router from './v2/webchat/webchat.routes';
@@ -45,7 +48,8 @@ it('fails closed until enabled and denies foreign mutation origins', async () =>
 });
 it('requires a valid session for reads and writes', async () => {
   mocks.session.mockResolvedValue(null);
-  await get().expect(401); await post('messages').send({ text: 'x' }).expect(401);
+  expect((await get()).status).toBe(401);
+  expect((await post('messages').send({ text: 'x' })).status).toBe(401);
 });
 it('issues an HttpOnly session cookie and never returns its secret in JSON', async () => {
   mocks.session.mockResolvedValue(null);
@@ -102,7 +106,7 @@ it('limits writes per guest rather than allowing unbounded webhook spam', async 
   for (let i = 0; i < 20; i += 1) {
     await post('messages').send({}).expect(400); // eslint-disable-line no-await-in-loop
   }
-  await post('messages').send({}).expect(429);
+  expect((await post('messages').send({})).status).toBe(429);
 });
 
 it('uses a host-prefixed Secure cookie on HTTPS, including the development domain', async () => {

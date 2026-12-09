@@ -411,8 +411,7 @@ it('creates guest support through the shared helper flow, alerts only configured
     {
       userId: 'guest-user', displayName: 'Visitor (web)', mention: 'Visitor (web guest)', buttonId: 'web:session', guest: true, ticketId: 'reserved-ticket',
     },
-    'Synthetic substance intake',
-    'Synthetic private situation',
+    { triage: 'Synthetic substance intake', intro: 'Synthetic private situation' },
   );
   expect(parent.threads.create).toHaveBeenCalledWith(expect.objectContaining({ type: 12, invitable: false }));
   expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({ content: '<@&team-role> <@&helper-role>', allowedMentions: { parse: [], roles: ['team-role', 'helper-role'] } }));
