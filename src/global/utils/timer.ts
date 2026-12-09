@@ -32,6 +32,7 @@ import {
 } from '../commands/g.privacy';
 import { deleteDiscordPrivacyData, deleteStaleModThread } from '../../discord/utils/privacyDeletion';
 import { fetchGuildBanIds } from '../../discord/utils/guildBans';
+import deleteGuestAnnouncement from '../../discord/utils/guestRetention';
 import { remindUnansweredTripSitTicket } from '../../discord/utils/tripsitResponseReminder';
 import { readdHelperToActiveThreads } from '../../discord/utils/tripsitme';
 
@@ -221,6 +222,8 @@ async function archiveTicket(ticket: TicketRow): Promise<void> {
 async function deleteTicket(ticket: TicketRow): Promise<void> {
   log.debug(F, `Deleting ticket ${ticket.id}...`);
 
+  await deleteGuestAnnouncement(ticket);
+
   // Delete ticket and metadata threads before clearing their IDs from the retention row.
   const threadIds = [ticket.thread_id, ticket.meta_thread_id].filter((id): id is string => Boolean(id));
   for (const threadId of threadIds) { // eslint-disable-line no-restricted-syntax
@@ -392,6 +395,17 @@ async function checkTickets() { // eslint-disable-line @typescript-eslint/no-unu
   const ticketData = await db.user_tickets.findMany();
   // Loop through each ticket
   await waitForTimerTasks(ticketData.map(ticket => processTicket(ticket)));
+
+  // Empty guest sessions and deleted guest tickets retain no identity metadata.
+  const expiredGuests = await db.webchat_sessions.findMany({
+    where: {
+      OR: [{ ticket: { status: 'DELETED' } }, { expires_at: { lte: new Date() }, ticket_id: null }],
+    },
+  });
+  await waitForTimerTasks((expiredGuests ?? []).map(session => db.$transaction(async tx => {
+    await tx.user_tickets.deleteMany({ where: { user_id: session.user_id } });
+    await tx.users.delete({ where: { id: session.user_id } });
+  })));
 
   // As a failsafe, delete orphaned archived TripSit threads after six days of inactivity.
   const guildDataList = await db.discord_guilds.findMany();

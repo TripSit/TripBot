@@ -1286,3 +1286,14 @@ describe('birthdays', () => {
     expect(scheduled).toHaveLength(12);
   });
 });
+
+it('purges guest identity and delivery metadata after ticket deletion or empty-session expiry', async () => {
+  dbMock.user_tickets.findMany.mockResolvedValue([]);
+  dbMock.discord_guilds.findMany.mockResolvedValue([]);
+  dbMock.webchat_sessions.findMany.mockResolvedValue([{ user_id: 'expired-guest' }] as never);
+  dbMock.$transaction.mockImplementation((async (fn: (tx: typeof dbMock) => Promise<unknown>) => fn(dbMock)) as never);
+  const { run } = await start();
+  await run('tickets');
+  expect(dbMock.user_tickets.deleteMany).toHaveBeenCalledWith({ where: { user_id: 'expired-guest' } });
+  expect(dbMock.users.delete).toHaveBeenCalledWith({ where: { id: 'expired-guest' } });
+});

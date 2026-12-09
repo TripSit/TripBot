@@ -29,7 +29,7 @@ export async function recordTripSitResponse(message: Message): Promise<void> {
       status: 'OPEN',
       responded_at: null,
       response_due_at: { not: null, lte: tripSitResponseDueAt(message.createdAt) },
-      users_user_tickets_user_idTousers: { discord_id: { not: message.author.id } },
+      users_user_tickets_user_idTousers: { OR: [{ discord_id: { not: message.author.id } }, { discord_id: null }] },
     },
     data: { responded_at: message.createdAt },
   });
@@ -48,7 +48,7 @@ function reminderState(ticket: ReminderTicket) {
   });
 }
 
-async function findResponse(thread: ThreadChannel, userId: string, since: Date): Promise<Date | null> {
+async function findResponse(thread: ThreadChannel, userId: string | null, since: Date): Promise<Date | null> {
   let before: string | undefined;
   // Inspect author/time metadata only; help content is never copied to logs or storage.
   for (let page = 0; page < 10; page += 1) {
@@ -68,7 +68,7 @@ function reminderNonce(ticket: ReminderTicket, phase: string): string {
     .digest('hex').slice(0, 24);
 }
 
-async function sendTeamReminder(ticket: ReminderTicket, thread: ThreadChannel, userId: string): Promise<void> {
+async function sendTeamReminder(ticket: ReminderTicket, thread: ThreadChannel, userId: string | null): Promise<void> {
   const guildData = await getOrCreateGuild(thread.guildId);
   const roleIds = [...new Set([guildData.role_helper, guildData.role_tripsitter]
     .filter((id): id is string => Boolean(id)))];
@@ -84,8 +84,9 @@ async function sendTeamReminder(ticket: ReminderTicket, thread: ThreadChannel, u
   const state = await reminderState(ticket);
   if (!state || state.team_reminded_at) return;
   const team = availableRoles.map(id => `<@&${id}>`).join(' ');
+  const requester = userId ? `<@${userId}>` : 'A webchat guest';
   await channel.send({
-    content: `${team} <@${userId}> is still waiting for help in <#${thread.id}> after five minutes.`,
+    content: `${team} ${requester} is still waiting for help in <#${thread.id}> after five minutes.`,
     allowedMentions: { parse: [], roles: availableRoles },
     nonce: reminderNonce(ticket, 'team'),
     enforceNonce: true,
@@ -96,7 +97,7 @@ async function sendTeamReminder(ticket: ReminderTicket, thread: ThreadChannel, u
   });
 }
 
-async function deliverReminders(ticket: ReminderTicket, thread: ThreadChannel, userId: string): Promise<void> {
+async function deliverReminders(ticket: ReminderTicket, thread: ThreadChannel, userId: string | null): Promise<void> {
   const state = await reminderState(ticket);
   if (!state) return;
   if (!state.team_reminded_at) await sendTeamReminder(ticket, thread, userId);
@@ -104,10 +105,10 @@ async function deliverReminders(ticket: ReminderTicket, thread: ThreadChannel, u
   if (!current?.team_reminded_at || current.user_reminded_at) return;
   await thread.send({
     content: [
-      `Hey there <@${userId}>, we're sending out another alert.`,
-      "In the meantime, there are friends in #open-tripsit who may be able to help if you're okay talking in a group!",
+      userId ? `Hey there <@${userId}>, we're sending out another alert.` : "We're sending the support team another alert. Please keep this chat open while you wait.",
+      userId ? "In the meantime, there are friends in #open-tripsit who may be able to help if you're okay talking in a group!" : '',
     ].join(' '),
-    allowedMentions: { parse: [], users: [userId] },
+    allowedMentions: { parse: [], users: userId ? [userId] : [] },
     nonce: reminderNonce(ticket, 'user'),
     enforceNonce: true,
   });
@@ -126,7 +127,12 @@ export async function remindUnansweredTripSitTicket(ticket: user_tickets, now = 
     const scheduled = { ...ticket, response_due_at: due };
     if (!(await reminderState(scheduled))) return;
     const user = await db.users.findUnique({ where: { id: ticket.user_id }, select: { discord_id: true } });
-    if (!user?.discord_id) return;
+    if (!user) return;
+    if (!user.discord_id && !await db.webchat_sessions.findFirst({
+      where: {
+        user_id: ticket.user_id, ticket_id: ticket.id, ready_at: { not: null }, revoked_at: null, expires_at: { gt: now },
+      },
+    })) return;
     const thread = await discordClient.channels.fetch(ticket.thread_id);
     if (!thread?.isThread() || thread.archived || thread.locked) return;
     const responseAt = await findResponse(thread, user.discord_id, new Date(due.getTime() - WAIT_MS));

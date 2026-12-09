@@ -29,6 +29,8 @@ const app = express();
 const limiter = RateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute
   max: 120,
+  // Guest chat has its own creation/IP and authenticated session limits.
+  skip: req => req.path === '/api/v2/webchat' || req.path.startsWith('/api/v2/webchat/'),
   handler: (req, res /* next */) => {
     res.status(429).send('Too many requests, please try again later.');
   },

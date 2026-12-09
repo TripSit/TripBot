@@ -51,6 +51,10 @@ async function getCategory(channel:TextChannel):Promise<experience_category> {
 export const messageCreate: MessageCreateEvent = {
   name: 'messageCreate',
   async execute(message) {
+    // Guest webhook text is conversation content, never a bot command or a bridge input.
+    if (message.webhookId && message.channel.isThread() && await db.webchat_sessions.findFirst({
+      where: { ticket: { thread_id: message.channelId } }, select: { id: true },
+    })) return;
     // Bot-banned users get no message commands (~tripsit pings helper roles, ~ replies); the cached list needs no DB read
     if (!botBannedUsers.includes(message.author.id)) messageCommand(message);
     relayDiscordMessage(message);

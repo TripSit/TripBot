@@ -366,9 +366,22 @@ describe('response tracking', () => {
         status: 'OPEN',
         responded_at: null,
         response_due_at: { not: null, lte: new Date(NOW.getTime() + 300000) },
-        users_user_tickets_user_idTousers: { discord_id: { not: 'helper' } },
+        users_user_tickets_user_idTousers: { OR: [{ discord_id: { not: 'helper' } }, { discord_id: null }] },
       },
       data: { responded_at: NOW },
     });
   });
+});
+
+
+it('reminds webchat guests in their thread without directing them to another room', async () => {
+  const s = setup();
+  dbMock.users.findUnique.mockResolvedValue({ discord_id: null } as never);
+  dbMock.webchat_sessions.findFirst.mockResolvedValue({ id: 'guest-session' } as never);
+  await remindUnansweredTripSitTicket(s.data, NOW);
+  expect(s.team.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('A webchat guest') }));
+  const content = s.thread.send.mock.calls[0][0].content as string;
+  expect(content).toContain('Please keep this chat open');
+  expect(content).not.toContain('#open-tripsit');
+  expect(content).not.toContain('<@null>');
 });

@@ -9,6 +9,7 @@ import { registerCommands } from './commands';
 import { registerEvents } from './events';
 import { registerTentStatusSync } from './utils/tents';
 import { registerBridgeSync } from './utils/bridgeSync';
+import { registerGuestChatEvents } from '../api/v2/webchat/webchat.service';
 import { registerDiscordBridge } from './utils/chatBridge';
 import { isQueuedTicketRename } from './utils/ticketIcons';
 import { REST_TIMEOUT_MS, createDiscordAgent, installRestRetry } from './utils/restNetwork';
@@ -72,6 +73,7 @@ export default async function discordConnect(): Promise<void> {
 
   registerTentStatusSync(discordClient);
   registerDiscordBridge();
+  registerGuestChatEvents(discordClient);
   registerBridgeSync(discordClient);
 
   Promise.all([registerCommands(discordClient), registerEvents(discordClient)])

@@ -249,7 +249,7 @@ function userCloseButton(targetId: string): ActionRowBuilder<ButtonBuilder> {
     );
 }
 
-function tripsitterButtons(
+export function tripsitterButtons(
   targetId: string,
   { includeMeta }: { includeMeta: boolean },
 ): ActionRowBuilder<ButtonBuilder> {
@@ -281,6 +281,7 @@ function tripsitterButtons(
       .setStyle(ButtonStyle.Danger),
   );
 
+  if (targetId.startsWith('web:')) row.addComponents(new ButtonBuilder().setCustomId(`webchatBlock~${targetId}`).setLabel('Block guest').setStyle(ButtonStyle.Danger));
   return row;
 }
 
@@ -1136,6 +1137,160 @@ async function fetchTicketRole(guild: Guild, roleId: string | null): Promise<Rol
  * @param {string} triage Given triage information
  * @param {string} intro Given intro information
  */
+export interface TripSitSubject {
+  userId: string;
+  displayName: string;
+  mention: string;
+  buttonId: string;
+  guest?: boolean;
+  ticketId?: string;
+}
+
+function helperAnnouncement(subject: TripSitSubject, threadId: string, triage: string, intro: string): string {
+  if (subject.guest) return `A webchat guest has requested assistance. Open <#${threadId}> to read their request and reply. Messages in that support thread are shared with the visitor; coordinate staff work here.`;
+  const noInfo = '\n*No info given*';
+  return stripIndents`
+      ${subject.mention} has requested assistance!
+      **They've taken:** ${triage ? `${triage}` : noInfo}
+      **Their issue: ** ${intro ? `${intro}` : noInfo}
+
+      **Read the log before interacting**
+      Use this channel coordinate efforts.
+
+      **No one is qualified to handle suicidal users here**
+      If the user is considering / talking about suicide, direct them to the suicide hotline!
+
+      **Do not engage in DM**
+      Keep things in the open where you have the team's support!
+
+      **→ Go to <#${threadId}>**
+      `;
+}
+
+/** Shared support-thread creation; member-only role changes stay in tripSitMe. */
+export async function createTripSitThread(
+  guild: Guild,
+  guildData: GuildData,
+  tripsitChannel: TextChannel,
+  channelTripsitmeta: TextChannel,
+  subject: TripSitSubject,
+  triage: string,
+  intro: string,
+  targetIsTeamMember = false,
+  roleTripsitter = `<@&${guildData.role_tripsitter}>`,
+  roleHelper = `<@&${guildData.role_helper}>`,
+): Promise<ThreadChannel> {
+  // Create a new thread in the channel
+  const threadHelpUser = await tripsitChannel.threads.create({
+    name: ticketChannelName('new', subject.displayName, 'channel'),
+    autoArchiveDuration: 1440,
+    type: ChannelType.PrivateThread as AllowedThreadTypeForTextChannel,
+    reason: `${subject.displayName} requested help`,
+    invitable: false,
+  });
+  if (subject.ticketId) {
+    await db.user_tickets.update({ where: { id: subject.ticketId }, data: { thread_id: threadHelpUser.id } });
+  }
+  if (subject.guest) {
+    // Inviting roles is not supported by Discord; helpers need ManageThreads or an explicit member invitation.
+    await threadHelpUser.send({ content: 'This is a webchat guest session. Replies here are shared with the visitor. Keep staff coordination in the meta thread.', allowedMentions: { parse: [] } });
+  }
+
+  const noInfo = '\n*No info given*';
+  const firstMessage = stripIndents`
+      Hey ${subject.mention}, thank you for asking for assistance!
+
+      You've taken: ${triage ? `\n${triage}` : noInfo}
+
+      Your issue: ${intro ? `\n${intro}` : noInfo}
+
+      Someone from the ${roleTripsitter} ${guildData.role_helper && !targetIsTeamMember ? `and/or ${roleHelper}` : ''} team will be with you as soon as they're available!
+
+      If this is a medical emergency please contact your local emergency services: we do not call EMS on behalf of anyone.
+
+      When you're feeling better you can use the "I'm Good" button to let the team know you're okay.
+
+      **Not in an emergency, but still want to talk to a mental health advisor? Warm lines provide non-crisis mental health support and guidance from trained volunteers. https://warmline.org/warmdir.html#directory**
+
+      **The wonderful people at the Fireside project can also help you through a rough trip. You can check them out: https://firesideproject.org/**
+      `;
+
+  const row = userCloseButton(subject.buttonId);
+  await threadHelpUser.send({
+    content: firstMessage,
+    components: subject.guest ? [] : [row],
+    allowedMentions: {
+      // parse: showMentions,
+      parse: subject.guest ? [] : ['users', 'roles'] as MessageMentionTypes[],
+    },
+    flags: ['SuppressEmbeds'],
+  }).then(async message => {
+    log.debug(F, 'Pinning message');
+    try {
+      await message.pin();
+    } catch (error) {
+      log.error(F, `Failed to pin message: ${error}`);
+      if (subject.guest) return;
+      const guildOwner = await guild.fetchOwner();
+      await guildOwner?.send({
+        content: stripIndents`There was an error pinning a message in ${threadHelpUser.name}!
+          Please make sure I have the Manage Messages permission in this room!
+          If there's any questions please contact Moonbear#1024 on TripSit!` }); // eslint-disable-line
+    }
+  });
+
+  const embedTripsitter = embedTemplate()
+    .setColor(Colors.DarkBlue)
+    .setDescription(helperAnnouncement(subject, threadHelpUser.id, triage, intro))
+    .setFooter({ text: 'If you need help click the Backup button to summon Helpers and Tripsitters' });
+
+  const endSession = tripsitterButtons(subject.buttonId, { includeMeta: true });
+
+  const guestTeamIds = [guildData.role_tripsitter, guildData.role_helper].filter((id): id is string => Boolean(id));
+  const announcement = await channelTripsitmeta.send({
+    ...(subject.guest ? { content: guestTeamIds.map(id => `<@&${id}>`).join(' ') } : {}),
+    embeds: [embedTripsitter],
+    components: [endSession],
+    allowedMentions: {
+      // parse: showMentions,
+      parse: subject.guest ? [] : ['users', 'roles'] as MessageMentionTypes[],
+      ...(subject.guest ? { roles: guestTeamIds } : {}),
+    },
+  });
+
+  const { archivedAt: archiveTime, deletedAt: deleteTime } = ticketExpiryDates();
+
+  log.debug(F, `Ticket archives on ${DateTime.fromJSDate(archiveTime).toLocaleString(DateTime.DATETIME_FULL)} deletes on ${DateTime.fromJSDate(deleteTime).toLocaleString(DateTime.DATETIME_FULL)}`);
+
+  const userData = { id: subject.userId };
+
+  // Set ticket information. What the user took and their issue stay in the Discord thread, not the database.
+  const newTicketData = {
+    user_id: userData.id,
+    thread_id: threadHelpUser.id,
+    type: 'TRIPSIT',
+    status: 'OPEN',
+    first_message_id: subject.guest ? announcement.id : '',
+    archived_at: archiveTime,
+    deleted_at: deleteTime,
+  } as user_tickets;
+
+  const data = {
+    user_id: newTicketData.user_id,
+    thread_id: newTicketData.thread_id,
+    type: newTicketData.type,
+    status: newTicketData.status,
+    first_message_id: newTicketData.first_message_id,
+    archived_at: newTicketData.archived_at,
+    deleted_at: newTicketData.deleted_at,
+    ...tripSitReminderState('TRIPSIT', 'OPEN', threadHelpUser.createdAt ?? undefined),
+  };
+  if (subject.ticketId) await db.user_tickets.update({ where: { id: subject.ticketId }, data });
+  else await db.user_tickets.create({ data });
+
+  return threadHelpUser;
+}
+
 export async function tripSitMe(
   interaction:ModalSubmitInteraction,
   memberInput:GuildMember | null,
@@ -1216,133 +1371,11 @@ export async function tripSitMe(
     return null;
   }
 
-  // Create a new thread in the channel
-  // If we're not in production we need to create a public thread
-  const threadHelpUser = await tripsitChannel.threads.create({
-    name: ticketChannelName('new', target.displayName, 'channel'),
-    autoArchiveDuration: 1440,
-    type: ChannelType.PrivateThread as AllowedThreadTypeForTextChannel,
-    reason: `${target.displayName} requested help`,
-    invitable: false,
-  });
-  log.debug(F, `Created thread ${threadHelpUser.name} (${threadHelpUser.id})`);
-
-  // Team check - Cannot be run on team members
-  // If this user is a developer then this is a test run and ignore this check,
-  // but we'll change the output down below to make it clear this is a test.
-  let targetIsTeamMember = false;
-  target.roles.cache.forEach(async role => {
-    if (teamRoles.includes(role.id)) {
-      targetIsTeamMember = true;
-    }
-  });
-
-  const noInfo = '\n*No info given*';
-  const firstMessage = stripIndents`
-      Hey ${target}, thank you for asking for assistance!
-
-      You've taken: ${triage ? `\n${triage}` : noInfo}
-
-      Your issue: ${intro ? `\n${intro}` : noInfo}
-
-      Someone from the ${roleTripsitter} ${guildData.role_helper && !targetIsTeamMember ? `and/or ${roleHelper}` : ''} team will be with you as soon as they're available!
-
-      If this is a medical emergency please contact your local emergency services: we do not call EMS on behalf of anyone.
-
-      When you're feeling better you can use the "I'm Good" button to let the team know you're okay.
-
-      **Not in an emergency, but still want to talk to a mental health advisor? Warm lines provide non-crisis mental health support and guidance from trained volunteers. https://warmline.org/warmdir.html#directory**
-
-      **The wonderful people at the Fireside project can also help you through a rough trip. You can check them out: https://firesideproject.org/**
-      `;
-
-  const row = userCloseButton(target.id);
-  await threadHelpUser.send({
-    content: firstMessage,
-    components: [row],
-    allowedMentions: {
-      // parse: showMentions,
-      parse: ['users', 'roles'] as MessageMentionTypes[],
-    },
-    flags: ['SuppressEmbeds'],
-  }).then(async message => {
-    log.debug(F, 'Pinning message');
-    try {
-      await message.pin();
-    } catch (error) {
-      log.error(F, `Failed to pin message: ${error}`);
-      const guildOwner = await interaction.guild?.fetchOwner();
-      await guildOwner?.send({
-        content: stripIndents`There was an error pinning a message in ${threadHelpUser.name}!
-          Please make sure I have the Manage Messages permission in this room!
-          If there's any questions please contact Moonbear#1024 on TripSit!` }); // eslint-disable-line
-    }
-  });
-
-  // Send an embed to the tripsitter room
-  const embedTripsitter = embedTemplate()
-    .setColor(Colors.DarkBlue)
-    .setDescription(stripIndents`
-      ${target} has requested assistance!
-      **They've taken:** ${triage ? `${triage}` : noInfo}
-      **Their issue: ** ${intro ? `${intro}` : noInfo}
-
-      **Read the log before interacting**
-      Use this channel coordinate efforts.
-
-      **No one is qualified to handle suicidal users here**
-      If the user is considering / talking about suicide, direct them to the suicide hotline!
-
-      **Do not engage in DM**
-      Keep things in the open where you have the team's support!
-
-      **→ Go to <#${threadHelpUser.id}>**
-      `)
-    .setFooter({ text: 'If you need help click the Backup button to summon Helpers and Tripsitters' });
-
-  const endSession = tripsitterButtons(target.id, { includeMeta: true });
-
-  await channelTripsitmeta.send({
-    embeds: [embedTripsitter],
-    components: [endSession],
-    allowedMentions: {
-      // parse: showMentions,
-      parse: ['users', 'roles'] as MessageMentionTypes[],
-    },
-  });
-
-  const { archivedAt: archiveTime, deletedAt: deleteTime } = ticketExpiryDates();
-
-  log.debug(F, `Ticket archives on ${DateTime.fromJSDate(archiveTime).toLocaleString(DateTime.DATETIME_FULL)} deletes on ${DateTime.fromJSDate(deleteTime).toLocaleString(DateTime.DATETIME_FULL)}`);
-
   const userData = await getOrCreateUser(target.id);
-
-  // Set ticket information. What the user took and their issue stay in the Discord thread, not the database.
-  const newTicketData = {
-    user_id: userData.id,
-    thread_id: threadHelpUser.id,
-    type: 'TRIPSIT',
-    status: 'OPEN',
-    first_message_id: '',
-    archived_at: archiveTime,
-    deleted_at: deleteTime,
-  } as user_tickets;
-
-  // Update the ticket in the DB
-  await db.user_tickets.create({
-    data: {
-      user_id: newTicketData.user_id,
-      thread_id: newTicketData.thread_id,
-      type: newTicketData.type,
-      status: newTicketData.status,
-      first_message_id: newTicketData.first_message_id,
-      archived_at: newTicketData.archived_at,
-      deleted_at: newTicketData.deleted_at,
-      ...tripSitReminderState('TRIPSIT', 'OPEN', threadHelpUser.createdAt ?? undefined),
-    },
-  });
-
-  return threadHelpUser;
+  const targetIsTeamMember = target.roles.cache.some(role => teamRoles.includes(role.id));
+  return createTripSitThread(interaction.guild, guildData, tripsitChannel, channelTripsitmeta, {
+    userId: userData.id, displayName: target.displayName, mention: target.toString(), buttonId: target.id,
+  }, triage, intro, targetIsTeamMember, roleTripsitter.toString(), roleHelper.toString());
 }
 
 interface ReopenTicketOptions {
@@ -1381,10 +1414,10 @@ export async function reopenTicket({
   const diff = now.getTime() - createdDate.getTime();
   const minutes = Math.floor(diff / 1000 / 60);
 
+  const helperStr = guildData.role_helper ? `and/or ${roleHelper}` : '';
   let finalHelpMessage = helpMessage;
   if (minutes > 5) {
-    const helperStr = `and/or ${roleHelper}`;
-    finalHelpMessage += `\n\nSomeone from the ${roleTripsitter} ${guildData.role_helper ? helperStr : ''} team will be with you as soon as they're available!`;
+    finalHelpMessage += `\n\nSomeone from the ${roleTripsitter} ${helperStr} team will be with you as soon as they're available!`;
   }
 
   const row = userCloseButton(target.id);
@@ -1400,8 +1433,7 @@ export async function reopenTicket({
   if (ticketData.meta_thread_id) {
     let metaMessage = '';
     if (minutes > 5) { // Switch to seconds > 10 for dev server
-      const helperString = `and/or ${roleHelper}`;
-      metaMessage = `Hey ${roleTripsitter} ${guildData.role_helper ? helperString : ''} team, ${metaSubject}`;
+      metaMessage = `Hey ${roleTripsitter} ${helperStr} team, ${metaSubject}`;
     } else {
       metaMessage = metaSubject;
     }

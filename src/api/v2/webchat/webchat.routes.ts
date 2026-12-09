@@ -1,0 +1,123 @@
+import express, { RequestHandler } from 'express';
+import RateLimit from 'express-rate-limit';
+import {
+  GuestSession, WebchatError, guestState, newGuestSession, sessionFromSecret,
+  startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData,
+} from './webchat.service';
+
+const router = express.Router();
+const production = () => process.env.NODE_ENV === 'production';
+const secureCookie = () => production() || process.env.WEBCHAT_ORIGIN?.startsWith('https:') === true;
+const cookieName = () => (secureCookie() ? '__Host-tripsit-webchat' : 'tripsit-webchat');
+const limit = (max: number, windowMs = 60000, session = false) => RateLimit({
+  max,
+  windowMs,
+  standardHeaders: true,
+  legacyHeaders: false,
+  ...(session ? { keyGenerator: (_req, res) => (res.locals.guest as GuestSession).id } : {}),
+  handler: (_req, res) => res.status(429).json({ error: 'Please wait before trying again.' }),
+});
+const createLimit = limit(10, 60 * 60 * 1000);
+const writeLimit = limit(20, 60000, true);
+const readLimit = limit(40, 60000, true);
+const preAuthLimit = limit(120);
+const wrap = (handler: RequestHandler): RequestHandler => async (req, res, next) => {
+  try { await handler(req, res, next); } catch (error) {
+    if (error instanceof WebchatError) res.status(error.status).json({ error: error.message });
+    else next(Object.assign(new Error('Chat is temporarily unavailable. Please try again.'), { status: 503 }));
+  }
+};
+
+export function sessionCookie(req: express.Request): string | undefined {
+  const parts = (req.headers.cookie ?? '').split(';').map(part => part.trim());
+  return parts.find(part => part.startsWith(`${cookieName()}=`))?.slice(cookieName().length + 1);
+}
+
+router.use((req, res, next) => {
+  res.set({ 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+  if (process.env.WEBCHAT_ENABLED !== 'true' || !process.env.WEBCHAT_ORIGIN || !env.DISCORD_GUILD_ID) {
+    res.status(503).json({ error: 'Guest chat is not available yet.' }); return;
+  }
+  if (!URL.canParse(process.env.WEBCHAT_ORIGIN)) {
+    res.status(503).json({ error: 'Guest chat is not configured.' }); return;
+  }
+  const origin = new URL(process.env.WEBCHAT_ORIGIN);
+  if (origin.origin !== process.env.WEBCHAT_ORIGIN
+    || (origin.protocol !== 'https:' && (origin.protocol !== 'http:' || production() || !['localhost', '127.0.0.1'].includes(origin.hostname)))) {
+    res.status(503).json({ error: 'Guest chat is not configured.' }); return;
+  }
+  // Same-origin browser API only. No origin is accepted for read-only requests.
+  if ((req.headers.origin && req.headers.origin !== origin.origin)
+    || (req.method !== 'GET' && req.headers.origin !== origin.origin)) {
+    res.status(403).json({ error: 'Open chat from the TripSit website.' }); return;
+  }
+  next();
+});
+router.use(wrap(async (req, res, next) => {
+  res.locals.guest = await sessionFromSecret(sessionCookie(req));
+  next();
+}));
+// Shared-IP visitors have independent authenticated budgets; only unauthenticated access uses the IP limiter.
+router.use((req, res, next) => { if (res.locals.guest) next(); else preAuthLimit(req, res, next); });
+router.post('/session', createLimit, wrap(async (req, res) => {
+  let session = res.locals.guest as GuestSession | null;
+  if (!session) {
+    if (sessionCookie(req)) throw new WebchatError(401, 'This chat session has expired.');
+    const created = await newGuestSession();
+    session = created.session;
+    res.cookie(cookieName(), created.secret, {
+      httpOnly: true, secure: secureCookie(), sameSite: 'strict', path: '/', maxAge: 6 * 24 * 60 * 60 * 1000,
+    });
+  }
+  res.json(await guestState(session));
+}));
+router.use(wrap(async (req, res, next) => {
+  const session = res.locals.guest as GuestSession | null;
+  if (!session) throw new WebchatError(401, 'This chat session has expired.');
+  res.locals.guest = session;
+  next();
+}));
+router.get('/session', readLimit, wrap(async (_req, res) => {
+  res.json(await guestState(res.locals.guest));
+}));
+router.post('/request', writeLimit, wrap(async (req, res) => {
+  const { displayName, triage, intro } = req.body ?? {};
+  if (typeof displayName !== 'string' || displayName.trim().length < 1 || displayName.trim().length > 32
+    || /[\p{Cc}\p{Cf}@]/u.test(displayName) || /discord|clyde/i.test(displayName)
+    || typeof triage !== 'string' || triage.length > 120
+    || typeof intro !== 'string' || intro.trim().length < 1 || intro.length > 1100) {
+    throw new WebchatError(400, 'Enter a name (1–32 characters), substance details (up to 120), and your situation (1–1,100).');
+  }
+  await startGuestRequest(res.locals.guest, displayName.trim(), triage.trim(), intro.trim());
+  res.json(await guestState(res.locals.guest));
+}));
+router.post('/messages', writeLimit, wrap(async (req, res) => {
+  const { requestId, text } = req.body ?? {};
+  if (typeof requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)
+    || typeof text !== 'string' || !text.trim() || text.length > 2000) throw new WebchatError(400, 'Enter a message up to 2,000 characters.');
+  const result = await sendGuestMessage(res.locals.guest, requestId, text.trim());
+  res.status(result.uncertain ? 202 : 200).json(result);
+}));
+router.get('/privacy', readLimit, wrap(async (_req, res) => {
+  const session = res.locals.guest as GuestSession;
+  res.json({
+    displayName: session.display_name,
+    startedAt: session.started_at,
+    expiresAt: session.expires_at,
+    conversation: await guestState(session),
+    note: 'The conversation view contains the latest 100 Discord messages. No support transcript is stored in the TripBot database.',
+  });
+}));
+router.delete('/session', writeLimit, wrap(async (_req, res) => {
+  await deleteGuestData(res.locals.guest);
+  res.clearCookie(cookieName(), {
+    httpOnly: true, secure: secureCookie(), sameSite: 'strict', path: '/',
+  });
+  res.json({ deleted: true });
+}));
+router.post('/resolve', writeLimit, wrap(async (_req, res) => {
+  await resolveGuest(res.locals.guest);
+  res.json(await guestState(res.locals.guest));
+}));
+
+export default router;
