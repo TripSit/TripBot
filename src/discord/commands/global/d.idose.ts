@@ -1,4 +1,3 @@
-import { drug_mass_unit, drug_roa } from '@db/tripbot';
 import { MessageFlags } from 'discord-api-types/v10';
 import {
   ChatInputCommandInteraction,
@@ -8,6 +7,9 @@ import {
   time,
 } from 'discord.js';
 import { idose } from '../../../global/commands/g.idose';
+import {
+  DOSE_ROUTES, DOSE_UNITS, doseUnitShort, parseDoseRoute, parseDoseUnit,
+} from '../../../global/utils/doseOptions';
 import { parseDuration } from '../../../global/utils/parseDuration';
 import { SlashCommand } from '../../@types/commandDef';
 import { embedTemplate } from '../../utils/embedTemplate';
@@ -41,19 +43,7 @@ export const dIdose: SlashCommand = {
     .addSubcommand(subcommand => subcommand
       .setName('set')
       .setDescription('Record when you dosed something')
-      .addNumberOption(option => option.setName('volume').setDescription('How much?').setRequired(true))
-      .addStringOption(option => option
-        .setName('units')
-        .setDescription('What units?')
-        .setRequired(true)
-        .addChoices(
-          { name: 'mg (milligrams)', value: 'MG' },
-          { name: 'mL (milliliters)', value: 'ML' },
-          { name: 'µg (micrograms/ug/mcg)', value: 'µG' },
-          { name: 'g (grams)', value: 'G' },
-          { name: 'oz (ounces)', value: 'OZ' },
-          { name: 'fl oz (fluid ounces)', value: 'FLOZ' },
-        ))
+      // Substance and route come first so the unit and route suggestions can use them
       .addStringOption(option => option
         .setName('substance')
         .setDescription('What Substance?')
@@ -63,19 +53,13 @@ export const dIdose: SlashCommand = {
         .setName('roa')
         .setDescription('How did you take it?')
         .setRequired(true)
-        .addChoices(
-          { name: 'Oral', value: 'ORAL' },
-          { name: 'Insufflated (Snorted)', value: 'INSUFFLATED' },
-          { name: 'Inhaled', value: 'INHALED' },
-          { name: 'Sublingual (Tongue)', value: 'SUBLINGUAL' },
-          { name: 'Buccal (Gums)', value: 'BUCCAL' },
-          { name: 'Rectal (Butt)', value: 'RECTAL' },
-          { name: 'Intramuscular (IM)', value: 'INTRAMUSCULAR' },
-          { name: 'Intravenous (IV)', value: 'INTRAVENOUS' },
-          { name: 'Subcutanious (IM)', value: 'SUBCUTANIOUS' },
-          { name: 'Topical (On Skin)', value: 'TOPICAL' },
-          { name: 'Transdermal (Past Skin)', value: 'TRANSDERMAL' },
-        ))
+        .setAutocomplete(true))
+      .addNumberOption(option => option.setName('volume').setDescription('How much?').setRequired(true))
+      .addStringOption(option => option
+        .setName('units')
+        .setDescription('What units?')
+        .setRequired(true)
+        .setAutocomplete(true))
       .addStringOption(option => option.setName('offset').setDescription('How long ago? EG: 4 hours 32 mins ago')))
     .addSubcommand(subcommand => subcommand.setName('get').setDescription('Get your dosage records!'))
     .addSubcommand(subcommand => subcommand
@@ -96,8 +80,8 @@ export const dIdose: SlashCommand = {
 
     const substance = interaction.options.getString('substance');
     const volume = interaction.options.getNumber('volume');
-    const units = interaction.options.getString('units') as drug_mass_unit | null;
-    const roa = interaction.options.getString('roa') as drug_roa | null;
+    const units = parseDoseUnit(interaction.options.getString('units'));
+    const roa = parseDoseRoute(interaction.options.getString('roa'));
     const offset = interaction.options.getString('offset');
 
     // log.debug(`[${PREFIX}]
@@ -115,6 +99,16 @@ export const dIdose: SlashCommand = {
     if (offset) {
       const out = await parseDuration(offset);
       date.setTime(date.getTime() - out);
+    }
+
+    // Route and unit are autocomplete fields, so they may hold anything the user typed
+    if (command === 'set' && (!roa || !units)) {
+      await interaction.editReply({
+        content: !roa
+          ? `Pick a route from the list: ${DOSE_ROUTES.map(route => route.label).join(', ')}.`
+          : `Pick a unit from the list: ${DOSE_UNITS.map(unit => unit.short).join(', ')}.`,
+      });
+      return false;
     }
 
     const response = await idose(command, recordNumber, userId, {
@@ -138,18 +132,14 @@ export const dIdose: SlashCommand = {
 
       await idoseHistoryPagination(interaction, pages);
     }
-    if (command === 'set') {
-      if (roa === null) {
-        return false;
-      }
-
+    if (command === 'set' && roa && units) {
       const timeString = time(date).valueOf().toString();
       const relative = time(date, 'R');
 
       const routeStr = roa.charAt(0).toUpperCase() + roa.slice(1).toLowerCase();
 
       const embedField = {
-        name: `You dosed ${volume} ${units} of ${substance} ${routeStr}`,
+        name: `You dosed ${volume} ${doseUnitShort(units)} of ${substance} ${routeStr}`,
         value: `${relative} on ${timeString}`,
       };
       embed.setColor(Colors.DarkBlue);

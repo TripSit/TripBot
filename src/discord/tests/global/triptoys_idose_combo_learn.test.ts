@@ -51,7 +51,10 @@ describe('idose', () => {
     expect(await dIdose.execute(stub as never)).toBe(true);
     expect(stub.deferReply).toHaveBeenCalledWith({ flags: 64 });
     expect(embedOf(stub).title).toBe('New iDose entry:');
-    expect(embedOf(stub).fields?.[0].name).toContain('100 µG of LSD Oral');
+    expect(embedOf(stub).fields?.[0].name).toContain('100 µg of LSD Oral');
+    expect(mocks.idose).toHaveBeenCalledWith('set', null, expect.anything(), expect.objectContaining({
+      units: 'MICRO_G', roa: 'ORAL', substance: 'LSD', volume: 100,
+    }));
     expect(stub.user.send).not.toHaveBeenCalled();
     const dm = slashStub({ subcommand: 'set', options: set, channel: { type: 1 } });
     await dIdose.execute(dm as never);
@@ -63,6 +66,23 @@ describe('idose', () => {
     mocks.idose.mockResolvedValue([{ name: 'Success', value: 'ok' }]);
     const stub = slashStub({ subcommand: 'set', options: { volume: 1, units: 'MG', substance: 'x' } });
     expect(await dIdose.execute(stub as never)).toBe(false);
+  });
+
+  it('accepts typed routes and units it recognises', async () => {
+    mocks.idose.mockResolvedValue([{ name: 'Success', value: 'ok' }]);
+    const stub = slashStub({ subcommand: 'set', options: { ...set, units: 'mcg', roa: 'Smoked' } });
+    expect(await dIdose.execute(stub as never)).toBe(true);
+    expect(embedOf(stub).fields?.[0].name).toContain('100 µg of LSD Inhaled');
+  });
+
+  it.each([
+    [{ roa: 'by osmosis' }, /^Pick a route from the list: Oral, /],
+    [{ units: 'tabs' }, /^Pick a unit from the list: mg, µg, /],
+  ])('asks for a listed route or unit instead of saving %j', async (over, message) => {
+    const stub = slashStub({ subcommand: 'set', options: { ...set, ...over } });
+    expect(await dIdose.execute(stub as never)).toBe(false);
+    expect(lastReply(stub).content).toMatch(message);
+    expect(mocks.idose).not.toHaveBeenCalled();
   });
 
   it('relays errors and deletion results', async () => {

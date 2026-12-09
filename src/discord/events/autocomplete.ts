@@ -12,6 +12,7 @@ import unitsOfMeasurement from '../../../assets/data/units_of_measurement.json';
 import { CbSubstance } from '../../global/@types/combined';
 import { opioids, DEFAULT_OPIOID_SUGGESTIONS } from '../../global/utils/opioids';
 import { getOrCreateUser } from '../../global/utils/dbRecords';
+import { suggestDoseRoutes, suggestDoseUnits } from '../../global/utils/doseOptions';
 
 const drugDataTripsit = tsData as {
   [key: string]: Drug;
@@ -322,6 +323,21 @@ async function autocompleteQuotes(interaction: AutocompleteInteraction) {
   }
 }
 
+async function autocompleteIdose(interaction: AutocompleteInteraction) {
+  const focused = interaction.options.getFocused(true);
+  const optionValue = (name: string) => {
+    const value = interaction.options.get(name)?.value;
+    return typeof value === 'string' ? value : null;
+  };
+  if (focused.name === 'roa') {
+    await interaction.respond(suggestDoseRoutes(optionValue('substance'), focused.value));
+  } else if (focused.name === 'units') {
+    await interaction.respond(suggestDoseUnits(optionValue('substance'), optionValue('roa'), focused.value));
+  } else {
+    await autocompleteDrugNames(interaction);
+  }
+}
+
 /**
  * Handles autocomplete information
  * @param {AutocompleteInteraction} interaction
@@ -342,6 +358,8 @@ async function routeAutocomplete(interaction: AutocompleteInteraction): Promise<
     await autocompleteOpioids(interaction);
   } else if (interaction.commandName === 'quote') {
     await autocompleteQuotes(interaction);
+  } else if (interaction.commandName === 'idose') {
+    await autocompleteIdose(interaction);
   } else { // If you don't need a specific autocomplete, return a list of drug names
     await autocompleteDrugNames(interaction);
   }
