@@ -66,7 +66,7 @@ function findSubstance(substance: string | null): CbSubstance | undefined {
 
 function dataRoute(name: string): drug_roa | undefined {
   // Variants such as "Oral(Pure)" or "Insufflated(Pure)" share the base route
-  return DATA_ROUTES[name.toLowerCase().replace(/\(.*\)$/, '').trim()];
+  return DATA_ROUTES[name.toLowerCase().split('(')[0].trim()];
 }
 
 /** Turns a typed or chosen route into a stored route, or null when it is not one. */
@@ -103,7 +103,7 @@ export function substanceUnits(substance: string | null, route: drug_roa | null)
   const routeRoas = route ? roas.filter(roa => dataRoute(roa.name) === route) : [];
   const units = (routeRoas.length > 0 ? routeRoas : roas)
     .flatMap(roa => roa.dosage ?? [])
-    .map(dosage => /\d\s*(µg|μg|ug|mcg|mg|ml|g)\b/i.exec(dosage.value ?? '')?.[1].toLowerCase())
+    .map(dosage => /\d\s?(µg|μg|ug|mcg|mg|ml|g)\b/i.exec(dosage.value ?? '')?.[1].toLowerCase())
     .filter((unit): unit is string => unit !== undefined)
     .map(unit => UNIT_ALIASES[unit]);
   return [...new Set(units)];
