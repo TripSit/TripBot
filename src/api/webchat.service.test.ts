@@ -53,7 +53,7 @@ beforeEach(() => {
     delete: vi.fn(),
     name: 'Support',
     client: {},
-    messages: { fetch: vi.fn(async () => new Collection()) },
+    messages: { fetch: vi.fn(async () => new Collection()), fetchPins: vi.fn(async () => ({ items: [], hasMore: false })) },
   };
   fetchChannel.mockReset(); fetchChannel.mockResolvedValue(thread);
   send.mockReset(); send.mockResolvedValue({ id: '99' });
@@ -133,7 +133,7 @@ it('returns one scoped snapshot, including edits, without staff meta messages', 
     createdAt: new Date(),
   };
   (thread.messages as { fetch: ReturnType<typeof vi.fn> }).fetch.mockResolvedValue(new Collection([['100', message]]));
-  expect(await guestMessages(current)).toEqual([expect.objectContaining({ text: '<script>plain text</script>', author: 'Helper', guest: false })]);
+  expect((await guestMessages(current)).messages).toEqual([expect.objectContaining({ text: '<script>plain text</script>', author: 'Helper', guest: false })]);
   expect(fetchChannel).toHaveBeenCalledWith('thread');
   expect(fetchChannel).not.toHaveBeenCalledWith('staff-meta');
 });
@@ -181,4 +181,36 @@ it('bounds advisory-lock holders so normal queries retain database pool capacity
   await vi.waitFor(() => expect(entered).toHaveLength(4));
   release.splice(0).forEach(resolve => resolve());
   await Promise.all(jobs);
+});
+
+it('moves only the bot welcome/setup out of the feed and restores intake from its pin beyond recent history', async () => {
+  ticket.thread_id = 'presentation-thread';
+  thread.id = ticket.thread_id;
+  const setup = 'This is a webchat guest session. Replies here are shared with the visitor. Keep staff coordination in the meta thread.';
+  const welcome = "Hey Ally (web guest), thank you for asking for assistance!\n\nYou've taken: \nTea\n\nYour issue: \nFeeling \\*anxious\\*\n\nSomeone from the team will be with you.";
+  const message = (messageId: string, author: string, content: string) => ({
+    id: messageId,
+    content,
+    cleanContent: content,
+    author: { id: author, displayName: author },
+    member: null,
+    webhookId: null,
+    system: false,
+    attachments: new Collection(),
+    createdAt: new Date(),
+  });
+  const messages = thread.messages as { fetch: ReturnType<typeof vi.fn>; fetchPins: ReturnType<typeof vi.fn> };
+  messages.fetch.mockResolvedValue(new Collection([
+    ['1', message('1', 'bot', setup)], ['2', message('2', 'bot', welcome)],
+    ['3', message('3', 'helper', setup)], ['4', message('4', 'bot', 'An ordinary helper reply')],
+  ]));
+  const result = await guestMessages(current);
+  expect(result.intake).toEqual({ triage: 'Tea', intro: 'Feeling *anxious*' });
+  expect(result.messages.map(value => value.id)).toEqual(['3', '4']);
+  expect(messages.fetchPins).not.toHaveBeenCalled();
+  ticket.thread_id = 'long-presentation-thread'; thread.id = ticket.thread_id;
+  messages.fetch.mockResolvedValue(new Collection([['4', message('4', 'helper', 'Still here with you')]]));
+  messages.fetchPins.mockResolvedValue({ items: [{ message: message('2', 'bot', welcome) }], hasMore: false });
+  expect((await guestMessages(current)).intake).toEqual(result.intake);
+  expect(messages.fetchPins).toHaveBeenCalledWith({ limit: 50, cache: false });
 });
