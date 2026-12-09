@@ -81,7 +81,7 @@ export async function countingSetup(
   The rules are simple:
   1. You must post a number in chat that is 1 higher than the last number.
   2. You must use numbers, I'm not smart enough to understand words can be numbers.
-  3. You can't count twice in a row.`;
+  3. You can't count twice in a row, and you can't break the combo twice in a row.`;
 
   if (type === 'HARDCORE') {
     description += `
@@ -423,6 +423,21 @@ async function punishBreaker({ message, guild, countingData }: CountingContext, 
   }
 }
 
+/**
+ * Whoever broke the last combo can't break the next one too, so one person can't keep ruining the game (or keep
+ * stealing the pot). Their wrong number is answered and ignored until someone else breaks a combo.
+ * Returns true when the message was refused.
+ */
+async function refuseRepeatBreaker({ message, countingData }: CountingContext): Promise<boolean> {
+  const isOwner = message.author.id.toString() === env.DISCORD_OWNER_ID.toString();
+  if (countingData.last_number_broken_by !== message.author.id || isOwner) return false;
+  await message.reply({
+    content: `You broke the last combo, so you can't break this one too. Let someone else have a turn! The current number is ${countingData.current_number}.`,
+    allowedMentions: { parse: [] },
+  });
+  return true;
+}
+
 async function breakCombo(context: CountingContext): Promise<void> {
   const {
     message, channel, countingData,
@@ -433,6 +448,7 @@ async function breakCombo(context: CountingContext): Promise<void> {
   const totalPot = calcTotalPot(countingData.current_number, stakeholderNumber);
 
   if (await warnNewcomer(context, totalPot)) return;
+  if (await refuseRepeatBreaker(context)) return;
 
   // If the number is not the next number in the sequence...
   const recordMessage = await recordBrokenCombo(context);
