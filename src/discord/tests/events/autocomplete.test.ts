@@ -9,7 +9,7 @@ type Choice = { name: string; value: string };
 
 function interaction(over: {
   commandName: string; focused?: string; focusedName?: string; subcommand?: string; data?: unknown[]; user?: string | null;
-  respond?: ReturnType<typeof vi.fn>;
+  respond?: ReturnType<typeof vi.fn>; values?: Record<string, unknown>;
 }) {
   const respond = over.respond ?? vi.fn();
   return {
@@ -19,7 +19,10 @@ function interaction(over: {
       options: {
         getFocused: (full?: boolean) => (full ? { name: over.focusedName, value: over.focused ?? '' } : (over.focused ?? '')),
         getSubcommand: () => over.subcommand,
-        get: (name: string) => (name === 'user' && over.user ? { value: over.user } : null),
+        get: (name: string) => {
+          if (name === 'user' && over.user) return { value: over.user };
+          return over.values && name in over.values ? { value: over.values[name] } : null;
+        },
         data: over.data ?? [],
       },
     } as never,
@@ -191,6 +194,47 @@ describe('autocomplete: drug names (default)', () => {
     const i = interaction({ commandName: 'calc', subcommand: 'dxm', focused: 'dxm' });
     await autocomplete(i.raw);
     expect(i.respond).toHaveBeenCalled();
+  });
+});
+
+describe('autocomplete: idose', () => {
+  it('lists the routes the chosen substance is taken by first', async () => {
+    const i = interaction({
+      commandName: 'idose', subcommand: 'set', focusedName: 'roa', focused: '', values: { substance: 'Ketamine' },
+    });
+    await autocomplete(i.raw);
+    expect(lastChoices(i.respond).slice(0, 2)).toEqual([
+      { name: 'Oral - listed for Ketamine', value: 'ORAL' },
+      { name: 'Insufflated (Snorted) - listed for Ketamine', value: 'INSUFFLATED' },
+    ]);
+  });
+
+  it('lists the units for the chosen substance and route first', async () => {
+    const i = interaction({
+      commandName: 'idose',
+      subcommand: 'set',
+      focusedName: 'units',
+      focused: '',
+      values: { substance: 'LSD', roa: 'SUBLINGUAL' },
+    });
+    await autocomplete(i.raw);
+    expect(lastChoices(i.respond)[0]).toEqual({ name: 'µg (micrograms/ug/mcg) - listed for LSD', value: 'MICRO_G' });
+  });
+
+  it('lists every unit before a substance is chosen, ignoring non-text values', async () => {
+    const i = interaction({
+      commandName: 'idose', subcommand: 'set', focusedName: 'units', focused: '', values: { roa: 5 },
+    });
+    await autocomplete(i.raw);
+    expect(lastChoices(i.respond).map(c => c.value)).toEqual(['MG', 'MICRO_G', 'G', 'ML', 'OZ', 'FLOZ']);
+  });
+
+  it('suggests drug names for the substance', async () => {
+    const i = interaction({
+      commandName: 'idose', subcommand: 'set', focusedName: 'substance', focused: 'lsd',
+    });
+    await autocomplete(i.raw);
+    expect(lastChoices(i.respond).map(c => c.name)).toContain('LSD');
   });
 });
 
