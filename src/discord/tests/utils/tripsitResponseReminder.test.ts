@@ -373,7 +373,6 @@ describe('response tracking', () => {
   });
 });
 
-
 it('reminds webchat guests in their thread without directing them to another room', async () => {
   const s = setup();
   dbMock.users.findUnique.mockResolvedValue({ discord_id: null } as never);
