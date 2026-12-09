@@ -74,7 +74,6 @@ router.post('/session', createLimit, wrap(async (req, res) => {
 router.use(wrap(async (req, res, next) => {
   const session = res.locals.guest as GuestSession | null;
   if (!session) throw new WebchatError(401, 'This chat session has expired.');
-  res.locals.guest = session;
   next();
 }));
 router.get('/session', readLimit, wrap(async (_req, res) => {
