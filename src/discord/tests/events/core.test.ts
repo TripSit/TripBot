@@ -380,6 +380,15 @@ describe('messageCreate', () => {
     dbMock.users.upsert.mockResolvedValue({ id: 'uid', discord_bot_ban: false, last_seen_at: new Date() } as never);
   });
 
+  it('keeps guest webhook text out of message commands and public bridges', async () => {
+    dbMock.webchat_sessions.findFirst.mockResolvedValue({ id: 'guest-session' } as never);
+    const message = msg({ webhookId: 'guest-hook', channelId: 'support', channel: { isThread: () => true } });
+    await messageCreate.execute(message as never);
+    expect(dbMock.webchat_sessions.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { ticket: { thread_id: 'support' } } }));
+    expect(mocks.messageCommand).not.toHaveBeenCalled();
+    expect(mocks.relayDiscordMessage).not.toHaveBeenCalled();
+  });
+
   it('runs every handler for human messages in tripsit', async () => {
     const m = msg();
     await messageCreate.execute(m as never);

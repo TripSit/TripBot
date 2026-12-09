@@ -10,6 +10,7 @@ const h = vi.hoisted(() => {
   const handler = (name: string) => vi.fn((_i: unknown, ...args: unknown[]) => `${name}:${args.join('|')}`);
   return {
     context: vi.fn(),
+    guestControl: vi.fn(),
     applicationApprove: vi.fn(),
     tripsitmeButton: vi.fn(),
     tripsitmeOwned: vi.fn(),
@@ -42,6 +43,7 @@ const h = vi.hoisted(() => {
   };
 });
 
+vi.mock('../../utils/webchatControls', () => ({ default: h.guestControl }));
 vi.mock('../../utils/context', () => ({ default: h.context }));
 vi.mock('../../utils/application', () => ({ applicationApprove: h.applicationApprove, applicationStart: vi.fn(), applicationReject: vi.fn() }));
 vi.mock('../../utils/tripsitme', () => ({
@@ -287,4 +289,10 @@ describe('guildBanAdd', () => {
   it('logs the ban', async () => {
     await expect(guildBanAdd.execute({ user: 'bob' } as never)).resolves.toBeUndefined();
   });
+});
+
+it('routes guest helper controls through the guest authorization handler', async () => {
+  const interaction = click('tripsitmeOwned~web:11111111-1111-4111-8111-111111111111');
+  await buttonClick(interaction as never, {} as never);
+  expect(h.guestControl).toHaveBeenCalledWith(interaction);
 });

@@ -8,7 +8,9 @@ beforeEach(() => {
   dbMock.webchat_sessions.findUnique.mockResolvedValue({ guild_id: 'guild' } as never);
   dbMock.discord_guilds.upsert.mockResolvedValue({ channel_tripsitmeta: 'meta' } as never);
   fetchChannel.mockReset(); remove.mockReset();
-  fetchChannel.mockResolvedValue({ isTextBased: () => true, isDMBased: () => false, guildId: 'guild', messages: { delete: remove } });
+  fetchChannel.mockResolvedValue({
+    isTextBased: () => true, isDMBased: () => false, guildId: 'guild', messages: { delete: remove },
+  });
   vi.stubGlobal('discordClient', { channels: { fetch: fetchChannel } });
 });
 afterEach(() => vi.unstubAllGlobals());

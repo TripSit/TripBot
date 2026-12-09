@@ -400,7 +400,7 @@ describe('tripsitmeButton', () => {
 });
 
 it('creates guest support through the shared helper flow, alerts only configured roles, and keeps intake out of staff announcements', async () => {
-  const thread = { id: 'guest-thread', createdAt: new Date(), send: vi.fn(async () => ({ pin: vi.fn() })) };
+  const thread = { id: 'guest-thread', createdAt: new Date(), send: vi.fn(async () => ({ pin: vi.fn().mockRejectedValue(new Error('Pin unavailable')) })) };
   const parent = { threads: { create: vi.fn(async () => thread) } };
   const meta = { send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
   await createTripSitThread(

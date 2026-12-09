@@ -2,8 +2,12 @@ import { TextChannel } from 'discord.js';
 import guestHelperButton from '../../utils/webchatControls';
 import { dbMock } from '../../../vitest/utils/mockDb';
 
-const mocks = vi.hoisted(() => ({ ticket: vi.fn(), thread: vi.fn(), resolve: vi.fn(), lock: vi.fn(), rename: vi.fn(), buttons: vi.fn() }));
-vi.mock('../../../api/v2/webchat/webchat.service', () => ({ guestTicket: mocks.ticket, guestThread: mocks.thread, resolveGuest: mocks.resolve, withGuestLock: mocks.lock, guestLabel: (name: string) => name }));
+const mocks = vi.hoisted(() => ({
+  ticket: vi.fn(), thread: vi.fn(), resolve: vi.fn(), lock: vi.fn(), rename: vi.fn(), buttons: vi.fn(),
+}));
+vi.mock('../../../api/v2/webchat/webchat.service', () => ({
+  guestTicket: mocks.ticket, guestThread: mocks.thread, resolveGuest: mocks.resolve, withGuestLock: mocks.lock, guestLabel: (name: string) => name,
+}));
 vi.mock('../../utils/tripsitme', () => ({ tripsitterButtons: mocks.buttons }));
 vi.mock('../../utils/ticketIcons', async original => ({ ...await original<object>(), setTicketChannelName: mocks.rename }));
 const id = '11111111-1111-4111-8111-111111111111';
@@ -18,9 +22,14 @@ const permission = vi.fn();
 const thread = { id: 'support', name: 'Support' };
 let channel: { isSendable: () => boolean; send: typeof metaSend; threads: { create: typeof createMeta } };
 const setup = (action = 'tripsitmeOwned', changes: object = {}) => ({
-  customId: `${action}~web:${id}`, guildId: 'guild', channelId: 'meta', user: { id: 'helper' },
+  customId: `${action}~web:${id}`,
+  guildId: 'guild',
+  channelId: 'meta',
+  user: { id: 'helper' },
   guild: { members: { fetch: fetchActor }, channels: { fetch: fetchChannel } },
-  deferReply: vi.fn(), editReply: vi.fn(), ...changes,
+  deferReply: vi.fn(),
+  editReply: vi.fn(),
+  ...changes,
 });
 beforeEach(() => {
   vi.stubGlobal('env', { ...env, DISCORD_GUILD_ID: 'guild' });
