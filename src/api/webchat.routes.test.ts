@@ -1,0 +1,119 @@
+/* eslint-disable sonarjs/no-duplicate-string */
+import {
+  afterEach, beforeEach, expect, it, vi,
+} from 'vitest';
+import express from 'express';
+import supertest from 'supertest';
+import router from './v2/webchat/webchat.routes';
+
+const mocks = vi.hoisted(() => ({
+  session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(),
+}));
+vi.mock('./v2/webchat/webchat.service', () => ({
+  WebchatError: class extends Error { constructor(public status: number, message: string) { super(message); } },
+  sessionFromSecret: mocks.session,
+  newGuestSession: mocks.newSession,
+  guestState: mocks.state,
+  startGuestRequest: mocks.start,
+  sendGuestMessage: mocks.send,
+  resolveGuest: mocks.resolve,
+  deleteGuestData: mocks.remove,
+}));
+const origin = 'http://localhost:3000';
+const secret = 'a'.repeat(64);
+let counter = 0;
+let guest: { id: string };
+let app: express.Express;
+beforeEach(() => {
+  counter += 1;
+  vi.stubEnv('WEBCHAT_ENABLED', 'true'); vi.stubEnv('WEBCHAT_ORIGIN', origin); vi.stubEnv('NODE_ENV', 'development');
+  guest = { id: `guest-${counter}` };
+  mocks.session.mockReset(); mocks.session.mockResolvedValue(guest);
+  mocks.newSession.mockReset(); mocks.newSession.mockResolvedValue({ secret, session: guest });
+  mocks.state.mockResolvedValue({ status: 'OPEN', displayName: 'Ally', messages: [] });
+  mocks.send.mockResolvedValue({ messageId: '1', uncertain: false });
+  app = express(); app.use(express.json()); app.use('/chat', router);
+});
+afterEach(() => vi.unstubAllEnvs());
+const get = () => supertest(app).get('/chat/session').set('Cookie', `tripsit-webchat=${secret}`);
+const post = (route: string) => supertest(app).post(`/chat/${route}`).set('Origin', origin).set('Cookie', `tripsit-webchat=${secret}`);
+
+it('fails closed until enabled and denies foreign mutation origins', async () => {
+  vi.stubEnv('WEBCHAT_ENABLED', 'false'); await get().expect(503);
+  vi.stubEnv('WEBCHAT_ENABLED', 'true');
+  await supertest(app).post('/chat/request').set('Origin', 'https://attacker.example').send({})
+    .expect(403);
+  await supertest(app).post('/chat/request').send({}).expect(403);
+  expect(mocks.start).not.toHaveBeenCalled();
+});
+it('requires a valid session for reads and writes', async () => {
+  mocks.session.mockResolvedValue(null);
+  expect((await get()).status).toBe(401);
+  expect((await post('messages').send({ text: 'x' })).status).toBe(401);
+});
+it('issues an HttpOnly session cookie and never returns its secret in JSON', async () => {
+  mocks.session.mockResolvedValue(null);
+  const result = await supertest(app).post('/chat/session').set('Origin', origin).send({})
+    .expect(200);
+  expect(result.headers['set-cookie'][0]).toContain('HttpOnly');
+  expect(result.headers['set-cookie'][0]).toContain('SameSite=Strict');
+  expect(result.body).not.toHaveProperty('secret');
+  expect(result.headers['cache-control']).toBe('private, no-store');
+});
+it('does not replace a revoked or invalid cookie with a fresh guest identity', async () => {
+  mocks.session.mockResolvedValue(null);
+  await post('session').send({}).expect(401);
+  expect(mocks.newSession).not.toHaveBeenCalled();
+});
+it.each([
+  { displayName: '', triage: '', intro: 'Help' },
+  { displayName: '@everyone', triage: '', intro: 'Help' },
+  { displayName: 'Ally', triage: 'x'.repeat(121), intro: 'Help' },
+  { displayName: 'Ally', triage: '', intro: '' },
+])('validates intake before ticket creation: %o', async body => {
+  await post('request').send(body).expect(400);
+  expect(mocks.start).not.toHaveBeenCalled();
+});
+it('allows non-substance requests and ignores client-selected thread IDs', async () => {
+  await post('request').send({
+    displayName: 'Ally', triage: '', intro: 'Feeling anxious', threadId: 'staff-room',
+  }).expect(200);
+  expect(mocks.start).toHaveBeenCalledWith(guest, 'Ally', '', 'Feeling anxious');
+  await get().query({ threadId: 'other-guest', after: 'staff-room' }).expect(200);
+  expect(mocks.state).toHaveBeenLastCalledWith(guest);
+});
+it('rejects oversized messages and requires a client request ID', async () => {
+  await post('messages').send({ text: 'hi' }).expect(400);
+  await post('messages').send({ requestId: '11111111-1111-4111-8111-111111111111', text: 'x'.repeat(2001) }).expect(400);
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+it('routes a valid message only through the authenticated session', async () => {
+  const requestId = '11111111-1111-4111-8111-111111111111';
+  await post('messages').send({ requestId, text: 'hello', threadId: 'staff-room' }).expect(200);
+  expect(mocks.send).toHaveBeenCalledWith(guest, requestId, 'hello');
+  mocks.send.mockResolvedValueOnce({ messageId: null, uncertain: true });
+  await post('messages').send({ requestId, text: 'hello' }).expect(202);
+});
+it('resolves and deletes only the cookie-owned conversation', async () => {
+  await post('resolve').send({ ticketId: 'other-ticket' }).expect(200);
+  expect(mocks.resolve).toHaveBeenCalledWith(guest);
+  const result = await supertest(app).delete('/chat/session').set('Origin', origin).set('Cookie', `tripsit-webchat=${secret}`)
+    .expect(200);
+  expect(mocks.remove).toHaveBeenCalledWith(guest);
+  expect(result.headers['set-cookie'][0]).toContain('Expires=Thu, 01 Jan 1970');
+});
+it('limits writes per guest rather than allowing unbounded webhook spam', async () => {
+  for (let i = 0; i < 20; i += 1) {
+    await post('messages').send({}).expect(400); // eslint-disable-line no-await-in-loop
+  }
+  expect((await post('messages').send({})).status).toBe(429);
+});
+
+it('uses a host-prefixed Secure cookie on HTTPS, including the development domain', async () => {
+  vi.stubEnv('WEBCHAT_ORIGIN', 'https://tripsit.io');
+  mocks.session.mockResolvedValue(null);
+  const result = await supertest(app).post('/chat/session').set('Origin', 'https://tripsit.io').send({})
+    .expect(200);
+  expect(result.headers['set-cookie'][0]).toMatch(/^__Host-tripsit-webchat=/);
+  expect(result.headers['set-cookie'][0]).toContain('Secure');
+});

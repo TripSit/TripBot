@@ -1,0 +1,153 @@
+# Guest support webchat
+
+The website replaces WidgetBot with an account-free conversation backed by the
+existing `TRIPSIT` ticket system. Volunteers work in Discord. A guest chooses a
+name and supplies the existing triage/situation fields; their browser can access
+only the private support thread associated with its session.
+
+## Configuration and deployment
+
+Apply `20261209180000_guest_webchat` with the normal Prisma migration deployment
+before starting the updated bot. Regenerate the primary Prisma client during the
+normal build. The new tables store session metadata and delivery IDs, never intake
+or transcript text. Existing user/ticket rows and Discord member role flows are
+preserved. No command-definition registration change is needed.
+
+Runtime settings in TripBot:
+
+| Variable | Meaning |
+| --- | --- |
+| `WEBCHAT_ENABLED` | Exactly `true` enables guest API access; defaults off |
+| `WEBCHAT_ORIGIN` | Exact canonical website origin, without a trailing slash; use HTTPS in production |
+
+Use the website origin (for example `https://tripsit.me`), not the API hostname.
+The browser calls same-origin `/api/v2/webchat/*`; the reverse proxy must send
+those requests to TripBot. Existing Compose routing captures `/api` on the website
+hostname. Staff website authentication keeps its separate `/api/staff` exception.
+For local website development, proxy this namespace to the local TripBot API.
+Do not expose webhook URLs, bot tokens, or raw session secrets to JavaScript.
+
+Use the guild's existing `/setup tripsit` configuration. TripBot requires access
+to its configured support text channel and staff coordination text channel. The
+bot needs ViewChannel, ReadMessageHistory, CreatePrivateThreads,
+SendMessagesInThreads, ManageThreads, and ManageWebhooks on support. Grant the
+normal send/embed/pin permissions used by the existing helper system too.
+At least one configured support role must have ViewChannel, ManageThreads, and
+SendMessagesInThreads so helpers can discover private support threads. Roles
+cannot be invited as thread members. Keep the coordination channel restricted to
+staff. Message Content intent must be enabled in the Developer Portal; TripBot
+already requests it alongside GuildMessages and Guilds.
+
+Deploy the backend/migration and website together, then enable against the exact
+canonical origin after a development-guild check. No CI/CD files or application
+Node versions were changed for this feature. Production deployment and the
+production migration were not performed as part of implementation.
+
+## Flow and access
+
+- `POST /api/v2/webchat/session` bootstraps a guest cookie. A present but invalid or
+  revoked cookie is rejected instead of silently replacing the identity.
+- `GET /api/v2/webchat/session` resumes the current ticket and returns a bounded
+  snapshot of its latest 100 messages. Browser polling is five seconds apart,
+  with backoff on failure and hidden tabs. Gateway events invalidate the display
+  cache; periodic fresh Discord reads recover missed events and edits/deletes.
+- `POST /api/v2/webchat/request` accepts `displayName` (1–32 characters), `triage`
+  (up to 120; optional for non-substance requests), and `intro` (1–1,100).
+- `POST /api/v2/webchat/messages` accepts `text` (1–2,000) and a UUID v4
+  `requestId`. Discord delivery is via a dedicated parent-channel incoming
+  webhook, targeting only the stored thread. Mentions are disabled.
+- `POST /api/v2/webchat/resolve` closes the ticket and blocks guest sending before
+  archiving/locking in Discord. A failed Discord operation can be retried.
+- `GET /api/v2/webchat/privacy` returns guest-visible session data and the latest
+  conversation snapshot without access secrets or internal routing IDs.
+- `DELETE /api/v2/webchat/session` deletes support/staff-discussion threads,
+  the staff announcement, the ticket, guest user, session, and delivery metadata.
+  Discord cleanup precedes database removal; errors preserve retryability.
+
+All routes derive authorization from a hashed opaque secret in an HttpOnly,
+SameSite=Strict, host-only cookie (Secure on HTTPS; `__Host-` on HTTPS).
+Display names are not identities, need not be unique, and never link to existing
+Discord accounts. Every operation verifies the configured guild and ticket owner;
+thread reads also verify the private-thread type and support parent. Caller-supplied
+thread/ticket IDs are ignored. Responses are private/no-store and noindex. Mutations
+require the configured exact Origin. Authenticated read/write limits are per
+session; anonymous access and session creation have IP limits.
+
+The existing helper buttons dispatch a guest variant using `web:<session UUID>`:
+ownership, separate private staff discussion, backup, and team resolution are
+supported, plus Block guest. Actor membership/roles are fetched fresh. Blocking
+revokes the session before Discord work and does not wait on thread renaming.
+Guest webhook messages bypass message commands and public chat bridges. Staff
+notes belong in the meta thread; all ordinary support-thread replies are visible
+to the visitor. The initial staff announcement contains only helper role pings
+and the thread link, keeping intake inside the support thread.
+
+## Failure and retention behavior
+
+Session creation is reserved in PostgreSQL before Discord work. Refresh/retry
+cannot create a second ticket for the same session. Completed creation can recover
+from a restart before the readiness write. Partial creation older than two minutes
+is reported as failed; inspect the saved ticket instead of creating duplicates.
+Guests can delete the partial request from webchat and seek support if necessary.
+
+PostgreSQL advisory locks serialize guest sends, resolution, and helper controls.
+A delivery ID is reserved before posting. If Discord accepts a message but the
+response/database write is lost, the same request returns an honest uncertain
+state instead of blindly sending again. The UI offers a delivery check using the
+same request ID and a way to continue without resending.
+
+The existing five-minute unanswered-request reminder supports guest tickets without
+mentioning a nonexistent Discord user or directing them to inaccessible rooms.
+Guest tickets use the existing three-day archive/six-day deletion schedule in
+production (15/30 minutes in development), measured from creation. Resolution
+does not extend guest retention. Ticket deletion also purges guest identity and
+delivery records; unused guest sessions expire after six days. Message snapshots
+are in memory only, bounded to 200 threads, and purged after expiry. No transcript
+or intake content goes to database fields, application logs, analytics, or AI.
+Privacy disclosure is included in `/privacy`, README, and the webchat interface.
+Confirm published privacy-policy text matches before public rollout.
+
+The first version is plain text, with a placeholder for Discord attachments.
+No attachments, reactions, DMs, voice, cross-device recovery, or other channels.
+Clearing cookies loses access. Discord account bans do not identify anonymous
+visitors; session revocation and IP/session limits are the available controls.
+Rate-limit/cache state is process-local: use a single API/bot process for this
+version and add a shared limiter/cache before horizontal scaling.
+
+## Verification
+
+Verified on 2026-12-09 in the existing development guild with synthetic messages:
+
+- Parent-channel webhook posts into a bot-created, non-invitable private thread;
+  bot readback confirms delivery. Archived and even locked/archived threads can
+  accept webhook posts: application-level closed-state enforcement is required.
+- Actual migration applied to a disposable local database has no Prisma schema
+  drift. No existing bot database was migrated or reconfigured.
+- Real shared intake creates separate private `TRIPSIT` tickets for two guests
+  with the same name. Webhook delivery, deduplication, Gateway content, and
+  conversation isolation pass.
+- Existing ownership, staff discussion, backup, and resolution controls work for
+  guests; staff notes stay out of webchat. Closing blocks guest sends. Explicit
+  deletion removes threads, announcements, sessions, tickets, and guest users.
+- The test script removes its temporary channels, helper role, and database.
+
+To repeat the opt-in integration check inside the development container:
+
+```sh
+npx prisma migrate diff --from-empty --to-schema src/prisma/tripbot/schema.prisma --script --output /tmp/webchat-schema.sql
+node scripts/verify-guest-webchat.cjs
+```
+
+The script refuses production, any guild except the repository's development
+guild, and any database host except the local `tripbot_database` container.
+It requires permission to create a temporary database/channel/role. It uses
+synthetic bot-authored helper replies; no human volunteer participates.
+
+Targeted Vitest coverage includes guest API validation/authorization, thread
+scope, retries/uncertain delivery, closure/revocation, interrupted creation,
+shared helper creation, reminders, and retention regressions. Run these from the
+container, then run `npx tsc --noEmit` and targeted ESLint:
+
+```sh
+npx vitest run src/api/webchat.service.test.ts src/api/webchat.routes.test.ts src/discord/tests/utils/tripsitme1.test.ts src/discord/tests/utils/tripsitme2.test.ts src/discord/tests/utils/tripsitme3.test.ts src/discord/tests/utils/tripsitResponseReminder.test.ts src/global/tests/utils/timer.test.ts --silent
+```

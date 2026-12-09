@@ -1,6 +1,8 @@
 import { resolvingModal } from '../../../vitest/utils/commandStubs';
 /* eslint-disable sonarjs/no-duplicate-string */
-import { reopenTicket, tripSitMe, tripsitmeButton } from '../../utils/tripsitme';
+import {
+  createTripSitThread, reopenTicket, tripSitMe, tripsitmeButton,
+} from '../../utils/tripsitme';
 import { dbMock } from '../../../vitest/utils/mockDb';
 import { collectionOf, flushPromises } from '../../../vitest/utils/discordStubs';
 
@@ -395,4 +397,26 @@ describe('tripsitmeButton', () => {
     expect(s.raw.showModal).toHaveBeenCalled();
     await flushPromises();
   });
+});
+
+it('creates guest support through the shared helper flow, alerts only configured roles, and keeps intake out of staff announcements', async () => {
+  const thread = { id: 'guest-thread', createdAt: new Date(), send: vi.fn(async () => ({ pin: vi.fn().mockRejectedValue(new Error('Pin unavailable')) })) };
+  const parent = { threads: { create: vi.fn(async () => thread) } };
+  const meta = { send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
+  await createTripSitThread(
+    {} as never,
+    { role_tripsitter: 'team-role', role_helper: 'helper-role' } as never,
+    parent as never,
+    meta as never,
+    {
+      userId: 'guest-user', displayName: 'Visitor (web)', mention: 'Visitor (web guest)', buttonId: 'web:session', guest: true, ticketId: 'reserved-ticket',
+    },
+    { triage: 'Synthetic substance intake', intro: 'Synthetic private situation' },
+  );
+  expect(parent.threads.create).toHaveBeenCalledWith(expect.objectContaining({ type: 12, invitable: false }));
+  expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({ content: '<@&team-role> <@&helper-role>', allowedMentions: { parse: [], roles: ['team-role', 'helper-role'] } }));
+  const announcement = meta.send.mock.calls[0][0] as never as { embeds: { toJSON: () => { description: string } }[] };
+  expect(announcement.embeds[0].toJSON().description).not.toContain('Synthetic private situation');
+  expect(dbMock.users.upsert).not.toHaveBeenCalled();
+  expect(dbMock.user_tickets.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ first_message_id: 'announcement' }) }));
 });

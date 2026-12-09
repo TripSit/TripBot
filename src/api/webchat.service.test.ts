@@ -1,0 +1,184 @@
+import { ChannelType, Collection, TextChannel } from 'discord.js';
+import {
+  GuestSession, WEBCHAT_WEBHOOK, deleteGuestData, guestMessages, guestState, guestThread, guestTicket,
+  hashSecret, newGuestSession, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest, withGuestLock,
+} from './v2/webchat/webchat.service';
+import { dbMock } from '../vitest/utils/mockDb';
+
+const id = '11111111-1111-4111-8111-111111111111';
+const requestId = '22222222-2222-4222-8222-222222222222';
+const session = (): GuestSession => ({
+  id,
+  secret_hash: hashSecret('a'.repeat(64)),
+  user_id: 'guest-user',
+  ticket_id: 'ticket',
+  guild_id: 'guild',
+  display_name: 'Ally',
+  started_at: new Date(),
+  ready_at: new Date(),
+  failed_at: null,
+  expires_at: new Date(Date.now() + 86400000),
+  revoked_at: null,
+});
+let current: GuestSession;
+let ticket: { id: string; user_id: string; type: string; status: string; thread_id: string; archived_at: Date; meta_thread_id: null; first_message_id: null };
+const send = vi.fn();
+const fetchChannel = vi.fn();
+let thread: Record<string, unknown>;
+
+beforeEach(() => {
+  vi.stubGlobal('env', { ...env, DISCORD_GUILD_ID: 'guild' });
+  current = session();
+  ticket = {
+    id: 'ticket', user_id: 'guest-user', type: 'TRIPSIT', status: 'OPEN', thread_id: 'thread', archived_at: new Date(Date.now() + 86400000), meta_thread_id: null, first_message_id: null,
+  };
+  dbMock.$transaction.mockImplementation((async (fn: (tx: typeof dbMock) => Promise<unknown>) => fn(dbMock)) as never);
+  dbMock.webchat_sessions.findUnique.mockImplementation((async () => current) as never);
+  dbMock.webchat_sessions.findUniqueOrThrow.mockImplementation((async () => current) as never);
+  dbMock.user_tickets.findUnique.mockImplementation((async () => ticket) as never);
+  dbMock.discord_guilds.upsert.mockResolvedValue({ channel_tripsit: 'parent' } as never);
+  const webhook = {
+    id: 'webhook', name: WEBCHAT_WEBHOOK, owner: { id: 'bot' }, send,
+  };
+  const parent = Object.assign(Object.create(TextChannel.prototype), { id: 'parent', fetchWebhooks: vi.fn(async () => new Collection([['webhook', webhook]])) });
+  thread = {
+    id: 'thread',
+    guildId: 'guild',
+    parentId: 'parent',
+    parent,
+    type: ChannelType.PrivateThread,
+    isThread: () => true,
+    send: vi.fn(),
+    edit: vi.fn(),
+    delete: vi.fn(),
+    name: 'Support',
+    client: {},
+    messages: { fetch: vi.fn(async () => new Collection()) },
+  };
+  fetchChannel.mockReset(); fetchChannel.mockResolvedValue(thread);
+  send.mockReset(); send.mockResolvedValue({ id: '99' });
+  vi.stubGlobal('discordClient', { user: { id: 'bot' }, channels: { fetch: fetchChannel } });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it('uses hashed secrets and never looks up a guest by display name', async () => {
+  expect(await sessionFromSecret('Ally')).toBeNull();
+  expect(dbMock.webchat_sessions.findFirst).not.toHaveBeenCalled();
+  await sessionFromSecret('a'.repeat(64));
+  expect(dbMock.webchat_sessions.findFirst).toHaveBeenCalledWith({ where: expect.objectContaining({ secret_hash: hashSecret('a'.repeat(64)), revoked_at: null, guild_id: 'guild' }) });
+  dbMock.webchat_sessions.create.mockResolvedValue(current);
+  const created = await newGuestSession();
+  expect(created.secret).toMatch(/^[a-f0-9]{64}$/);
+  expect(dbMock.webchat_sessions.create).toHaveBeenCalledWith({ data: expect.objectContaining({ secret_hash: hashSecret(created.secret), users: { create: {} } }) });
+});
+
+it.each(['CLOSED', 'RESOLVED', 'ARCHIVED', 'DELETED'])('rejects webhook sends for a %s ticket', async status => {
+  ticket.status = status;
+  await expect(sendGuestMessage(current, requestId, 'hello')).rejects.toMatchObject({ status: 409 });
+  expect(send).not.toHaveBeenCalled();
+});
+it('rejects mismatched ticket ownership, expired sessions, and unfinished requests', async () => {
+  ticket.user_id = 'other-guest';
+  await expect(guestTicket(current)).rejects.toMatchObject({ status: 409 });
+  ticket.user_id = current.user_id; current.expires_at = new Date(0);
+  await expect(guestTicket(current)).rejects.toMatchObject({ status: 401 });
+  current.expires_at = new Date(Date.now() + 86400000); current.ready_at = null;
+  await expect(guestTicket(current, true)).rejects.toMatchObject({ status: 409 });
+});
+it.each([{ parentId: 'staff-meta' }, { guildId: 'other-guild' }, { type: ChannelType.PublicThread }])('denies a thread outside the guest scope: %o', async change => {
+  Object.assign(thread, change);
+  await expect(guestThread(current)).rejects.toMatchObject({ status: 410 });
+});
+it('posts only to the stored thread, disables mentions, and reuses delivery IDs', async () => {
+  dbMock.webchat_requests.findUnique.mockResolvedValue(null);
+  expect(await sendGuestMessage(current, requestId, '@everyone hello')).toEqual({ messageId: '99', uncertain: false });
+  expect(send).toHaveBeenCalledWith({
+    threadId: 'thread', username: 'Ally (web)', content: '@everyone hello', allowedMentions: { parse: [] },
+  });
+  expect(dbMock.webchat_requests.create).toHaveBeenCalledWith({ data: { session_id: id, request_id: requestId } });
+  dbMock.webchat_requests.findUnique.mockResolvedValue({ message_id: '99' } as never);
+  expect(await sendGuestMessage(current, requestId, 'changed text')).toEqual({ messageId: '99', uncertain: false });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+it('never repeats an ambiguous webhook send after a network failure', async () => {
+  dbMock.webchat_requests.findUnique.mockResolvedValue(null);
+  send.mockRejectedValueOnce(new Error('lost response'));
+  expect(await sendGuestMessage(current, requestId, 'hello')).toEqual({ messageId: null, uncertain: true });
+  dbMock.webchat_requests.findUnique.mockResolvedValue({ message_id: null } as never);
+  expect(await sendGuestMessage(current, requestId, 'hello')).toEqual({ messageId: null, uncertain: true });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+it('does not create a second thread when intake was already claimed', async () => {
+  await startGuestRequest(current, 'Ally', '', 'Help');
+  expect(dbMock.user_tickets.create).not.toHaveBeenCalled();
+});
+it('stores closed state before Discord work and stops later guest messages', async () => {
+  dbMock.user_tickets.update.mockImplementation((async (args: { data: { status?: string } }) => { ticket.status = args.data.status as string; return ticket; }) as never);
+  // Avoid a real rename queue; no client channel fetch makes the existing queue a no-op.
+  thread.client = { channels: { fetch: vi.fn(async () => null) } };
+  await resolveGuest(current);
+  expect(dbMock.user_tickets.update.mock.invocationCallOrder[0]).toBeLessThan((thread.send as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]);
+  expect(thread.edit).toHaveBeenCalledWith({ archived: true, locked: true });
+  await expect(sendGuestMessage(current, requestId, 'no')).rejects.toMatchObject({ status: 409 });
+});
+it('returns one scoped snapshot, including edits, without staff meta messages', async () => {
+  const message = {
+    id: '100',
+    system: false,
+    webhookId: null,
+    author: { displayName: 'Helper' },
+    member: null,
+    cleanContent: '<script>plain text</script>',
+    attachments: new Collection(),
+    createdAt: new Date(),
+  };
+  (thread.messages as { fetch: ReturnType<typeof vi.fn> }).fetch.mockResolvedValue(new Collection([['100', message]]));
+  expect(await guestMessages(current)).toEqual([expect.objectContaining({ text: '<script>plain text</script>', author: 'Helper', guest: false })]);
+  expect(fetchChannel).toHaveBeenCalledWith('thread');
+  expect(fetchChannel).not.toHaveBeenCalledWith('staff-meta');
+});
+it('does not expose raw secrets or routing IDs in browser state', async () => {
+  current.started_at = null;
+  expect(await guestState(current)).toEqual({ status: 'NEW', displayName: null, messages: [] });
+});
+it('deletes Discord threads before removing database identity, and preserves retryability on failure', async () => {
+  (thread.delete as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Discord unavailable'));
+  await expect(deleteGuestData(current)).rejects.toThrow('Discord unavailable');
+  expect(dbMock.users.delete).not.toHaveBeenCalled();
+  await deleteGuestData(current);
+  expect(dbMock.user_tickets.deleteMany).toHaveBeenCalledWith({ where: { user_id: current.user_id } });
+  expect(dbMock.users.delete).toHaveBeenCalledWith({ where: { id: current.user_id } });
+});
+
+it('recovers a completed thread after a crash before readiness without creating another ticket', async () => {
+  current.ready_at = null;
+  Object.assign(ticket, { first_message_id: 'announcement' });
+  expect((await guestState(current)).status).toBe('OPEN');
+  expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith(expect.objectContaining({ data: { ready_at: expect.any(Date) } }));
+  expect(dbMock.user_tickets.create).not.toHaveBeenCalled();
+});
+it('reports an interrupted partial create instead of remaining in preparing forever', async () => {
+  current.ready_at = null; current.started_at = new Date(Date.now() - 180000);
+  expect((await guestState(current)).status).toBe('FAILED');
+  expect(dbMock.user_tickets.create).not.toHaveBeenCalled();
+});
+it('revokes guest access before Discord work, even if Discord is unavailable', async () => {
+  (thread.edit as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('offline'));
+  await expect(resolveGuest(current, 'CLOSED', true)).rejects.toThrow('offline');
+  expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith({ where: { id }, data: { revoked_at: expect.any(Date) } });
+  expect(dbMock.webchat_sessions.update.mock.invocationCallOrder[0]).toBeLessThan((thread.edit as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]);
+});
+
+it('bounds advisory-lock holders so normal queries retain database pool capacity', async () => {
+  const entered: number[] = [];
+  const release: (() => void)[] = [];
+  const jobs = Array.from({ length: 4 }, (_unused, index) => withGuestLock(`session-${index}`, async () => {
+    entered.push(index);
+    await new Promise<void>(resolve => { release.push(resolve); });
+  }));
+  await vi.waitFor(() => expect(entered).toHaveLength(3));
+  release.splice(0).forEach(resolve => resolve());
+  await vi.waitFor(() => expect(entered).toHaveLength(4));
+  release.splice(0).forEach(resolve => resolve());
+  await Promise.all(jobs);
+});

@@ -10,6 +10,7 @@ datasource db {
 }
 
 model users {
+  webchat_session                                           webchat_sessions?
   id                                                        String               @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
   email                                                     String?              @unique(map: "users_email_unique") @db.VarChar(320)
   username                                                  String?              @unique(map: "users_username_unique") @db.VarChar(320)
@@ -415,27 +416,28 @@ model user_reminders {
 }
 
 model user_tickets {
-  id                                    String        @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
-  user_id                               String        @db.Uuid
+  webchat_session                       webchat_sessions?
+  id                                    String            @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id                               String            @db.Uuid
   thread_id                             String?
   meta_thread_id                        String?
   first_message_id                      String?
   type                                  ticket_type
-  status                                ticket_status @default(OPEN)
-  closed_by                             String?       @db.Uuid
-  closed_at                             DateTime?     @db.Timestamptz(6)
-  reopened_by                           String?       @db.Uuid
-  reopened_at                           DateTime?     @db.Timestamptz(6)
-  archived_at                           DateTime      @default(dbgenerated("(CURRENT_TIMESTAMP + '3 days'::interval)")) @db.Timestamptz(6)
-  deleted_at                            DateTime      @default(dbgenerated("(CURRENT_TIMESTAMP + '6 days'::interval)")) @db.Timestamptz(6)
-  created_at                            DateTime      @default(now()) @db.Timestamptz(6)
-  response_due_at                       DateTime?     @db.Timestamptz(6)
-  responded_at                          DateTime?     @db.Timestamptz(6)
-  team_reminded_at                      DateTime?     @db.Timestamptz(6)
-  user_reminded_at                      DateTime?     @db.Timestamptz(6)
-  users_user_tickets_closed_byTousers   users?        @relation("user_tickets_closed_byTousers", fields: [closed_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_closedby_foreign")
-  users_user_tickets_reopened_byTousers users?        @relation("user_tickets_reopened_byTousers", fields: [reopened_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_reopenedby_foreign")
-  users_user_tickets_user_idTousers     users         @relation("user_tickets_user_idTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_userid_foreign")
+  status                                ticket_status     @default(OPEN)
+  closed_by                             String?           @db.Uuid
+  closed_at                             DateTime?         @db.Timestamptz(6)
+  reopened_by                           String?           @db.Uuid
+  reopened_at                           DateTime?         @db.Timestamptz(6)
+  archived_at                           DateTime          @default(dbgenerated("(CURRENT_TIMESTAMP + '3 days'::interval)")) @db.Timestamptz(6)
+  deleted_at                            DateTime          @default(dbgenerated("(CURRENT_TIMESTAMP + '6 days'::interval)")) @db.Timestamptz(6)
+  created_at                            DateTime          @default(now()) @db.Timestamptz(6)
+  response_due_at                       DateTime?         @db.Timestamptz(6)
+  responded_at                          DateTime?         @db.Timestamptz(6)
+  team_reminded_at                      DateTime?         @db.Timestamptz(6)
+  user_reminded_at                      DateTime?         @db.Timestamptz(6)
+  users_user_tickets_closed_byTousers   users?            @relation("user_tickets_closed_byTousers", fields: [closed_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_closedby_foreign")
+  users_user_tickets_reopened_byTousers users?            @relation("user_tickets_reopened_byTousers", fields: [reopened_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_reopenedby_foreign")
+  users_user_tickets_user_idTousers     users             @relation("user_tickets_user_idTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_userid_foreign")
 
   @@index([thread_id], map: "user_tickets_thread_id_idx")
 }
@@ -646,4 +648,34 @@ model bridge_channels {
 
   @@id([discord_channel_id, irc_channel])
   @@index([discord_channel_id])
+}
+
+// No intake/transcript content is persisted here. Discord owns support messages.
+model webchat_sessions {
+  id           String             @id @default(uuid()) @db.Uuid
+  secret_hash  String             @unique
+  user_id      String             @unique @db.Uuid
+  ticket_id    String?            @unique @db.Uuid
+  guild_id     String
+  display_name String?
+  started_at   DateTime?          @db.Timestamptz(6)
+  ready_at     DateTime?          @db.Timestamptz(6)
+  failed_at    DateTime?          @db.Timestamptz(6)
+  expires_at   DateTime           @db.Timestamptz(6)
+  revoked_at   DateTime?          @db.Timestamptz(6)
+  users        users              @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  ticket       user_tickets?      @relation(fields: [ticket_id], references: [id], onDelete: Cascade)
+  requests     webchat_requests[]
+
+  @@index([expires_at])
+}
+
+model webchat_requests {
+  session_id String           @db.Uuid
+  request_id String           @db.Uuid
+  message_id String?
+  created_at DateTime         @default(now()) @db.Timestamptz(6)
+  session    webchat_sessions @relation(fields: [session_id], references: [id], onDelete: Cascade)
+
+  @@id([session_id, request_id])
 }

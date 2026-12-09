@@ -3,6 +3,7 @@ import {
   ButtonInteraction,
   Client,
 } from 'discord.js';
+import guestHelperButton from '../utils/webchatControls';
 import commandContext from '../utils/context';
 import { applicationApprove } from '../utils/application';
 import {
@@ -142,6 +143,10 @@ const buttonRoutes: [string, (interaction: ButtonInteraction) => Promise<unknown
 export async function buttonClick(interaction:ButtonInteraction, discordClient:Client) {
   log.info(F, await commandContext(interaction));
   const buttonID = interaction.customId;
+  if (/^(tripsitmeOwned|tripsitmeMeta|tripsitmeBackup|tripsitmeTeamClose|webchatBlock)~web:/.test(buttonID)) {
+    await guestHelperButton(interaction);
+    return;
+  }
 
   if (buttonID.startsWith('mushroom') && await handleMushroomButton(interaction)) {
     return;

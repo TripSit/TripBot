@@ -253,3 +253,7 @@ modify, and distribute the code (including forks) for any noncommercial purpose.
 to provide a commercial product or service, is not permitted.
 
 V2 : the new prisma api that interacts with postgres for the appeal system.
+
+## Guest webchat
+
+Guest support replies are relayed between the TripSit website and a private Discord support thread, using Discord incoming webhooks. Staff discussion threads are never shown to guests. Session names, hashed access secrets and delivery IDs are stored until ticket cleanup; transcripts remain in Discord, with a short-lived in-memory display cache. Guests can inspect or delete their conversation from webchat. See [guest webchat setup](docs/guest-webchat.md).

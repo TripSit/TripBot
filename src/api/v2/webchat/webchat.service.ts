@@ -1,0 +1,324 @@
+import { createHash, randomBytes } from 'crypto';
+import {
+  ChannelType, Client, Message, TextChannel, ThreadChannel, Webhook, escapeMarkdown,
+} from 'discord.js';
+import { webchat_sessions } from '@db/tripbot';
+import { getOrCreateGuild } from '../../../global/utils/dbRecords';
+import { ticketExpiryDates } from '../../../global/utils/tickets';
+import { createTripSitThread } from '../../../discord/utils/tripsitme';
+import deleteGuestAnnouncement from '../../../discord/utils/guestRetention';
+import { retagTicketChannelName, setTicketChannelName } from '../../../discord/utils/ticketIcons';
+
+export const WEBCHAT_WEBHOOK = 'TripSit Guest Webchat';
+const CLOSED = new Set(['CLOSED', 'RESOLVED', 'ARCHIVED', 'DELETED']);
+const TTL = 6 * 24 * 60 * 60 * 1000;
+export class WebchatError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+export const hashSecret = (value: string): string => createHash('sha256').update(value).digest('hex');
+export const guestLabel = (name: string): string => `${escapeMarkdown(name).replace(/@/g, '@\u200b')} (web guest)`;
+export type GuestSession = webchat_sessions;
+export type ChatMessage = { id: string; author: string; text: string; at: string; guest: boolean };
+// Bounded, short-lived display cache only. Discord remains the transcript store.
+const snapshots = new Map<string, { until: number; messages: ChatMessage[] }>();
+const webhooks = new Map<string, Promise<Webhook>>();
+const cacheCleanup = setInterval(() => {
+  snapshots.forEach((value, key) => { if (value.until <= Date.now()) snapshots.delete(key); });
+}, 10000);
+cacheCleanup.unref();
+
+export async function sessionFromSecret(secret: string | undefined): Promise<GuestSession | null> {
+  if (!secret || !/^[a-f0-9]{64}$/.test(secret)) return null;
+  return db.webchat_sessions.findFirst({
+    where: {
+      secret_hash: hashSecret(secret), guild_id: env.DISCORD_GUILD_ID, revoked_at: null, expires_at: { gt: new Date() },
+    },
+  });
+}
+
+export async function newGuestSession(): Promise<{ secret: string; session: GuestSession }> {
+  const secret = randomBytes(32).toString('hex');
+  const session = await db.webchat_sessions.create({
+    data: {
+      secret_hash: hashSecret(secret),
+      guild_id: env.DISCORD_GUILD_ID as string,
+      expires_at: new Date(Date.now() + TTL),
+      users: { create: {} },
+    },
+  });
+  return { secret, session };
+}
+
+// Prisma's default pool has ten connections. Lock holders also issue ordinary queries;
+// bound holders/queued work so they cannot exhaust that pool waiting on each other.
+let activeLocks = 0;
+const lockQueue: (() => void)[] = [];
+async function acquireLockSlot(): Promise<() => void> {
+  if (activeLocks >= 3) {
+    if (lockQueue.length >= 30) throw new WebchatError(503, 'Chat is busy. Please try again shortly.');
+    await new Promise<void>(resolve => { lockQueue.push(resolve); });
+  } else activeLocks += 1;
+  return () => {
+    const next = lockQueue.shift();
+    if (next) next();
+    else activeLocks -= 1;
+  };
+}
+
+/** Serialize sends and closure across API workers and helper controls. */
+export async function withGuestLock<T>(sessionId: string, action: () => Promise<T>): Promise<T> {
+  const release = await acquireLockSlot();
+  try {
+    const result: T = await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${sessionId}, 0))`;
+      return action();
+    }, { timeout: 60000 });
+    return result;
+  } finally { release(); }
+}
+
+export async function guestTicket(session: GuestSession, writable = false) {
+  const current = await db.webchat_sessions.findUnique({ where: { id: session.id } });
+  if (!current || current.revoked_at || current.expires_at <= new Date() || current.guild_id !== env.DISCORD_GUILD_ID) {
+    throw new WebchatError(401, 'This chat session has expired.');
+  }
+  const ticket = current.ticket_id ? await db.user_tickets.findUnique({ where: { id: current.ticket_id } }) : null;
+  if (!ticket || ticket.user_id !== current.user_id || ticket.type !== 'TRIPSIT') throw new WebchatError(409, 'Your chat is not ready.');
+  if (writable && (!current.ready_at || CLOSED.has(ticket.status) || ticket.archived_at <= new Date())) {
+    throw new WebchatError(409, 'This conversation is closed.');
+  }
+  return { session: current, ticket };
+}
+
+export async function guestThread(session: GuestSession, writable = false): Promise<ThreadChannel> {
+  const { ticket } = await guestTicket(session, writable);
+  if (!ticket.thread_id || ticket.status === 'DELETED') throw new WebchatError(410, 'This conversation has been deleted.');
+  const guildData = await getOrCreateGuild(session.guild_id);
+  const channel = await discordClient.channels.fetch(ticket.thread_id);
+  if (!channel?.isThread() || channel.type !== ChannelType.PrivateThread
+    || channel.guildId !== session.guild_id || channel.parentId !== guildData.channel_tripsit) {
+    throw new WebchatError(410, 'This conversation is unavailable.');
+  }
+  return channel;
+}
+
+export async function startGuestRequest(session: GuestSession, displayName: string, triage: string, intro: string): Promise<void> {
+  // Claim and persist before Discord calls: an uncertain create must never be blindly repeated.
+  const claimed = await withGuestLock(session.id, async () => {
+    const current = await db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
+    if (current.started_at) return false;
+    if (current.revoked_at || current.expires_at <= new Date()) throw new WebchatError(401, 'This chat session has expired.');
+    const expiry = ticketExpiryDates();
+    await db.$transaction(async tx => {
+      const ticket = await tx.user_tickets.create({
+        data: {
+          user_id: current.user_id,
+          type: 'TRIPSIT',
+          status: 'OPEN',
+          archived_at: expiry.archivedAt,
+          deleted_at: expiry.deletedAt,
+        },
+      });
+      await tx.webchat_sessions.update({
+        where: { id: session.id },
+        data: {
+          ticket_id: ticket.id, display_name: displayName, started_at: new Date(), expires_at: expiry.deletedAt,
+        },
+      });
+    });
+    return true;
+  });
+  if (!claimed) return;
+  try {
+    const current = await db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
+    const guild = await discordClient.guilds.fetch(session.guild_id);
+    const config = await getOrCreateGuild(guild.id);
+    if (!config.channel_tripsit || !config.channel_tripsitmeta || !config.role_tripsitter) throw new Error('Support is not configured');
+    const [parent, meta] = await Promise.all([
+      guild.channels.fetch(config.channel_tripsit), guild.channels.fetch(config.channel_tripsitmeta),
+    ]);
+    if (!(parent instanceof TextChannel) || !(meta instanceof TextChannel) || parent.id === meta.id) throw new Error('Invalid support channels');
+    const bot = await guild.members.fetchMe();
+    const required = ['ViewChannel', 'ReadMessageHistory', 'CreatePrivateThreads', 'SendMessagesInThreads', 'ManageThreads', 'ManageWebhooks'] as const;
+    if (!parent.permissionsFor(bot)?.has([...required])) throw new Error('Support permissions missing');
+    // Helpers must be able to discover private threads, as in the existing Discord workflow.
+    const helperRoles = [config.role_tripsitter, config.role_helper].filter((id): id is string => Boolean(id));
+    const roles = await Promise.all(helperRoles.map(id => guild.roles.fetch(id)));
+    if (!roles.some(role => role && parent.permissionsFor(role)?.has(['ViewChannel', 'ManageThreads', 'SendMessagesInThreads']))) {
+      throw new Error('Helpers cannot access private support threads');
+    }
+    await createTripSitThread(guild, config, parent, meta, {
+      userId: current.user_id,
+      displayName: `${displayName} (web)`,
+      mention: guestLabel(displayName),
+      buttonId: `web:${current.id}`,
+      guest: true,
+      ticketId: current.ticket_id as string,
+    }, { triage: escapeMarkdown(triage), intro: escapeMarkdown(intro) });
+    await db.webchat_sessions.update({ where: { id: session.id }, data: { ready_at: new Date(), failed_at: null } });
+  } catch {
+    await db.webchat_sessions.update({ where: { id: session.id }, data: { failed_at: new Date() } });
+    throw new WebchatError(503, 'We could not finish opening your chat. Your request was saved; please do not submit it again.');
+  }
+}
+
+async function parentWebhook(thread: ThreadChannel): Promise<Webhook> {
+  const { parent } = thread;
+  if (!(parent instanceof TextChannel)) throw new WebchatError(503, 'Chat is unavailable.');
+  let promise = webhooks.get(parent.id);
+  if (!promise) {
+    promise = (async () => {
+      const found = (await parent.fetchWebhooks()).find(hook => hook.name === WEBCHAT_WEBHOOK && hook.owner?.id === discordClient.user?.id);
+      return found ?? parent.createWebhook({ name: WEBCHAT_WEBHOOK, reason: 'Guest support chat' });
+    })();
+    webhooks.set(parent.id, promise);
+    promise.catch(() => webhooks.delete(parent.id));
+  }
+  return promise;
+}
+
+export async function sendGuestMessage(session: GuestSession, requestId: string, text: string) {
+  return withGuestLock(session.id, async () => {
+    const { session: current } = await guestTicket(session, true);
+    const thread = await guestThread(current, true);
+    const existing = await db.webchat_requests.findUnique({ where: { session_id_request_id: { session_id: current.id, request_id: requestId } } });
+    if (existing) return { messageId: existing.message_id, uncertain: !existing.message_id };
+    const webhook = await parentWebhook(thread);
+    // Reserve first. If the process dies after Discord accepts, a retry is reported as uncertain.
+    await db.webchat_requests.create({ data: { session_id: current.id, request_id: requestId } });
+    try {
+      const sent = await webhook.send({
+        threadId: thread.id,
+        username: `${current.display_name} (web)`,
+        content: text,
+        allowedMentions: { parse: [] },
+      });
+      await db.webchat_requests.update({ where: { session_id_request_id: { session_id: current.id, request_id: requestId } }, data: { message_id: sent.id } });
+      snapshots.delete(thread.id);
+      return { messageId: sent.id, uncertain: false };
+    } catch {
+      if (thread.parentId) webhooks.delete(thread.parentId);
+      // No automatic resend: the webhook may have accepted the message before a network failure.
+      return { messageId: null, uncertain: true };
+    }
+  });
+}
+
+export async function resolveGuest(
+  session: GuestSession,
+  status: 'CLOSED' | 'RESOLVED' = 'CLOSED',
+  revoke = false,
+): Promise<void> {
+  await withGuestLock(session.id, async () => {
+    const { ticket } = await guestTicket(session);
+    if (ticket.status === 'DELETED') return;
+    const thread = await guestThread(session);
+    const alreadyClosed = CLOSED.has(ticket.status);
+    if (!alreadyClosed) {
+      await db.user_tickets.update({ where: { id: ticket.id }, data: { status, closed_at: new Date() } });
+    }
+    // Commit access changes before Discord calls; webhook posting cannot reopen a closed session.
+    if (revoke) await db.webchat_sessions.update({ where: { id: session.id }, data: { revoked_at: new Date() } });
+    if (!alreadyClosed && !revoke) {
+      await thread.send({ content: 'This webchat conversation has ended.', allowedMentions: { parse: [] } });
+    }
+    // Revocation must not wait on Discord's slow thread-rename bucket.
+    if (!revoke) await setTicketChannelName(thread, retagTicketChannelName(thread.name, status === 'RESOLVED' ? 'resolved' : 'closed'));
+    await thread.edit({ archived: true, locked: true });
+    snapshots.delete(thread.id);
+  });
+}
+
+export function visibleMessage(message: Message): ChatMessage | null {
+  if (message.system) return null;
+  const guest = Boolean(message.webhookId);
+  // Webhooks are filtered against the dedicated webhook in guestMessages below.
+  const text = message.cleanContent || (message.attachments.size ? '[An attachment was shared in Discord. Attachments are not shown here.]' : '');
+  if (!text) return null;
+  return {
+    id: message.id,
+    author: guest ? message.author.username : message.member?.displayName ?? message.author.displayName,
+    text,
+    at: message.createdAt.toISOString(),
+    guest,
+  };
+}
+
+export async function guestMessages(session: GuestSession): Promise<ChatMessage[]> {
+  const thread = await guestThread(session);
+  const cached = snapshots.get(thread.id);
+  if (cached && cached.until > Date.now()) return cached.messages;
+  const webhook = await parentWebhook(thread);
+  const collection = await thread.messages.fetch({ limit: 100, cache: false });
+  const deliveries = await db.webchat_requests.findMany({ where: { session_id: session.id, message_id: { in: [...collection.keys()] } }, select: { message_id: true } });
+  const deliveredIds = new Set((deliveries ?? []).map(delivery => delivery.message_id));
+  const messages = [...collection.values()]
+    .filter(message => !message.webhookId || message.webhookId === webhook.id || deliveredIds.has(message.id))
+    .map(visibleMessage).filter((message): message is ChatMessage => message !== null)
+    .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  // shortcut: one process owns the bot today; use shared cache/invalidation before scaling API workers.
+  if (snapshots.size >= 200) snapshots.delete(snapshots.keys().next().value as string);
+  snapshots.set(thread.id, { until: Date.now() + 5000, messages });
+  return messages;
+}
+
+export function registerGuestChatEvents(client: Client): void {
+  const invalidate = (message: { channelId: string }) => snapshots.delete(message.channelId);
+  client.on('messageCreate', invalidate);
+  client.on('messageUpdate', (_old, message) => invalidate(message));
+  client.on('messageDelete', invalidate);
+  client.on('messageDeleteBulk', (_messages, channel) => snapshots.delete(channel.id));
+  client.on('threadDelete', thread => snapshots.delete(thread.id));
+  client.on('shardDisconnect', () => snapshots.clear());
+  client.on('shardResume', () => snapshots.clear());
+}
+
+export async function guestState(session: GuestSession) {
+  const current = await db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
+  if (!current.started_at) return { status: 'NEW', displayName: null, messages: [] };
+  if (!current.ready_at && !current.failed_at && current.ticket_id) {
+    const ticket = await db.user_tickets.findUnique({ where: { id: current.ticket_id } });
+    // The final shared-creation write confirms that welcome and coordination were delivered.
+    if (ticket?.thread_id && ticket.first_message_id) {
+      current.ready_at = new Date();
+      await db.webchat_sessions.update({ where: { id: current.id }, data: { ready_at: current.ready_at } });
+    } else if (Date.now() - current.started_at.getTime() > 120000) {
+      current.failed_at = new Date();
+      await db.webchat_sessions.update({ where: { id: current.id }, data: { failed_at: current.failed_at } });
+    }
+  }
+  if (current.failed_at) return { status: 'FAILED', displayName: current.display_name, messages: [] };
+  if (!current.ready_at) return { status: 'PREPARING', displayName: current.display_name, messages: [] };
+  const { ticket } = await guestTicket(current);
+  if (ticket.status === 'DELETED' || !ticket.thread_id) return { status: 'DELETED', displayName: current.display_name, messages: [] };
+  const messages = await guestMessages(current);
+  const status = ticket.archived_at <= new Date() && !CLOSED.has(ticket.status) ? 'ARCHIVED' : ticket.status;
+  return { status, displayName: current.display_name, messages };
+}
+
+export async function deleteGuestData(session: GuestSession): Promise<void> {
+  await withGuestLock(session.id, async () => {
+    const current = await db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
+    if (current.ticket_id) {
+      const { ticket } = await guestTicket(current);
+      await db.user_tickets.update({ where: { id: ticket.id }, data: { status: 'CLOSED' } });
+      await deleteGuestAnnouncement(ticket);
+      for (const id of [ticket.thread_id, ticket.meta_thread_id]) { // eslint-disable-line no-restricted-syntax
+        if (!id) continue; // eslint-disable-line no-continue
+        snapshots.delete(id);
+        const channel = await discordClient.channels.fetch(id).catch(error => { // eslint-disable-line no-await-in-loop
+          if (error.code === 10003) return null;
+          throw error;
+        });
+        if (channel) {
+          if (!channel.isThread() || channel.guildId !== current.guild_id) throw new Error('Invalid cleanup target');
+          await channel.delete(); // eslint-disable-line no-await-in-loop
+        }
+      }
+    }
+    await db.$transaction(async tx => {
+      await tx.user_tickets.deleteMany({ where: { user_id: current.user_id } });
+      await tx.users.delete({ where: { id: current.user_id } });
+    });
+  });
+}

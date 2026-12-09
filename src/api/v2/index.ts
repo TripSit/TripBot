@@ -1,4 +1,5 @@
 import express from 'express';
+import webchat from './webchat/webchat.routes';
 
 import drugs from './drugs/drugs.routes';
 import users from './users/users.routes';
@@ -24,6 +25,7 @@ router.get('/', (req, res) => {
   });
 });
 
+router.use('/webchat', webchat);
 router.use('/drugs', drugs);
 router.use('/users', users);
 router.use('/appeals', appeals);
