@@ -20,6 +20,7 @@ import { wikiGuides } from '../../../global/commands/g.guides';
 import naloxoneSources from '../../../global/commands/g.narcan';
 import { reagents } from '../../../global/commands/g.reagents';
 import { recovery } from '../../../global/commands/g.recovery';
+import { serotoninSyndrome } from '../../../global/commands/g.serotoninSyndrome';
 import testkits from '../../../global/commands/g.testkits';
 import { warmline } from '../../../global/commands/g.warmline';
 import { embedTemplate } from '../../utils/embedTemplate';
@@ -337,6 +338,27 @@ async function dMushroomInfo(interaction: ChatInputCommandInteraction): Promise<
   }
 }
 
+async function dSerotoninSyndrome(interaction: ChatInputCommandInteraction): Promise<boolean> {
+  const info = serotoninSyndrome();
+  const list = (items: string[]) => items.map(item => `- ${item}`).join('\n');
+  const embed = embedTemplate()
+    .setTitle(info.title)
+    .setColor(Colors.Red)
+    .addFields(
+      { name: 'Mild to moderate symptoms', value: list(info.mild) },
+      { name: 'Severe', value: list(info.severe) },
+      { name: 'Treatment', value: info.treatment },
+    );
+  try {
+    await interaction.editReply({ embeds: [embed] });
+    return true;
+  } catch {
+    await interaction.deleteReply();
+    await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    return false;
+  }
+}
+
 export const dHR = {
   data: new SlashCommandBuilder()
     .setName('hr')
@@ -405,6 +427,11 @@ export const dHR = {
       .addBooleanOption(option => option.setName('ephemeral')
         .setDescription('Set to "True" to show the response only to you')))
     .addSubcommand(sub => sub
+      .setName('serotonin_syndrome')
+      .setDescription('Symptoms and treatment of serotonin syndrome')
+      .addBooleanOption(option => option.setName('ephemeral')
+        .setDescription('Set to False to show the response to everyone')))
+    .addSubcommand(sub => sub
       .setName('mushroom_info')
       .setDescription('Displays different potencies of mushroom strains.')
       .addBooleanOption(option => option.setName('ephemeral')
@@ -412,7 +439,9 @@ export const dHR = {
 
   async execute(interaction: ChatInputCommandInteraction) {
     const subcommand = interaction.options.getSubcommand();
-    const ephemeral = interaction.options.getBoolean('ephemeral') ? MessageFlags.Ephemeral : undefined;
+    // The older subcommands are public unless asked otherwise; serotonin_syndrome is private unless ephemeral:False
+    const ephemeralDefault = subcommand === 'serotonin_syndrome';
+    const ephemeral = (interaction.options.getBoolean('ephemeral') ?? ephemeralDefault) ? MessageFlags.Ephemeral : undefined;
     await interaction.deferReply({ flags: ephemeral });
 
     switch (subcommand) {
@@ -440,6 +469,8 @@ export const dHR = {
         return dSupplies(interaction);
       case 'mushroom_info':
         return dMushroomInfo(interaction);
+      case 'serotonin_syndrome':
+        return dSerotoninSyndrome(interaction);
       default:
         await interaction.editReply('Unknown subcommand.');
         return false;
