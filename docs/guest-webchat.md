@@ -48,7 +48,9 @@ production migration were not performed as part of implementation.
 - `POST /api/v2/webchat/session` bootstraps a guest cookie. A present but invalid or
   revoked cookie is rejected instead of silently replacing the identity.
 - `GET /api/v2/webchat/session` resumes the current ticket and returns a bounded
-  snapshot of its latest 100 messages. Browser polling is five seconds apart,
+  snapshot of its latest 100 messages, excluding TripBot’s setup/welcome messages.
+  The `intake` summary is read from the existing welcome (or its pin when it leaves
+  recent history); no intake database fields are added. Browser polling is five seconds apart,
   with backoff on failure and hidden tabs. Gateway events invalidate the display
   cache; periodic fresh Discord reads recover missed events and edits/deletes.
 - `POST /api/v2/webchat/request` accepts `displayName` (1–32 characters), `triage`

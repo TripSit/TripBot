@@ -20,7 +20,9 @@ export const guestLabel = (name: string): string => `${escapeMarkdown(name).repl
 export type GuestSession = webchat_sessions;
 export type ChatMessage = { id: string; author: string; text: string; at: string; guest: boolean };
 // Bounded, short-lived display cache only. Discord remains the transcript store.
-const snapshots = new Map<string, { until: number; messages: ChatMessage[] }>();
+export type GuestIntake = { triage: string; intro: string };
+type GuestConversation = { messages: ChatMessage[]; intake: GuestIntake | null };
+const snapshots = new Map<string, GuestConversation & { until: number }>();
 const webhooks = new Map<string, Promise<Webhook>>();
 const cacheCleanup = setInterval(() => {
   snapshots.forEach((value, key) => { if (value.until <= Date.now()) snapshots.delete(key); });
@@ -244,22 +246,54 @@ export function visibleMessage(message: Message): ChatMessage | null {
   };
 }
 
-export async function guestMessages(session: GuestSession): Promise<ChatMessage[]> {
+function isGuestWelcome(message: Message, session: GuestSession): boolean {
+  return message.author.id === discordClient.user?.id
+    && message.content.startsWith(`Hey ${guestLabel(session.display_name ?? 'Visitor')}, thank you for asking for assistance!`);
+}
+
+function isGuestSetup(message: Message, session: GuestSession): boolean {
+  return isGuestWelcome(message, session) || (message.author.id === discordClient.user?.id
+    && message.content === 'This is a webchat guest session. Replies here are shared with the visitor. Keep staff coordination in the meta thread.');
+}
+
+function welcomeIntake(message: Message, session: GuestSession): GuestIntake | null {
+  if (!isGuestWelcome(message, session)) return null;
+  const takenLabel = "\n\nYou've taken: ";
+  const issueLabel = '\n\nYour issue: ';
+  const taken = message.content.indexOf(takenLabel);
+  const issue = message.content.indexOf(issueLabel, taken + takenLabel.length);
+  const end = message.content.lastIndexOf('\n\nSomeone from the ');
+  if (taken < 0 || issue < taken || end < issue) return null;
+  // Discord's escaped markdown is plain text in webchat; undo only its escape characters.
+  const plain = (text: string) => text.trim().replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '$1');
+  const triage = plain(message.content.slice(taken + takenLabel.length, issue));
+  return { triage: triage === '*No info given*' ? '' : triage, intro: plain(message.content.slice(issue + issueLabel.length, end)) };
+}
+
+export async function guestMessages(session: GuestSession): Promise<GuestConversation> {
   const thread = await guestThread(session);
   const cached = snapshots.get(thread.id);
-  if (cached && cached.until > Date.now()) return cached.messages;
+  if (cached && cached.until > Date.now()) return cached;
   const webhook = await parentWebhook(thread);
   const collection = await thread.messages.fetch({ limit: 100, cache: false });
+  const recent = [...collection.values()];
+  let intake = recent.map(message => welcomeIntake(message, session)).find(value => value !== null) ?? null;
+  // The pinned welcome retains the intake when it falls outside the latest 100 messages.
+  if (!intake) {
+    const pins = await thread.messages.fetchPins({ limit: 50, cache: false });
+    intake = pins.items.map(pin => welcomeIntake(pin.message, session)).find(value => value !== null) ?? null;
+  }
   const deliveries = await db.webchat_requests.findMany({ where: { session_id: session.id, message_id: { in: [...collection.keys()] } }, select: { message_id: true } });
   const deliveredIds = new Set((deliveries ?? []).map(delivery => delivery.message_id));
-  const messages = [...collection.values()]
+  const messages = recent
+    .filter(message => !isGuestSetup(message, session))
     .filter(message => !message.webhookId || message.webhookId === webhook.id || deliveredIds.has(message.id))
     .map(visibleMessage).filter((message): message is ChatMessage => message !== null)
     .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
   // shortcut: one process owns the bot today; use shared cache/invalidation before scaling API workers.
   if (snapshots.size >= 200) snapshots.delete(snapshots.keys().next().value as string);
-  snapshots.set(thread.id, { until: Date.now() + 5000, messages });
-  return messages;
+  snapshots.set(thread.id, { until: Date.now() + 5000, messages, intake });
+  return { messages, intake };
 }
 
 export function registerGuestChatEvents(client: Client): void {
@@ -291,9 +325,11 @@ export async function guestState(session: GuestSession) {
   if (!current.ready_at) return { status: 'PREPARING', displayName: current.display_name, messages: [] };
   const { ticket } = await guestTicket(current);
   if (ticket.status === 'DELETED' || !ticket.thread_id) return { status: 'DELETED', displayName: current.display_name, messages: [] };
-  const messages = await guestMessages(current);
+  const { messages, intake } = await guestMessages(current);
   const status = ticket.archived_at <= new Date() && !CLOSED.has(ticket.status) ? 'ARCHIVED' : ticket.status;
-  return { status, displayName: current.display_name, messages };
+  return {
+    status, displayName: current.display_name, messages, intake,
+  };
 }
 
 export async function deleteGuestData(session: GuestSession): Promise<void> {
