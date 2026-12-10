@@ -400,7 +400,7 @@ describe('tripsitmeButton', () => {
 });
 
 it('creates guest support through the shared helper flow, alerts only configured roles, and keeps intake out of staff announcements', async () => {
-  const thread = { id: 'guest-thread', createdAt: new Date(), send: vi.fn(async () => ({ pin: vi.fn().mockRejectedValue(new Error('Pin unavailable')) })) };
+  const thread = { id: 'guest-thread', createdAt: new Date(), send: vi.fn().mockResolvedValue({ pin: vi.fn().mockRejectedValue(new Error('Pin unavailable')) }) };
   const parent = { threads: { create: vi.fn(async () => thread) } };
   const meta = { send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
   await createTripSitThread(
@@ -414,9 +414,46 @@ it('creates guest support through the shared helper flow, alerts only configured
     { triage: 'Synthetic substance intake', intro: 'Synthetic private situation' },
   );
   expect(parent.threads.create).toHaveBeenCalledWith(expect.objectContaining({ type: 12, invitable: false }));
+  expect(thread.send).toHaveBeenCalledTimes(1);
+  const welcome = thread.send.mock.calls[0][0] as unknown as { content: string; embeds: { toJSON: () => { description: string } }[]; flags: unknown[] };
+  expect(welcome.content).toBe('<@&team-role> <@&helper-role>');
+  expect(welcome.embeds[0].toJSON().description).toBe("**What they've taken**\nSynthetic substance intake\n\n**Their issue**\nSynthetic private situation");
+  expect(welcome.flags).toEqual([]);
   expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({ content: '<@&team-role> <@&helper-role>', allowedMentions: { parse: [], roles: ['team-role', 'helper-role'] } }));
   const announcement = meta.send.mock.calls[0][0] as never as { embeds: { toJSON: () => { description: string } }[] };
   expect(announcement.embeds[0].toJSON().description).not.toContain('Synthetic private situation');
   expect(dbMock.users.upsert).not.toHaveBeenCalled();
   expect(dbMock.user_tickets.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ first_message_id: 'announcement' }) }));
+});
+
+it.each([
+  [300, '2026-12-09 20:30 (UTC-05:00; browser-reported)'],
+  [-345, '2026-12-10 07:15 (UTC+05:45; browser-reported)'],
+  [0, '2026-12-10 01:30 (UTC+00:00; browser-reported)'],
+])('adds optional browser context using the UTC offset %s without changing role alerts', async (offset, expected) => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(new Date('2026-12-10T01:30:00Z').getTime());
+  try {
+    const send = vi.fn().mockResolvedValue({ pin: vi.fn() });
+    const thread = { id: 'context-thread', createdAt: new Date(), send };
+    const meta = { send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
+    await createTripSitThread(
+      {} as never,
+      { role_tripsitter: 'team', role_helper: 'helper' } as never,
+      { threads: { create: vi.fn(async () => thread) } } as never,
+      meta as never,
+      {
+        userId: 'guest', displayName: 'Visitor', mention: 'Visitor', buttonId: 'web:session', guest: true,
+      },
+      { triage: '', intro: '*'.repeat(1100), browserContext: { requestNumber: 4, utcOffsetMinutes: offset as number } },
+    );
+    const posted = send.mock.calls[0][0] as { embeds: { toJSON: () => { description: string; fields: { name: string; value: string }[] } }[] };
+    const embed = posted.embeds[0].toJSON();
+    expect(embed.description.length).toBeGreaterThan(1100);
+    expect(embed.description.length).toBeLessThanOrEqual(4096);
+    expect(embed.fields).toEqual([
+      { name: 'Browser request', value: '#4 (resettable; not verified user history)', inline: true },
+      { name: 'Local time at request', value: expected, inline: true },
+    ]);
+    expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({ allowedMentions: { parse: [], roles: ['team', 'helper'] } }));
+  } finally { now.mockRestore(); }
 });

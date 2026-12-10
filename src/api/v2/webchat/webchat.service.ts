@@ -5,7 +5,9 @@ import {
 import { webchat_sessions } from '@db/tripbot';
 import { getOrCreateGuild } from '../../../global/utils/dbRecords';
 import { ticketExpiryDates } from '../../../global/utils/tickets';
-import { createTripSitThread } from '../../../discord/utils/tripsitme';
+import {
+  createTripSitThread, GuestBrowserContext, GUEST_INTAKE_TITLE, GUEST_INTAKE_FOOTER, GUEST_TAKEN_LABEL, GUEST_ISSUE_LABEL,
+} from '../../../discord/utils/tripsitme';
 import deleteGuestAnnouncement from '../../../discord/utils/guestRetention';
 import { retagTicketChannelName, setTicketChannelName } from '../../../discord/utils/ticketIcons';
 
@@ -20,7 +22,7 @@ export const guestLabel = (name: string): string => `${escapeMarkdown(name).repl
 export type GuestSession = webchat_sessions;
 export type ChatMessage = { id: string; author: string; text: string; at: string; guest: boolean };
 // Bounded, short-lived display cache only. Discord remains the transcript store.
-export type GuestIntake = { triage: string; intro: string };
+export type GuestIntake = { triage: string; intro: string; sharedContext?: { requestNumber: string; localTime: string } };
 type GuestConversation = { messages: ChatMessage[]; intake: GuestIntake | null };
 const snapshots = new Map<string, GuestConversation & { until: number }>();
 const webhooks = new Map<string, Promise<Webhook>>();
@@ -110,7 +112,7 @@ export async function guestThread(session: GuestSession, writable = false): Prom
   return channel;
 }
 
-export async function startGuestRequest(session: GuestSession, displayName: string, triage: string, intro: string): Promise<void> {
+export async function startGuestRequest(session: GuestSession, displayName: string, triage: string, intro: string, context?: GuestBrowserContext): Promise<void> {
   // Claim and persist before Discord calls: an uncertain create must never be blindly repeated.
   const claimed = await withGuestLock(session.id, async () => {
     const current = await db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
@@ -162,7 +164,7 @@ export async function startGuestRequest(session: GuestSession, displayName: stri
       buttonId: `web:${current.id}`,
       guest: true,
       ticketId: current.ticket_id as string,
-    }, { triage: escapeMarkdown(triage), intro: escapeMarkdown(intro) });
+    }, { triage, intro, browserContext: context });
     await db.webchat_sessions.update({ where: { id: session.id }, data: { ready_at: new Date(), failed_at: null } });
   } catch {
     await db.webchat_sessions.update({ where: { id: session.id }, data: { failed_at: new Date() } });
@@ -252,9 +254,32 @@ export function visibleMessage(message: Message): ChatMessage | null {
   };
 }
 
+function guestIntakeCard(message: Message) {
+  return message.embeds.find(embed => embed.title === GUEST_INTAKE_TITLE && embed.footer?.text === GUEST_INTAKE_FOOTER);
+}
+
+function plainIntake(text: string): string {
+  return text.trim().replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '$1');
+}
+
+function compactIntake(message: Message): GuestIntake | null {
+  const embed = guestIntakeCard(message);
+  const content = embed?.description ?? '';
+  const separator = content.indexOf(GUEST_ISSUE_LABEL, GUEST_TAKEN_LABEL.length);
+  if (!content.startsWith(GUEST_TAKEN_LABEL) || separator < 0) return null;
+  const triage = plainIntake(content.slice(GUEST_TAKEN_LABEL.length, separator));
+  const requestNumber = embed?.fields.find(field => field.name === 'Browser request')?.value;
+  const localTime = embed?.fields.find(field => field.name === 'Local time at request')?.value;
+  return {
+    triage: triage === '*Not provided*' ? '' : triage,
+    intro: plainIntake(content.slice(separator + GUEST_ISSUE_LABEL.length)),
+    ...(requestNumber && localTime ? { sharedContext: { requestNumber, localTime } } : {}),
+  };
+}
+
 function isGuestWelcome(message: Message, session: GuestSession): boolean {
   return message.author.id === discordClient.user?.id
-    && message.content.startsWith(`Hey ${guestLabel(session.display_name ?? 'Visitor')}, thank you for asking for assistance!`);
+    && (Boolean(guestIntakeCard(message)) || message.content.startsWith(`Hey ${guestLabel(session.display_name ?? 'Visitor')}, thank you for asking for assistance!`));
 }
 
 function isGuestSetup(message: Message, session: GuestSession): boolean {
@@ -264,6 +289,8 @@ function isGuestSetup(message: Message, session: GuestSession): boolean {
 
 function welcomeIntake(message: Message, session: GuestSession): GuestIntake | null {
   if (!isGuestWelcome(message, session)) return null;
+  const compact = compactIntake(message);
+  if (compact) return compact;
   const takenLabel = "\n\nYou've taken: ";
   const issueLabel = '\n\nYour issue: ';
   const taken = message.content.indexOf(takenLabel);
@@ -271,9 +298,8 @@ function welcomeIntake(message: Message, session: GuestSession): GuestIntake | n
   const end = message.content.lastIndexOf('\n\nSomeone from the ');
   if (taken < 0 || issue < taken || end < issue) return null;
   // Discord's escaped markdown is plain text in webchat; undo only its escape characters.
-  const plain = (text: string) => text.trim().replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '$1');
-  const triage = plain(message.content.slice(taken + takenLabel.length, issue));
-  return { triage: triage === '*No info given*' ? '' : triage, intro: plain(message.content.slice(issue + issueLabel.length, end)) };
+  const triage = plainIntake(message.content.slice(taken + takenLabel.length, issue));
+  return { triage: triage === '*No info given*' ? '' : triage, intro: plainIntake(message.content.slice(issue + issueLabel.length, end)) };
 }
 
 export async function guestMessages(session: GuestSession): Promise<GuestConversation> {

@@ -34,6 +34,7 @@ import {
   ThreadChannel,
   User,
   LabelBuilder,
+  escapeMarkdown,
 } from 'discord.js';
 import { DateTime } from 'luxon';
 import { getOrCreateGuild, getOrCreateUser } from '../../global/utils/dbRecords';
@@ -1137,6 +1138,31 @@ async function fetchTicketRole(guild: Guild, roleId: string | null): Promise<Rol
  * @param {string} triage Given triage information
  * @param {string} intro Given intro information
  */
+export type GuestBrowserContext = { requestNumber: number; utcOffsetMinutes: number };
+export const GUEST_INTAKE_TITLE = 'Webchat request';
+export const GUEST_INTAKE_FOOTER = 'Webchat · Replies in this thread are shown to the guest';
+export const GUEST_TAKEN_LABEL = "**What they've taken**\n";
+export const GUEST_ISSUE_LABEL = '\n\n**Their issue**\n';
+
+function guestIntakeEmbed(triage: string, intro: string, context?: GuestBrowserContext) {
+  const embed = embedTemplate().setColor(Colors.DarkBlue)
+    .setTitle(GUEST_INTAKE_TITLE)
+    .setDescription(`${GUEST_TAKEN_LABEL}${triage ? escapeMarkdown(triage) : '*Not provided*'}${GUEST_ISSUE_LABEL}${escapeMarkdown(intro)}`)
+    .setFooter({ text: GUEST_INTAKE_FOOTER });
+  if (context) {
+    const offset = -context.utcOffsetMinutes;
+    const sign = offset < 0 ? '-' : '+';
+    const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
+    const minutes = String(Math.abs(offset) % 60).padStart(2, '0');
+    const local = new Date(Date.now() + offset * 60000).toISOString().slice(0, 16).replace('T', ' ');
+    embed.addFields(
+      { name: 'Browser request', value: `#${context.requestNumber} (resettable; not verified user history)`, inline: true },
+      { name: 'Local time at request', value: `${local} (UTC${sign}${hours}:${minutes}; browser-reported)`, inline: true },
+    );
+  }
+  return embed;
+}
+
 export interface TripSitSubject {
   userId: string;
   displayName: string;
@@ -1147,7 +1173,7 @@ export interface TripSitSubject {
 }
 
 function helperAnnouncement(subject: TripSitSubject, threadId: string, triage: string, intro: string): string {
-  if (subject.guest) return `A webchat guest has requested assistance. Open <#${threadId}> to read their request and reply. Messages in that support thread are shared with the visitor; coordinate staff work here.`;
+  if (subject.guest) return `Webchat request: <#${threadId}>.`;
   const noInfo = '\n*No info given*';
   return stripIndents`
       ${subject.mention} has requested assistance!
@@ -1167,37 +1193,17 @@ function helperAnnouncement(subject: TripSitSubject, threadId: string, triage: s
       `;
 }
 
-/** Shared support-thread creation; member-only role changes stay in tripSitMe. */
-export async function createTripSitThread(
-  guild: Guild,
-  guildData: GuildData,
-  tripsitChannel: TextChannel,
-  channelTripsitmeta: TextChannel,
+function memberWelcome(
   subject: TripSitSubject,
-  request: { triage: string; intro: string; targetIsTeamMember?: boolean; roleTripsitter?: string; roleHelper?: string },
-): Promise<ThreadChannel> {
-  const {
-    triage, intro, targetIsTeamMember = false,
-    roleTripsitter = `<@&${guildData.role_tripsitter}>`, roleHelper = `<@&${guildData.role_helper}>`,
-  } = request;
-  // Create a new thread in the channel
-  const threadHelpUser = await tripsitChannel.threads.create({
-    name: ticketChannelName('new', subject.displayName, 'channel'),
-    autoArchiveDuration: 1440,
-    type: ChannelType.PrivateThread as AllowedThreadTypeForTextChannel,
-    reason: `${subject.displayName} requested help`,
-    invitable: false,
-  });
-  if (subject.ticketId) {
-    await db.user_tickets.update({ where: { id: subject.ticketId }, data: { thread_id: threadHelpUser.id } });
-  }
-  if (subject.guest) {
-    // Inviting roles is not supported by Discord; helpers need ManageThreads or an explicit member invitation.
-    await threadHelpUser.send({ content: 'This is a webchat guest session. Replies here are shared with the visitor. Keep staff coordination in the meta thread.', allowedMentions: { parse: [] } });
-  }
-
+  guildData: GuildData,
+  request: { triage: string; intro: string },
+  roleTripsitter: string,
+  roleHelper: string,
+  targetIsTeamMember: boolean,
+): string {
+  const { triage, intro } = request;
   const noInfo = '\n*No info given*';
-  const firstMessage = stripIndents`
+  return stripIndents`
       Hey ${subject.mention}, thank you for asking for assistance!
 
       You've taken: ${triage ? `\n${triage}` : noInfo}
@@ -1214,16 +1220,48 @@ export async function createTripSitThread(
 
       **The wonderful people at the Fireside project can also help you through a rough trip. You can check them out: https://firesideproject.org/**
       `;
+}
+
+/** Shared support-thread creation; member-only role changes stay in tripSitMe. */
+export async function createTripSitThread(
+  guild: Guild,
+  guildData: GuildData,
+  tripsitChannel: TextChannel,
+  channelTripsitmeta: TextChannel,
+  subject: TripSitSubject,
+  request: { triage: string; intro: string; targetIsTeamMember?: boolean; roleTripsitter?: string; roleHelper?: string; browserContext?: GuestBrowserContext },
+): Promise<ThreadChannel> {
+  const {
+    triage, intro, targetIsTeamMember = false,
+    roleTripsitter = `<@&${guildData.role_tripsitter}>`, roleHelper = `<@&${guildData.role_helper}>`,
+  } = request;
+  const guestTeamIds = [guildData.role_tripsitter, guildData.role_helper].filter((id): id is string => Boolean(id));
+  // Create a new thread in the channel
+  const threadHelpUser = await tripsitChannel.threads.create({
+    name: ticketChannelName('new', subject.displayName, 'channel'),
+    autoArchiveDuration: 1440,
+    type: ChannelType.PrivateThread as AllowedThreadTypeForTextChannel,
+    reason: `${subject.displayName} requested help`,
+    invitable: false,
+  });
+  if (subject.ticketId) {
+    await db.user_tickets.update({ where: { id: subject.ticketId }, data: { thread_id: threadHelpUser.id } });
+  }
+
+  const firstMessage = subject.guest ? '' : memberWelcome(subject, guildData, request, roleTripsitter, roleHelper, targetIsTeamMember);
 
   const row = userCloseButton(subject.buttonId);
   await threadHelpUser.send({
-    content: firstMessage,
+    ...(subject.guest ? {
+      content: guestTeamIds.map(id => `<@&${id}>`).join(' '),
+      embeds: [guestIntakeEmbed(triage, intro, request.browserContext)],
+    } : { content: firstMessage }),
     components: subject.guest ? [] : [row],
     allowedMentions: {
       // parse: showMentions,
       parse: subject.guest ? [] : ['users', 'roles'] as MessageMentionTypes[],
     },
-    flags: ['SuppressEmbeds'],
+    flags: subject.guest ? [] : ['SuppressEmbeds'],
   }).then(async message => {
     log.debug(F, 'Pinning message');
     try {
@@ -1246,7 +1284,6 @@ export async function createTripSitThread(
 
   const endSession = tripsitterButtons(subject.buttonId, { includeMeta: true });
 
-  const guestTeamIds = [guildData.role_tripsitter, guildData.role_helper].filter((id): id is string => Boolean(id));
   const announcement = await channelTripsitmeta.send({
     ...(subject.guest ? { content: guestTeamIds.map(id => `<@&${id}>`).join(' ') } : {}),
     embeds: [embedTripsitter],

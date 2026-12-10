@@ -1,9 +1,20 @@
 import express, { RequestHandler } from 'express';
 import RateLimit from 'express-rate-limit';
+import type { GuestBrowserContext } from '../../../discord/utils/tripsitme';
 import {
   GuestSession, WebchatError, guestState, newGuestSession, sessionFromSecret,
   startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession,
 } from './webchat.service';
+
+function browserContext(value: unknown): GuestBrowserContext | undefined {
+  if (value === undefined) return undefined;
+  const { requestNumber, utcOffsetMinutes } = (value ?? {}) as Partial<GuestBrowserContext>;
+  if (typeof requestNumber !== 'number' || !Number.isSafeInteger(requestNumber) || requestNumber < 1 || requestNumber > 1000000
+    || typeof utcOffsetMinutes !== 'number' || !Number.isInteger(utcOffsetMinutes) || Math.abs(utcOffsetMinutes) > 840) {
+    throw new WebchatError(400, 'Browser context is invalid. You can submit without sharing it.');
+  }
+  return { requestNumber, utcOffsetMinutes };
+}
 
 const router = express.Router();
 const production = () => process.env.NODE_ENV === 'production';
@@ -90,7 +101,8 @@ router.post('/request', writeLimit, wrap(async (req, res) => {
     || typeof intro !== 'string' || intro.trim().length < 1 || intro.length > 1100) {
     throw new WebchatError(400, 'Enter a name (1–32 characters), substance details (up to 120), and your situation (1–1,100).');
   }
-  await startGuestRequest(res.locals.guest, displayName.trim(), triage.trim(), intro.trim());
+  const context = browserContext(req.body?.browserContext);
+  await startGuestRequest(res.locals.guest, displayName.trim(), triage.trim(), intro.trim(), context);
   res.json(await guestState(res.locals.guest));
 }));
 router.post('/messages', writeLimit, wrap(async (req, res) => {
