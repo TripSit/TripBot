@@ -205,7 +205,7 @@ it('keeps privacy access/deletion independent of missing protection configuratio
 
 it('retains the authenticated read limit on early restricted-state responses', async () => {
   mocks.access.mockResolvedValue({ status: 'BLOCKED', notice: 'Blocked' });
-  for (let index = 0; index < 40; index += 1) await get().expect(200);
+  await Promise.all(Array.from({ length: 40 }, () => get().expect(200)));
   await get().expect(429);
   expect(mocks.access).toHaveBeenCalledTimes(40);
 });
