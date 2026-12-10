@@ -5,7 +5,7 @@ import {
 import {
   GuestSession, WEBCHAT_WEBHOOK, deleteGuestData, guestMessages, guestState, guestThread, guestTicket,
   canRestartGuestSession, hashSecret, newGuestSession, registerGuestChatEvents, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest,
-  supportReady, withGuestLock,
+  supportReady, withGuestLock, discardFailedRequest,
 } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
@@ -220,7 +220,7 @@ it('recovers a completed thread after a crash before readiness without creating 
   current.ready_at = null;
   Object.assign(ticket, { first_message_id: 'announcement' });
   expect((await guestState(current)).status).toBe('OPEN');
-  expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith(expect.objectContaining({ data: { ready_at: expect.any(Date) } }));
+  expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith(expect.objectContaining({ data: { ready_at: expect.any(Date), failed_at: null } }));
   expect(dbMock.user_tickets.create).not.toHaveBeenCalled();
 });
 it('reports an interrupted partial create instead of remaining in preparing forever', async () => {
@@ -419,4 +419,22 @@ it('checks the support setup before a visitor writes their request, caching the 
   clock.mockReturnValue(now + 90000);
   expect(await supportReady()).toBe(false);
   clock.mockRestore();
+});
+
+it('opens a conversation that was reported failed but whose thread was finished after all', async () => {
+  current.ready_at = null; current.failed_at = new Date();
+  Object.assign(ticket, { first_message_id: 'announcement' });
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+  expect((await guestState(current)).status).toBe('OPEN');
+});
+it('lets the visitor retry a failed request, deleting its partial thread first', async () => {
+  current.ready_at = null; current.failed_at = new Date();
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(true);
+  await discardFailedRequest(current);
+  expect(thread.delete).toHaveBeenCalledTimes(1);
+  expect(dbMock.user_tickets.update).toHaveBeenCalledWith({ where: { id: 'ticket' }, data: { status: 'CLOSED', closed_at: expect.any(Date), thread_id: null } });
+  // A conversation that did open is never discarded.
+  current.failed_at = null; current.ready_at = new Date();
+  await discardFailedRequest(current);
+  expect(thread.delete).toHaveBeenCalledTimes(1);
 });

@@ -3,7 +3,7 @@ import RateLimit from 'express-rate-limit';
 import type { GuestBrowserContext } from '../../../discord/utils/tripsitme';
 import {
   GuestSession, UNAVAILABLE, WebchatError, guestState, newGuestSession, sessionFromSecret,
-  startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession, supportReady,
+  startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession, supportReady, discardFailedRequest,
 } from './webchat.service';
 
 import { networkKey, guestAccess, bindGuestNetwork } from './webchat.moderation';
@@ -105,13 +105,16 @@ router.use(wrap(async (req, res, next) => {
   throw new WebchatError(access.status === 'BLOCKED' ? 403 : 503, access.notice, access.status);
 }));
 router.post('/session', createLimit, wrap(async (req, res) => {
-  let session = res.locals.guest as GuestSession | null;
+  const previous = res.locals.guest as GuestSession | null;
+  let session = previous;
   const previousCookie = sessionCookie(req);
   if (session?.started_at && req.body?.restart === true && previousCookie && await canRestartGuestSession(previousCookie)) session = null;
   if (!session) {
     if (previousCookie && (req.body?.restart !== true || !await canRestartGuestSession(previousCookie))) {
       throw new WebchatError(401, 'This chat session has expired.');
     }
+    // A request that never finished opening is closed, and its partial thread deleted, before a new one starts.
+    if (previous) await discardFailedRequest(previous);
     const created = await newGuestSession(res.locals.networkKey);
     session = created.session;
     res.cookie(cookieName(), created.secret, {

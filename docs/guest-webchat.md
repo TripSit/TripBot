@@ -47,7 +47,8 @@ production migration were not performed as part of implementation.
 
 - `POST /api/v2/webchat/session` bootstraps a guest cookie. A present but invalid or
   revoked cookie is rejected instead of silently replacing the identity. An explicit
-  `{ "restart": true }` can replace a missing/expired cookie record or an archived, closed, or resolved request.
+  `{ "restart": true }` can replace a missing/expired cookie record, an archived, closed, or resolved request,
+  or a request that never finished opening.
   Ended requests get a new session and must submit a fresh intake; the previous
   ticket remains on its original deletion schedule. Network bans and new-request
   pause mode still apply. Active sessions
@@ -109,9 +110,12 @@ and the thread link, keeping intake inside the support thread.
 
 Session creation is reserved in PostgreSQL before Discord work. Refresh/retry
 cannot create a second ticket for the same session. Completed creation can recover
-from a restart before the readiness write. Partial creation older than two minutes
-is reported as failed; inspect the saved ticket instead of creating duplicates.
-Guests can delete the partial request from webchat and seek support if necessary.
+from a restart before the readiness write, even after it was reported as failed.
+Partial creation older than two minutes is reported as failed. The visitor can
+then try again with `POST /session` and `{ "restart": true }`: the failed
+request is closed and its partial support thread deleted first, so nobody
+answers into a thread the visitor can no longer see. The website also offers
+its backup chat.
 
 PostgreSQL advisory locks serialize guest sends, resolution, and helper controls.
 A delivery ID is reserved before posting. If Discord rejects the message (a 4xx

@@ -53,12 +53,21 @@ export async function sessionFromSecret(secret: string | undefined): Promise<Gue
   });
 }
 
-/** Restart only a missing/expired session or an ended ticket; never bypass a revocation. */
+// The last write of shared thread creation: the welcome and the staff announcement were delivered.
+const creationFinished = (ticket: user_tickets | null | undefined): boolean => Boolean(ticket?.thread_id && ticket.first_message_id);
+
+/**
+ * Restart only a missing/expired session, an ended ticket, or a request that never finished opening (see
+ * discardFailedRequest); never bypass a revocation.
+ */
 export async function canRestartGuestSession(secret: string): Promise<boolean> {
   const previous = await db.webchat_sessions.findUnique({ where: { secret_hash: hashSecret(secret) } });
   if (!previous) return true;
   if (previous.guild_id !== env.DISCORD_GUILD_ID || previous.revoked_at) return false;
   if (previous.expires_at <= new Date()) return true;
+  if (previous.failed_at && !previous.ready_at && previous.ticket_id) {
+    return !creationFinished(await db.user_tickets.findUnique({ where: { id: previous.ticket_id } }));
+  }
   if (!previous.ready_at || !previous.ticket_id) return false;
   const ticket = await db.user_tickets.findUnique({ where: { id: previous.ticket_id } });
   return Boolean(ticket && ticket.user_id === previous.user_id && ticket.type === 'TRIPSIT'
@@ -218,7 +227,7 @@ export async function startGuestRequest(session: GuestSession, displayName: stri
     await db.webchat_sessions.update({ where: { id: session.id }, data: { ready_at: new Date(), failed_at: null } });
   } catch {
     await db.webchat_sessions.update({ where: { id: session.id }, data: { failed_at: new Date() } });
-    throw new WebchatError(503, 'We could not finish opening your chat. Your request was saved; please do not submit it again.');
+    throw new WebchatError(503, 'We couldn’t finish opening your chat. Please try again.');
   }
 }
 
@@ -427,13 +436,14 @@ export function registerGuestChatEvents(client: Client): void {
 export async function guestState(session: GuestSession) {
   const current = await db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
   if (!current.started_at) return { status: 'NEW', displayName: null, messages: [] };
-  if (!current.ready_at && !current.failed_at && current.ticket_id) {
+  if (!current.ready_at && current.ticket_id) {
     const ticket = await db.user_tickets.findUnique({ where: { id: current.ticket_id } });
-    // The final shared-creation write confirms that welcome and coordination were delivered.
-    if (ticket?.thread_id && ticket.first_message_id) {
+    // Creation finished, even if a slow or interrupted finish was already reported as failed.
+    if (creationFinished(ticket)) {
       current.ready_at = new Date();
-      await db.webchat_sessions.update({ where: { id: current.id }, data: { ready_at: current.ready_at } });
-    } else if (Date.now() - current.started_at.getTime() > 120000) {
+      current.failed_at = null;
+      await db.webchat_sessions.update({ where: { id: current.id }, data: { ready_at: current.ready_at, failed_at: null } });
+    } else if (!current.failed_at && Date.now() - current.started_at.getTime() > 120000) {
       current.failed_at = new Date();
       await db.webchat_sessions.update({ where: { id: current.id }, data: { failed_at: current.failed_at } });
     }
@@ -458,6 +468,20 @@ async function deleteThread(id: string, guildId: string): Promise<void> {
   if (!channel) return;
   if (!channel.isThread() || channel.guildId !== guildId) throw new Error('Invalid cleanup target');
   await channel.delete();
+}
+
+/**
+ * Before a visitor retries a request that never finished opening, close it and delete its partial support
+ * thread, so nobody answers into a conversation the visitor can no longer see.
+ */
+export async function discardFailedRequest(session: GuestSession): Promise<void> {
+  await withGuestLock(session.id, async () => {
+    const current = await db.webchat_sessions.findUnique({ where: { id: session.id } });
+    const ticket = current?.ticket_id ? await db.user_tickets.findUnique({ where: { id: current.ticket_id } }) : null;
+    if (!current?.failed_at || current.ready_at || !ticket || creationFinished(ticket)) return;
+    if (ticket.thread_id) await deleteThread(ticket.thread_id, current.guild_id);
+    await db.user_tickets.update({ where: { id: ticket.id }, data: { status: 'CLOSED', closed_at: new Date(), thread_id: null } });
+  });
 }
 
 /** Tells staff, beside the records they keep, that the guest deleted the conversation. */

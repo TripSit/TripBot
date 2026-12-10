@@ -9,7 +9,7 @@ import { WebchatError } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
 const mocks = vi.hoisted(() => ({
-  stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(), ready: vi.fn(),
+  stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(), ready: vi.fn(), discard: vi.fn(),
 }));
 vi.mock('./v2/webchat/webchat.service', () => ({
   WebchatError: class extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } },
@@ -22,6 +22,7 @@ vi.mock('./v2/webchat/webchat.service', () => ({
   resolveGuest: mocks.resolve,
   deleteGuestData: mocks.remove,
   supportReady: mocks.ready,
+  discardFailedRequest: mocks.discard,
   UNAVAILABLE: 'Guest chat can’t open new conversations right now.',
 }));
 vi.mock('./v2/webchat/webchat.moderation', () => ({
@@ -46,7 +47,7 @@ beforeEach(() => {
   mocks.state.mockResolvedValue({ status: 'OPEN', displayName: 'Ally', messages: [] });
   mocks.send.mockResolvedValue({ messageId: '1', uncertain: false });
   mocks.ready.mockReset(); mocks.ready.mockResolvedValue(true);
-  mocks.start.mockReset();
+  mocks.start.mockReset(); mocks.discard.mockReset();
   app = express(); app.use(express.json()); app.use('/chat', router);
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
@@ -240,6 +241,9 @@ it('rotates an archived session into fresh intake without reusing its ticket', a
   expect(result.headers['set-cookie'][0]).toContain('b'.repeat(64));
   expect(mocks.state).toHaveBeenCalledWith(fresh);
   expect(mocks.start).not.toHaveBeenCalled();
+  // A request that never finished opening is cleared up before the new session starts.
+  expect(mocks.discard).toHaveBeenCalledWith(guest);
+  expect(mocks.discard.mock.invocationCallOrder[0]).toBeLessThan(mocks.newSession.mock.invocationCallOrder[0]);
 });
 it.each(['PAUSED', 'BLOCKED'])('applies new-request protection to an archived restart: %s', async status => {
   Object.assign(guest, { started_at: new Date() });
