@@ -1,7 +1,7 @@
 import { ChannelType, Collection, TextChannel } from 'discord.js';
 import {
   GuestSession, WEBCHAT_WEBHOOK, deleteGuestData, guestMessages, guestState, guestThread, guestTicket,
-  hashSecret, newGuestSession, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest, withGuestLock,
+  canRestartGuestSession, hashSecret, newGuestSession, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest, withGuestLock,
 } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
@@ -213,4 +213,18 @@ it('moves only the bot welcome/setup out of the feed and restores intake from it
   messages.fetchPins.mockResolvedValue({ items: [{ message: message('2', 'bot', welcome) }], hasMore: false });
   expect((await guestMessages(current)).intake).toEqual(result.intake);
   expect(messages.fetchPins).toHaveBeenCalledWith({ limit: 50, cache: false });
+});
+
+it('permits only missing or expired sessions to be deliberately restarted', async () => {
+  dbMock.webchat_sessions.findUnique.mockResolvedValueOnce(null);
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(true);
+  current.expires_at = new Date(0);
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(true);
+  current.revoked_at = new Date();
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+  current.revoked_at = null; current.expires_at = new Date(Date.now() + 86400000);
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+  current.expires_at = new Date(0); current.guild_id = 'other-guild';
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+  expect(dbMock.webchat_sessions.findUnique).toHaveBeenCalledWith({ where: { secret_hash: hashSecret('a'.repeat(64)) } });
 });
