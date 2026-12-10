@@ -2,7 +2,7 @@ import express, { RequestHandler } from 'express';
 import RateLimit from 'express-rate-limit';
 import {
   GuestSession, WebchatError, guestState, newGuestSession, sessionFromSecret,
-  startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData,
+  startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession,
 } from './webchat.service';
 
 const router = express.Router();
@@ -62,7 +62,10 @@ router.use((req, res, next) => { if (res.locals.guest) next(); else preAuthLimit
 router.post('/session', createLimit, wrap(async (req, res) => {
   let session = res.locals.guest as GuestSession | null;
   if (!session) {
-    if (sessionCookie(req)) throw new WebchatError(401, 'This chat session has expired.');
+    const previousCookie = sessionCookie(req);
+    if (previousCookie && (req.body?.restart !== true || !await canRestartGuestSession(previousCookie))) {
+      throw new WebchatError(401, 'This chat session has expired.');
+    }
     const created = await newGuestSession();
     session = created.session;
     res.cookie(cookieName(), created.secret, {

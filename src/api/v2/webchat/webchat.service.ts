@@ -38,6 +38,12 @@ export async function sessionFromSecret(secret: string | undefined): Promise<Gue
   });
 }
 
+/** A deliberate restart may replace a missing/expired session, never an active or revoked one. */
+export async function canRestartGuestSession(secret: string): Promise<boolean> {
+  const previous = await db.webchat_sessions.findUnique({ where: { secret_hash: hashSecret(secret) } });
+  return !previous || (previous.guild_id === env.DISCORD_GUILD_ID && !previous.revoked_at && previous.expires_at <= new Date());
+}
+
 export async function newGuestSession(): Promise<{ secret: string; session: GuestSession }> {
   const secret = randomBytes(32).toString('hex');
   const session = await db.webchat_sessions.create({

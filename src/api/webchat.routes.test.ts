@@ -7,11 +7,12 @@ import supertest from 'supertest';
 import router from './v2/webchat/webchat.routes';
 
 const mocks = vi.hoisted(() => ({
-  session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(),
+  canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(),
 }));
 vi.mock('./v2/webchat/webchat.service', () => ({
   WebchatError: class extends Error { constructor(public status: number, message: string) { super(message); } },
   sessionFromSecret: mocks.session,
+  canRestartGuestSession: mocks.canRestart,
   newGuestSession: mocks.newSession,
   guestState: mocks.state,
   startGuestRequest: mocks.start,
@@ -26,6 +27,7 @@ let guest: { id: string };
 let app: express.Express;
 beforeEach(() => {
   counter += 1;
+  mocks.canRestart.mockReset(); mocks.canRestart.mockResolvedValue(false);
   vi.stubEnv('WEBCHAT_ENABLED', 'true'); vi.stubEnv('WEBCHAT_ORIGIN', origin); vi.stubEnv('NODE_ENV', 'development');
   guest = { id: `guest-${counter}` };
   mocks.session.mockReset(); mocks.session.mockResolvedValue(guest);
@@ -116,4 +118,21 @@ it('uses a host-prefixed Secure cookie on HTTPS, including the development domai
     .expect(200);
   expect(result.headers['set-cookie'][0]).toMatch(/^__Host-tripsit-webchat=/);
   expect(result.headers['set-cookie'][0]).toContain('Secure');
+});
+
+it('replaces an expired cookie only on an explicit permitted restart', async () => {
+  mocks.session.mockResolvedValue(null);
+  mocks.canRestart.mockResolvedValue(true);
+  const result = await post('session').send({ restart: true }).expect(200);
+  expect(mocks.canRestart).toHaveBeenCalledWith(secret);
+  expect(mocks.newSession).toHaveBeenCalledTimes(1);
+  expect(result.headers['set-cookie'][0]).toContain('HttpOnly');
+});
+it('never replaces a blocked or still-valid guest identity on restart', async () => {
+  mocks.session.mockResolvedValue(null);
+  await post('session').send({ restart: true }).expect(401);
+  expect(mocks.newSession).not.toHaveBeenCalled();
+  mocks.session.mockResolvedValue(guest);
+  await post('session').send({ restart: true }).expect(200);
+  expect(mocks.newSession).not.toHaveBeenCalled();
 });

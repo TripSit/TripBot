@@ -46,7 +46,9 @@ production migration were not performed as part of implementation.
 ## Flow and access
 
 - `POST /api/v2/webchat/session` bootstraps a guest cookie. A present but invalid or
-  revoked cookie is rejected instead of silently replacing the identity.
+  revoked cookie is rejected instead of silently replacing the identity. An explicit
+  `{ "restart": true }` can replace a missing/expired cookie record; active sessions
+  are resumed and support-team revocations cannot be bypassed with this option.
 - `GET /api/v2/webchat/session` resumes the current ticket and returns a bounded
   snapshot of its latest 100 messages, excluding TripBot’s setup/welcome messages.
   The `intake` summary is read from the existing welcome (or its pin when it leaves
