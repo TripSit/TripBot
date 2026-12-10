@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import {
-  ChannelType, Client, Collection, TextChannel,
+  ChannelType, Client, Collection, DiscordAPIError, MessageFlags, TextChannel,
 } from 'discord.js';
 import {
   GuestSession, WEBCHAT_WEBHOOK, deleteGuestData, guestMessages, guestState, guestThread, guestTicket,
@@ -97,20 +97,49 @@ it('posts only to the stored thread, disables mentions, and reuses delivery IDs'
   dbMock.webchat_requests.findUnique.mockResolvedValue(null);
   expect(await sendGuestMessage(current, requestId, '@everyone hello')).toEqual({ messageId: '99', uncertain: false });
   expect(send).toHaveBeenCalledWith({
-    threadId: 'thread', username: 'Ally (web)', content: '@everyone hello', allowedMentions: { parse: [] },
+    threadId: 'thread', username: 'Ally (web)', content: '@everyone hello', allowedMentions: { parse: [] }, flags: MessageFlags.SuppressEmbeds,
   });
   expect(dbMock.webchat_requests.create).toHaveBeenCalledWith({ data: { session_id: id, request_id: requestId } });
   dbMock.webchat_requests.findUnique.mockResolvedValue({ message_id: '99' } as never);
   expect(await sendGuestMessage(current, requestId, 'changed text')).toEqual({ messageId: '99', uncertain: false });
   expect(send).toHaveBeenCalledTimes(1);
 });
-it('never repeats an ambiguous webhook send after a network failure', async () => {
+const where = { session_id_request_id: { session_id: id, request_id: requestId } };
+const posted = (messageId: string, text: string, webhookId = 'webhook') => new Collection([[messageId, { id: messageId, webhookId, content: text }]]);
+
+it('never repeats an ambiguous webhook send, and finds the message if it was posted', async () => {
   dbMock.webchat_requests.findUnique.mockResolvedValue(null);
   send.mockRejectedValueOnce(new Error('lost response'));
   expect(await sendGuestMessage(current, requestId, 'hello')).toEqual({ messageId: null, uncertain: true });
-  dbMock.webchat_requests.findUnique.mockResolvedValue({ message_id: null } as never);
+  expect(dbMock.webchat_requests.delete).not.toHaveBeenCalled();
+  dbMock.webchat_requests.findUnique.mockResolvedValue({ message_id: null, created_at: new Date() } as never);
+  // Not in the thread yet, and too soon to rule out: still uncertain.
   expect(await sendGuestMessage(current, requestId, 'hello')).toEqual({ messageId: null, uncertain: true });
+  // Another guest message with the same text came from a different webhook, so it is not this one.
+  const fetchMessages = (thread.messages as { fetch: ReturnType<typeof vi.fn> }).fetch;
+  fetchMessages.mockResolvedValueOnce(posted('97', 'hello', 'other-hook'));
+  expect(await sendGuestMessage(current, requestId, 'hello')).toEqual({ messageId: null, uncertain: true });
+  fetchMessages.mockResolvedValueOnce(posted('98', 'hello'));
+  expect(await sendGuestMessage(current, requestId, 'hello')).toEqual({ messageId: '98', uncertain: false });
+  expect(fetchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ after: expect.any(String), cache: false }));
+  expect(dbMock.webchat_requests.update).toHaveBeenCalledWith({ where, data: { message_id: '98' } });
   expect(send).toHaveBeenCalledTimes(1);
+});
+it('reports a message that never reached the thread as not delivered, so it can be sent again', async () => {
+  dbMock.webchat_requests.findUnique.mockResolvedValue({ message_id: null, created_at: new Date(Date.now() - 60000) } as never);
+  await expect(sendGuestMessage(current, requestId, 'hello')).rejects.toMatchObject({ status: 502, code: 'NOT_SENT' });
+  expect(dbMock.webchat_requests.delete).toHaveBeenCalledWith({ where });
+  expect(send).not.toHaveBeenCalled();
+});
+it('treats a Discord rejection as not delivered, and a Discord server error as uncertain', async () => {
+  dbMock.webchat_requests.findUnique.mockResolvedValue(null);
+  const rejection = (status: number) => new DiscordAPIError({ message: 'No', code: 0 }, 0, status, 'POST', '/webhooks', {});
+  send.mockRejectedValueOnce(rejection(400));
+  await expect(sendGuestMessage(current, requestId, 'hello')).rejects.toMatchObject({ status: 502, code: 'NOT_SENT' });
+  expect(dbMock.webchat_requests.delete).toHaveBeenCalledWith({ where });
+  send.mockRejectedValueOnce(rejection(502));
+  expect(await sendGuestMessage(current, requestId, 'hello')).toEqual({ messageId: null, uncertain: true });
+  expect(dbMock.webchat_requests.delete).toHaveBeenCalledTimes(1);
 });
 it('does not create a second thread when intake was already claimed', async () => {
   await startGuestRequest(current, 'Ally', '', 'Help');

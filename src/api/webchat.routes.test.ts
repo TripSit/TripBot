@@ -5,6 +5,7 @@ import {
 import express from 'express';
 import supertest from 'supertest';
 import router from './v2/webchat/webchat.routes';
+import { WebchatError } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
 const mocks = vi.hoisted(() => ({
@@ -103,6 +104,8 @@ it('routes a valid message only through the authenticated session', async () => 
   expect(mocks.send).toHaveBeenCalledWith(guest, requestId, 'hello');
   mocks.send.mockResolvedValueOnce({ messageId: null, uncertain: true });
   await post('messages').send({ requestId, text: 'hello' }).expect(202);
+  mocks.send.mockRejectedValueOnce(new WebchatError(502, 'Your message wasn’t delivered. You can send it again.', 'NOT_SENT'));
+  expect((await post('messages').send({ requestId, text: 'hello' }).expect(502)).body).toMatchObject({ code: 'NOT_SENT' });
 });
 it('resolves and deletes only the cookie-owned conversation', async () => {
   await post('resolve').send({ ticketId: 'other-ticket' }).expect(200);

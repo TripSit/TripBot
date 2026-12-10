@@ -62,7 +62,8 @@ production migration were not performed as part of implementation.
   (up to 120; optional for non-substance requests), and `intro` (1–1,100).
 - `POST /api/v2/webchat/messages` accepts `text` (1–2,000) and a UUID v4
   `requestId`. Discord delivery is via a dedicated parent-channel incoming
-  webhook, targeting only the stored thread. Mentions are disabled.
+  webhook, targeting only the stored thread. Mentions and link previews are
+  disabled, so a guest's links never unfurl images in front of volunteers.
 - `POST /api/v2/webchat/resolve` closes the ticket and blocks guest sending before
   archiving/locking in Discord. A failed Discord operation can be retried.
 - `GET /api/v2/webchat/privacy` returns guest-visible session data and the latest
@@ -98,10 +99,16 @@ is reported as failed; inspect the saved ticket instead of creating duplicates.
 Guests can delete the partial request from webchat and seek support if necessary.
 
 PostgreSQL advisory locks serialize guest sends, resolution, and helper controls.
-A delivery ID is reserved before posting. If Discord accepts a message but the
-response/database write is lost, the same request returns an honest uncertain
-state instead of blindly sending again. The UI offers a delivery check using the
-same request ID and a way to continue without resending.
+A delivery ID is reserved before posting. If Discord rejects the message (a 4xx
+answer), nothing was posted: the reservation is removed and the API answers 502
+with `code: "NOT_SENT"`, so the website keeps the text for the visitor to send
+again. If there was no answer, or a Discord server error, the message may have
+been posted, so the request is reported uncertain (202) and never resent
+automatically. The website's delivery check repeats the same request ID: the
+server then looks in the thread for a message from the guest webhook with the
+same text, posted since 15 seconds before the reservation. If found, its ID is
+recorded and the message counts as sent. If it is not there and 15 seconds have
+passed, the reservation is removed and `NOT_SENT` returned.
 
 The existing five-minute unanswered-request reminder supports guest tickets without
 mentioning a nonexistent Discord user or directing them to inaccessible rooms.

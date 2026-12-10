@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto';
 import {
-  ChannelType, Client, Message, TextChannel, ThreadChannel, Webhook, escapeMarkdown,
+  ChannelType, Client, DiscordAPIError, Message, MessageFlags, SnowflakeUtil, TextChannel, ThreadChannel, Webhook, escapeMarkdown,
 } from 'discord.js';
 import { webchat_sessions } from '@db/tripbot';
 import { getOrCreateGuild } from '../../../global/utils/dbRecords';
@@ -14,6 +14,10 @@ import { retagTicketChannelName, setTicketChannelName } from '../../../discord/u
 import { notifyGuestChange } from './webchat.events';
 
 export const WEBCHAT_WEBHOOK = 'TripSit Guest Webchat';
+export const NOT_DELIVERED = 'Your message wasn’t delivered. You can send it again.';
+// Discord creates a message before it answers, and the guest lock makes a retry wait for the attempt it
+// repeats. This margin covers clock skew and a request Discord may still have been finishing.
+const DELIVERY_MARGIN = 15000;
 const CLOSED = new Set(['CLOSED', 'RESOLVED', 'ARCHIVED', 'DELETED']);
 const TTL = 6 * 24 * 60 * 60 * 1000;
 export class WebchatError extends Error {
@@ -201,14 +205,38 @@ async function parentWebhook(thread: ThreadChannel): Promise<Webhook> {
   return promise;
 }
 
+/** The message this webhook posted for a reserved request, found by its text after the reservation. */
+async function findDelivery(thread: ThreadChannel, webhook: Webhook, reservedAt: Date, text: string): Promise<string | null> {
+  const after = SnowflakeUtil.generate({ timestamp: reservedAt.getTime() - DELIVERY_MARGIN }).toString();
+  const recent = await thread.messages.fetch({ after, limit: 100, cache: false });
+  return recent.find(message => message.webhookId === webhook.id && message.content === text)?.id ?? null;
+}
+
+/**
+ * Posts the guest's message once per request ID. A repeat of a request whose first attempt got no
+ * answer looks for that message in the thread instead of posting a second copy.
+ */
 export async function sendGuestMessage(session: GuestSession, requestId: string, text: string) {
   return withGuestLock(session.id, async () => {
     const { session: current } = await guestTicket(session, true);
     const thread = await guestThread(current, true);
-    const existing = await db.webchat_requests.findUnique({ where: { session_id_request_id: { session_id: current.id, request_id: requestId } } });
-    if (existing) return { messageId: existing.message_id, uncertain: !existing.message_id };
+    const where = { session_id_request_id: { session_id: current.id, request_id: requestId } };
+    const existing = await db.webchat_requests.findUnique({ where });
+    if (existing?.message_id) return { messageId: existing.message_id, uncertain: false };
     const webhook = await parentWebhook(thread);
-    // Reserve first. If the process dies after Discord accepts, a retry is reported as uncertain.
+    if (existing) {
+      const found = await findDelivery(thread, webhook, existing.created_at, text);
+      if (found) {
+        await db.webchat_requests.update({ where, data: { message_id: found } });
+        invalidateSnapshot(thread.id);
+        return { messageId: found, uncertain: false };
+      }
+      if (Date.now() - existing.created_at.getTime() < DELIVERY_MARGIN) return { messageId: null, uncertain: true };
+      // It isn't there, so it wasn't posted. The visitor decides whether to send it again.
+      await db.webchat_requests.delete({ where });
+      throw new WebchatError(502, NOT_DELIVERED, 'NOT_SENT');
+    }
+    // Reserve first. If the process dies after Discord accepts, a retry finds the message.
     await db.webchat_requests.create({ data: { session_id: current.id, request_id: requestId } });
     try {
       const sent = await webhook.send({
@@ -216,13 +244,20 @@ export async function sendGuestMessage(session: GuestSession, requestId: string,
         username: `${current.display_name} (web)`,
         content: text,
         allowedMentions: { parse: [] },
+        // A guest's links must not unfurl images or previews in front of volunteers.
+        flags: MessageFlags.SuppressEmbeds,
       });
-      await db.webchat_requests.update({ where: { session_id_request_id: { session_id: current.id, request_id: requestId } }, data: { message_id: sent.id } });
+      await db.webchat_requests.update({ where, data: { message_id: sent.id } });
       invalidateSnapshot(thread.id);
       return { messageId: sent.id, uncertain: false };
-    } catch {
+    } catch (error) {
       if (thread.parentId) webhooks.delete(thread.parentId);
-      // No automatic resend: the webhook may have accepted the message before a network failure.
+      // Discord answered with a rejection, so nothing was posted and the visitor can send it again.
+      if (error instanceof DiscordAPIError && error.status < 500) {
+        await db.webchat_requests.delete({ where });
+        throw new WebchatError(502, NOT_DELIVERED, 'NOT_SENT');
+      }
+      // No answer, or a Discord server error: the webhook may have posted it. Never resend automatically.
       return { messageId: null, uncertain: true };
     }
   });
