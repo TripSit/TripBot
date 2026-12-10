@@ -47,7 +47,10 @@ production migration were not performed as part of implementation.
 
 - `POST /api/v2/webchat/session` bootstraps a guest cookie. A present but invalid or
   revoked cookie is rejected instead of silently replacing the identity. An explicit
-  `{ "restart": true }` can replace a missing/expired cookie record; active sessions
+  `{ "restart": true }` can replace a missing/expired cookie record or an archived request.
+  Archived requests get a new session and must submit a fresh intake; the previous
+  ticket remains on its original deletion schedule. Network bans and new-request
+  pause mode still apply. Active sessions
   are resumed and support-team revocations cannot be bypassed with this option.
 - `GET /api/v2/webchat/session` resumes the current ticket and returns a bounded
   snapshot of its latest 100 messages, excluding TripBot’s setup/welcome messages.

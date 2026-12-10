@@ -85,7 +85,7 @@ router.use(wrap(async (req, res, next) => {
   let session = res.locals.guest as GuestSession | null;
   res.locals.networkKey = key;
   if (session) { session = await bindGuestNetwork(session, key); res.locals.guest = session; }
-  const access = await guestAccess(key, session, req.path === '/request' || !session?.started_at);
+  const access = await guestAccess(key, session, req.path === '/request' || (req.path === '/session' && req.body?.restart === true) || !session?.started_at);
   if (!access) { next(); return; }
   if (session && req.path === '/session') {
     res.json({
@@ -96,8 +96,9 @@ router.use(wrap(async (req, res, next) => {
 }));
 router.post('/session', createLimit, wrap(async (req, res) => {
   let session = res.locals.guest as GuestSession | null;
+  const previousCookie = sessionCookie(req);
+  if (session?.started_at && req.body?.restart === true && previousCookie && await canRestartGuestSession(previousCookie)) session = null;
   if (!session) {
-    const previousCookie = sessionCookie(req);
     if (previousCookie && (req.body?.restart !== true || !await canRestartGuestSession(previousCookie))) {
       throw new WebchatError(401, 'This chat session has expired.');
     }
