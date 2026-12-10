@@ -3,7 +3,7 @@ import {
 } from 'discord.js';
 import { getOrCreateGuild } from '../../global/utils/dbRecords';
 import {
-  guestLabel, guestThread, guestTicket, resolveGuest, withGuestLock,
+  guestLabel, guestThread, guestTicket, resolveGuest, teamResolveGuest, withGuestLock,
 } from '../../api/v2/webchat/webchat.service';
 import { tripsitterButtons } from './tripsitme';
 import { retagTicketChannelName, setTicketChannelName } from './ticketIcons';
@@ -31,9 +31,20 @@ export default async function guestHelperButton(interaction: ButtonInteraction):
     if (![config.channel_tripsitmeta, ticket.meta_thread_id].includes(interaction.channelId)) {
       await interaction.editReply('Use this control in the support coordination room.'); return;
     }
-    if (action === 'tripsitmeTeamClose' || action === 'webchatBlock') {
-      await resolveGuest(session, action === 'tripsitmeTeamClose' ? 'RESOLVED' : 'CLOSED', action === 'webchatBlock');
-      await interaction.editReply(action === 'webchatBlock' ? 'Guest access revoked.' : 'Conversation resolved.'); return;
+    if (action === 'webchatBlock') {
+      await resolveGuest(session, true);
+      await interaction.editReply('Guest access revoked.'); return;
+    }
+    if (action === 'tripsitmeTeamClose') {
+      await teamResolveGuest(session);
+      const meta = await guild.channels.fetch(ticket.meta_thread_id ?? coordinationId);
+      if (meta?.isSendable()) {
+        await meta.send({
+          content: `${actor.displayName} has indicated that ${guestLabel(session.display_name ?? 'Visitor')} no longer needs help. The guest can still reply until they end the chat.`,
+          allowedMentions: { parse: [] },
+        });
+      }
+      await interaction.editReply('Conversation resolved. The guest can still reply until they end the chat.'); return;
     }
     await withGuestLock(session.id, async () => {
       const current = await guestTicket(session, true);

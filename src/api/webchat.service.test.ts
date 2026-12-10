@@ -5,7 +5,7 @@ import {
 import {
   GuestSession, WEBCHAT_WEBHOOK, deleteGuestData, guestMessages, guestState, guestThread, guestTicket,
   canRestartGuestSession, hashSecret, newGuestSession, registerGuestChatEvents, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest,
-  supportReady, withGuestLock, discardFailedRequest,
+  supportReady, withGuestLock, discardFailedRequest, teamResolveGuest, TEAM_RESOLVED_MESSAGE,
 } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
@@ -79,7 +79,7 @@ it('uses hashed secrets and never looks up a guest by display name', async () =>
   expect(dbMock.webchat_sessions.create).toHaveBeenCalledWith({ data: expect.objectContaining({ secret_hash: hashSecret(created.secret), users: { create: {} } }) });
 });
 
-it.each(['CLOSED', 'RESOLVED', 'ARCHIVED', 'DELETED'])('rejects webhook sends for a %s ticket', async status => {
+it.each(['CLOSED', 'ARCHIVED', 'DELETED'])('rejects webhook sends for a %s ticket', async status => {
   ticket.status = status;
   await expect(sendGuestMessage(current, requestId, 'hello')).rejects.toMatchObject({ status: 409 });
   expect(send).not.toHaveBeenCalled();
@@ -230,7 +230,7 @@ it('reports an interrupted partial create instead of remaining in preparing fore
 });
 it('revokes guest access before Discord work, even if Discord is unavailable', async () => {
   (thread.edit as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('offline'));
-  await expect(resolveGuest(current, 'CLOSED', true)).rejects.toThrow('offline');
+  await expect(resolveGuest(current, true)).rejects.toThrow('offline');
   expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith({ where: { id }, data: { revoked_at: expect.any(Date) } });
   expect(dbMock.webchat_sessions.update.mock.invocationCallOrder[0]).toBeLessThan((thread.edit as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]);
 });
@@ -375,7 +375,13 @@ it.each(['ARCHIVED', 'OPEN', 'OWNED'])('permits a fresh request after an archive
   ticket.user_id = 'other-guest';
   expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
 });
-it.each(['CLOSED', 'RESOLVED'])('permits fresh intake after a %s conversation', async status => {
+it('keeps a team-resolved conversation open until its archive date, so it is not restarted', async () => {
+  ticket.status = 'RESOLVED';
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+  ticket.archived_at = new Date(0);
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(true);
+});
+it.each(['CLOSED'])('permits fresh intake after a %s conversation', async status => {
   ticket.status = status;
   expect(await canRestartGuestSession('a'.repeat(64))).toBe(true);
   current.revoked_at = new Date();
@@ -437,4 +443,23 @@ it('lets the visitor retry a failed request, deleting its partial thread first',
   current.failed_at = null; current.ready_at = new Date();
   await discardFailedRequest(current);
   expect(thread.delete).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a team-resolved conversation open for the guest, as for Discord members', async () => {
+  dbMock.user_tickets.update.mockImplementation((async (args: { data: { status: string } }) => { ticket.status = args.data.status; return ticket; }) as never);
+  thread.client = { channels: { fetch: vi.fn(async () => null) } };
+  await teamResolveGuest(current);
+  expect(dbMock.user_tickets.update).toHaveBeenCalledWith({ where: { id: 'ticket' }, data: { status: 'RESOLVED' } });
+  expect(thread.send).toHaveBeenCalledWith({ content: TEAM_RESOLVED_MESSAGE, allowedMentions: { parse: [] } });
+  expect(thread.edit).not.toHaveBeenCalled();
+  expect(await guestState(current)).toMatchObject({ status: 'RESOLVED', writable: true });
+  dbMock.webchat_requests.findUnique.mockResolvedValue(null);
+  expect(await sendGuestMessage(current, requestId, 'Still here')).toEqual({ messageId: '99', uncertain: false });
+  // Resolving twice does not repeat the message; the guest's own "I'm good now!" then ends it.
+  await teamResolveGuest(current);
+  expect(thread.send).toHaveBeenCalledTimes(1);
+  await resolveGuest(current);
+  expect(ticket.status).toBe('CLOSED');
+  expect(thread.edit).toHaveBeenCalledWith({ archived: true, locked: true });
+  expect(await guestState(current)).toMatchObject({ status: 'CLOSED', writable: false });
 });

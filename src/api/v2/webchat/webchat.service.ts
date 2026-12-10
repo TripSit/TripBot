@@ -20,7 +20,11 @@ export const UNAVAILABLE = 'Guest chat can’t open new conversations right now.
 // Discord creates a message before it answers, and the guest lock makes a retry wait for the attempt it
 // repeats. This margin covers clock skew and a request Discord may still have been finishing.
 const DELIVERY_MARGIN = 15000;
-const CLOSED = new Set(['CLOSED', 'RESOLVED', 'ARCHIVED', 'DELETED']);
+// The guest can no longer write and may start a new conversation. A team "resolved" ticket is not here:
+// as for Discord members, the guest can keep talking until they end the conversation.
+const ENDED = new Set(['CLOSED', 'ARCHIVED', 'DELETED']);
+export const TEAM_RESOLVED_MESSAGE = 'It looks like you’re doing better! This conversation stays open if you want to keep talking: just reply here. '
+  + 'When you’re ready, press “I’m good now!” to end it.';
 const TTL = 6 * 24 * 60 * 60 * 1000;
 export class WebchatError extends Error {
   constructor(public status: number, message: string, public code?: string) { super(message); }
@@ -71,7 +75,7 @@ export async function canRestartGuestSession(secret: string): Promise<boolean> {
   if (!previous.ready_at || !previous.ticket_id) return false;
   const ticket = await db.user_tickets.findUnique({ where: { id: previous.ticket_id } });
   return Boolean(ticket && ticket.user_id === previous.user_id && ticket.type === 'TRIPSIT'
-    && (['ARCHIVED', 'CLOSED', 'RESOLVED'].includes(ticket.status) || (!CLOSED.has(ticket.status) && ticket.archived_at <= new Date())));
+    && (['ARCHIVED', 'CLOSED'].includes(ticket.status) || (!ENDED.has(ticket.status) && ticket.archived_at <= new Date())));
 }
 
 export async function newGuestSession(network?: string): Promise<{ secret: string; session: GuestSession }> {
@@ -123,7 +127,7 @@ export async function guestTicket(session: GuestSession, writable = false) {
   }
   const ticket = current.ticket_id ? await db.user_tickets.findUnique({ where: { id: current.ticket_id } }) : null;
   if (!ticket || ticket.user_id !== current.user_id || ticket.type !== 'TRIPSIT') throw new WebchatError(409, 'Your chat is not ready.');
-  if (writable && (!current.ready_at || CLOSED.has(ticket.status) || ticket.archived_at <= new Date())) {
+  if (writable && (!current.ready_at || ENDED.has(ticket.status) || ticket.archived_at <= new Date())) {
     throw new WebchatError(409, 'This conversation is closed.');
   }
   return { session: current, ticket };
@@ -304,18 +308,15 @@ export async function sendGuestMessage(session: GuestSession, requestId: string,
   });
 }
 
-export async function resolveGuest(
-  session: GuestSession,
-  status: 'CLOSED' | 'RESOLVED' = 'CLOSED',
-  revoke = false,
-): Promise<void> {
+/** Ends the conversation: the guest's "I'm good now!", or the team's Block guest with `revoke`. */
+export async function resolveGuest(session: GuestSession, revoke = false): Promise<void> {
   await withGuestLock(session.id, async () => {
     const { ticket } = await guestTicket(session);
     if (ticket.status === 'DELETED') return;
     const thread = await guestThread(session);
-    const alreadyClosed = CLOSED.has(ticket.status);
+    const alreadyClosed = ENDED.has(ticket.status);
     if (!alreadyClosed) {
-      await db.user_tickets.update({ where: { id: ticket.id }, data: { status, closed_at: new Date() } });
+      await db.user_tickets.update({ where: { id: ticket.id }, data: { status: 'CLOSED', closed_at: new Date() } });
     }
     // Commit access changes before Discord calls; webhook posting cannot reopen a closed session.
     if (revoke) await db.webchat_sessions.update({ where: { id: session.id }, data: { revoked_at: new Date() } });
@@ -324,8 +325,25 @@ export async function resolveGuest(
       await thread.send({ content: 'This webchat conversation has ended.', allowedMentions: { parse: [] } });
     }
     // Revocation must not wait on Discord's slow thread-rename bucket.
-    if (!revoke) await setTicketChannelName(thread, retagTicketChannelName(thread.name, status === 'RESOLVED' ? 'resolved' : 'closed'));
+    if (!revoke) await setTicketChannelName(thread, retagTicketChannelName(thread.name, 'closed'));
     await thread.edit({ archived: true, locked: true });
+    invalidateSnapshot(thread.id);
+  });
+}
+
+/**
+ * The team's Resolve button. As for Discord members, the thread stays open and the guest can keep writing;
+ * only the guest's "I'm good now!" (or Block guest) ends the conversation.
+ */
+export async function teamResolveGuest(session: GuestSession): Promise<void> {
+  await withGuestLock(session.id, async () => {
+    const { ticket } = await guestTicket(session, true);
+    if (ticket.status === 'RESOLVED') return;
+    const thread = await guestThread(session, true);
+    await db.user_tickets.update({ where: { id: ticket.id }, data: { status: 'RESOLVED' } });
+    notifyGuestChange(thread.id);
+    await thread.send({ content: TEAM_RESOLVED_MESSAGE, allowedMentions: { parse: [] } });
+    await setTicketChannelName(thread, retagTicketChannelName(thread.name, 'resolved'));
     invalidateSnapshot(thread.id);
   });
 }
@@ -453,9 +471,10 @@ export async function guestState(session: GuestSession) {
   const { ticket } = await guestTicket(current);
   if (ticket.status === 'DELETED' || !ticket.thread_id) return { status: 'DELETED', displayName: current.display_name, messages: [] };
   const { messages, intake } = await guestMessages(current);
-  const status = ticket.archived_at <= new Date() && !CLOSED.has(ticket.status) ? 'ARCHIVED' : ticket.status;
+  const status = ticket.archived_at <= new Date() && !ENDED.has(ticket.status) ? 'ARCHIVED' : ticket.status;
+  // Said outright, so the website needn't know which statuses accept messages (a resolved one does).
   return {
-    status, displayName: current.display_name, messages, intake,
+    status, writable: !ENDED.has(status), displayName: current.display_name, messages, intake,
   };
 }
 
@@ -533,7 +552,7 @@ export async function deleteGuestData(session: GuestSession): Promise<void> {
       await tx.user_tickets.update({
         where: { id: ticket.id },
         data: {
-          status: CLOSED.has(ticket.status) ? ticket.status : 'CLOSED', closed_at: ticket.closed_at ?? new Date(), thread_id: null,
+          status: ENDED.has(ticket.status) ? ticket.status : 'CLOSED', closed_at: ticket.closed_at ?? new Date(), thread_id: null,
         },
       });
       await tx.webchat_requests.deleteMany({ where: { session_id: current.id } });

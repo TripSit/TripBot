@@ -47,7 +47,7 @@ production migration were not performed as part of implementation.
 
 - `POST /api/v2/webchat/session` bootstraps a guest cookie. A present but invalid or
   revoked cookie is rejected instead of silently replacing the identity. An explicit
-  `{ "restart": true }` can replace a missing/expired cookie record, an archived, closed, or resolved request,
+  `{ "restart": true }` can replace a missing/expired cookie record, an archived or ended request,
   or a request that never finished opening.
   Ended requests get a new session and must submit a fresh intake; the previous
   ticket remains on its original deletion schedule. Network bans and new-request
@@ -55,7 +55,8 @@ production migration were not performed as part of implementation.
   are resumed and support-team revocations cannot be bypassed with this option.
 - `GET /api/v2/webchat/session` resumes the current ticket and returns a bounded
   snapshot of its latest 100 messages, excluding TripBot’s setup/welcome messages.
-  The `intake` summary is read from the existing welcome (or its pin when it leaves
+  `writable` says whether the guest can send messages (a team-resolved
+  conversation can). The `intake` summary is read from the existing welcome (or its pin when it leaves
   recent history); no intake database fields are added. Browser polling is five seconds apart,
   with backoff on failure and hidden tabs. Gateway events invalidate the display
   cache; periodic fresh Discord reads recover missed events and edits/deletes.
@@ -72,8 +73,9 @@ production migration were not performed as part of implementation.
   `requestId`. Discord delivery is via a dedicated parent-channel incoming
   webhook, targeting only the stored thread. Mentions and link previews are
   disabled, so a guest's links never unfurl images in front of volunteers.
-- `POST /api/v2/webchat/resolve` closes the ticket and blocks guest sending before
-  archiving/locking in Discord. A failed Discord operation can be retried.
+- `POST /api/v2/webchat/resolve` is the guest's “I’m good now!”. It closes the
+  ticket and blocks guest sending before archiving/locking in Discord. A failed
+  Discord operation can be retried.
 - `GET /api/v2/webchat/privacy` returns guest-visible session data and the latest
   conversation snapshot without access secrets or internal routing IDs.
 - `DELETE /api/v2/webchat/session` deletes the guest's support thread, delivery
@@ -99,7 +101,10 @@ session; anonymous access and session creation have IP limits.
 
 The existing helper buttons dispatch a guest variant using `web:<session UUID>`:
 ownership, separate private staff discussion, backup, and team resolution are
-supported, plus Block guest. Actor membership/roles are fetched fresh. Blocking
+supported, plus Block guest. Actor membership/roles are fetched fresh. As for
+Discord members, team resolution marks the ticket resolved, tells the guest they
+can keep talking or press “I’m good now!”, and leaves the thread open: only the
+guest ending the chat, Block guest, or the archive schedule ends it. Blocking
 revokes the session before Discord work and does not wait on thread renaming.
 Guest webhook messages bypass message commands and public chat bridges. Staff
 notes belong in the meta thread; all ordinary support-thread replies are visible
