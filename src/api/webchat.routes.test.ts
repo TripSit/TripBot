@@ -80,7 +80,7 @@ it('allows non-substance requests and ignores client-selected thread IDs', async
   await post('request').send({
     displayName: 'Ally', triage: '', intro: 'Feeling anxious', threadId: 'staff-room',
   }).expect(200);
-  expect(mocks.start).toHaveBeenCalledWith(guest, 'Ally', '', 'Feeling anxious');
+  expect(mocks.start).toHaveBeenCalledWith(guest, 'Ally', '', 'Feeling anxious', undefined);
   await get().query({ threadId: 'other-guest', after: 'staff-room' }).expect(200);
   expect(mocks.state).toHaveBeenLastCalledWith(guest);
 });
@@ -135,4 +135,22 @@ it('never replaces a blocked or still-valid guest identity on restart', async ()
   mocks.session.mockResolvedValue(guest);
   await post('session').send({ restart: true }).expect(200);
   expect(mocks.newSession).not.toHaveBeenCalled();
+});
+
+it('passes only bounded, voluntarily supplied browser context to the helper intake', async () => {
+  await post('request').send({
+    displayName: 'Ally', triage: '', intro: 'Help', browserContext: { requestNumber: 4, utcOffsetMinutes: 300, deviceId: 'must-not-be-used' },
+  }).expect(200);
+  expect(mocks.start).toHaveBeenCalledWith(guest, 'Ally', '', 'Help', { requestNumber: 4, utcOffsetMinutes: 300 });
+});
+it.each([
+  null, 'tracking', {}, { requestNumber: 0, utcOffsetMinutes: 0 },
+  { requestNumber: 1.5, utcOffsetMinutes: 0 }, { requestNumber: 1000001, utcOffsetMinutes: 0 },
+  { requestNumber: 1, utcOffsetMinutes: 841 }, { requestNumber: 1, utcOffsetMinutes: -841 },
+  { requestNumber: 1, utcOffsetMinutes: 0.5 },
+])('rejects invalid browser context without opening a request: %j', async context => {
+  await post('request').send({
+    displayName: 'Ally', triage: '', intro: 'Help', browserContext: context,
+  }).expect(400);
+  expect(mocks.start).not.toHaveBeenCalled();
 });

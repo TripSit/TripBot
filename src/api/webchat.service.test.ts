@@ -125,6 +125,7 @@ it('returns one scoped snapshot, including edits, without staff meta messages', 
   const message = {
     id: '100',
     system: false,
+    embeds: [],
     webhookId: null,
     author: { displayName: 'Helper' },
     member: null,
@@ -190,6 +191,7 @@ it('moves only the bot welcome/setup out of the feed and restores intake from it
   const welcome = "Hey Ally (web guest), thank you for asking for assistance!\n\nYou've taken: \nTea\n\nYour issue: \nFeeling \\*anxious\\*\n\nSomeone from the team will be with you.";
   const message = (messageId: string, author: string, content: string) => ({
     id: messageId,
+    embeds: [],
     content,
     cleanContent: content,
     author: { id: author, displayName: author },
@@ -227,4 +229,48 @@ it('permits only missing or expired sessions to be deliberately restarted', asyn
   current.expires_at = new Date(0); current.guild_id = 'other-guild';
   expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
   expect(dbMock.webchat_sessions.findUnique).toHaveBeenCalledWith({ where: { secret_hash: hashSecret('a'.repeat(64)) } });
+});
+
+it('reads compact pinned intake and privacy context without putting the helper card in the guest feed', async () => {
+  ticket.thread_id = 'compact-intake-thread'; thread.id = ticket.thread_id;
+  const card = {
+    id: '100',
+    author: { id: 'bot', displayName: 'TripBot' },
+    content: '<@&team>',
+    cleanContent: '@team',
+    system: false,
+    webhookId: null,
+    member: null,
+    attachments: new Collection(),
+    createdAt: new Date(),
+    embeds: [{
+      title: 'Webchat request',
+      footer: { text: 'Webchat · Replies in this thread are shown to the guest' },
+      description: "**What they've taken**\n*Not provided*\n\n**Their issue**\nFeeling anxious",
+      fields: [
+        { name: 'Browser request', value: '#4 (resettable; not verified user history)' },
+        { name: 'Local time at request', value: '2026-12-09 20:30 (UTC-05:00; browser-reported)' },
+      ],
+    }],
+  };
+  const messages = thread.messages as { fetch: ReturnType<typeof vi.fn>; fetchPins: ReturnType<typeof vi.fn> };
+  messages.fetch.mockResolvedValue(new Collection([['100', card]]));
+  const result = await guestMessages(current);
+  expect(result.messages).toEqual([]);
+  expect(result.intake).toEqual({
+    triage: '',
+    intro: 'Feeling anxious',
+    sharedContext: {
+      requestNumber: '#4 (resettable; not verified user history)', localTime: '2026-12-09 20:30 (UTC-05:00; browser-reported)',
+    },
+  });
+  ticket.thread_id = 'compact-pinned-thread'; thread.id = ticket.thread_id;
+  messages.fetch.mockResolvedValue(new Collection());
+  messages.fetchPins.mockResolvedValue({ items: [{ message: card }], hasMore: false });
+  expect((await guestMessages(current)).intake).toEqual(result.intake);
+  ticket.thread_id = 'compact-escaped-thread'; thread.id = ticket.thread_id;
+  card.embeds[0].description = "**What they've taken**\n\\*\\*Their issue\\*\\*\n\n**Their issue**\n\\*anxious\\*";
+  card.embeds[0].fields = [];
+  messages.fetch.mockResolvedValue(new Collection([['100', card]]));
+  expect((await guestMessages(current)).intake).toEqual({ triage: '**Their issue**', intro: '*anxious*' });
 });
