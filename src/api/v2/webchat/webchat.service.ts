@@ -28,6 +28,11 @@ export type GuestIntake = { triage: string; intro: string; sharedContext?: { req
 type GuestConversation = { messages: ChatMessage[]; intake: GuestIntake | null };
 const snapshots = new Map<string, GuestConversation & { until: number }>();
 const webhooks = new Map<string, Promise<Webhook>>();
+let snapshotVersion = 0;
+function invalidateSnapshot(threadId?: string): void {
+  snapshotVersion += 1;
+  if (threadId) snapshots.delete(threadId); else snapshots.clear();
+}
 const cacheCleanup = setInterval(() => {
   snapshots.forEach((value, key) => { if (value.until <= Date.now()) snapshots.delete(key); });
 }, 10000);
@@ -207,7 +212,7 @@ export async function sendGuestMessage(session: GuestSession, requestId: string,
         allowedMentions: { parse: [] },
       });
       await db.webchat_requests.update({ where: { session_id_request_id: { session_id: current.id, request_id: requestId } }, data: { message_id: sent.id } });
-      snapshots.delete(thread.id);
+      invalidateSnapshot(thread.id);
       return { messageId: sent.id, uncertain: false };
     } catch {
       if (thread.parentId) webhooks.delete(thread.parentId);
@@ -239,7 +244,7 @@ export async function resolveGuest(
     // Revocation must not wait on Discord's slow thread-rename bucket.
     if (!revoke) await setTicketChannelName(thread, retagTicketChannelName(thread.name, status === 'RESOLVED' ? 'resolved' : 'closed'));
     await thread.edit({ archived: true, locked: true });
-    snapshots.delete(thread.id);
+    invalidateSnapshot(thread.id);
   });
 }
 
@@ -310,6 +315,7 @@ export async function guestMessages(session: GuestSession): Promise<GuestConvers
   const thread = await guestThread(session);
   const cached = snapshots.get(thread.id);
   if (cached && cached.until > Date.now()) return cached;
+  const version = snapshotVersion;
   const webhook = await parentWebhook(thread);
   const collection = await thread.messages.fetch({ limit: 100, cache: false });
   const recent = [...collection.values()];
@@ -328,20 +334,21 @@ export async function guestMessages(session: GuestSession): Promise<GuestConvers
     .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
   // shortcut: one process owns the bot today; use shared cache/invalidation before scaling API workers.
   if (snapshots.size >= 200) snapshots.delete(snapshots.keys().next().value as string);
-  snapshots.set(thread.id, { until: Date.now() + 5000, messages, intake });
+  // A Discord event may invalidate this transcript while its REST read is still in flight.
+  if (version === snapshotVersion) snapshots.set(thread.id, { until: Date.now() + 5000, messages, intake });
   return { messages, intake };
 }
 
 export function registerGuestChatEvents(client: Client): void {
-  const invalidate = (message: { channelId: string }) => { snapshots.delete(message.channelId); notifyGuestChange(message.channelId); };
+  const invalidate = (message: { channelId: string }) => { invalidateSnapshot(message.channelId); notifyGuestChange(message.channelId); };
   client.on('messageCreate', invalidate);
   client.on('messageUpdate', (_old, message) => invalidate(message));
   client.on('messageDelete', invalidate);
-  client.on('messageDeleteBulk', (_messages, channel) => { snapshots.delete(channel.id); notifyGuestChange(channel.id); });
-  client.on('threadDelete', thread => { snapshots.delete(thread.id); notifyGuestChange(thread.id); });
+  client.on('messageDeleteBulk', (_messages, channel) => { invalidateSnapshot(channel.id); notifyGuestChange(channel.id); });
+  client.on('threadDelete', thread => { invalidateSnapshot(thread.id); notifyGuestChange(thread.id); });
   client.on('threadUpdate', (_old, thread) => notifyGuestChange(thread.id));
-  client.on('shardDisconnect', () => { snapshots.clear(); notifyGuestChange(); });
-  client.on('shardResume', () => { snapshots.clear(); notifyGuestChange(); });
+  client.on('shardDisconnect', () => { invalidateSnapshot(); notifyGuestChange(); });
+  client.on('shardResume', () => { invalidateSnapshot(); notifyGuestChange(); });
 }
 
 export async function guestState(session: GuestSession) {
@@ -378,7 +385,7 @@ export async function deleteGuestData(session: GuestSession): Promise<void> {
       await deleteGuestAnnouncement(ticket);
       for (const id of [ticket.thread_id, ticket.meta_thread_id]) { // eslint-disable-line no-restricted-syntax
         if (!id) continue; // eslint-disable-line no-continue
-        snapshots.delete(id);
+        invalidateSnapshot(id);
         const channel = await discordClient.channels.fetch(id).catch(error => { // eslint-disable-line no-await-in-loop
           if (error.code === 10003) return null;
           throw error;
