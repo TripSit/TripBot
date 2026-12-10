@@ -68,9 +68,17 @@ production migration were not performed as part of implementation.
   archiving/locking in Discord. A failed Discord operation can be retried.
 - `GET /api/v2/webchat/privacy` returns guest-visible session data and the latest
   conversation snapshot without access secrets or internal routing IDs.
-- `DELETE /api/v2/webchat/session` deletes support/staff-discussion threads,
-  the staff announcement, the ticket, guest user, session, and delivery metadata.
-  Discord cleanup precedes database removal; errors preserve retryability.
+- `DELETE /api/v2/webchat/session` deletes the guest's support thread, delivery
+  records, and chosen name, and replaces the session's secret so the browser's
+  cookie no longer opens anything. The staff discussion thread, coordination
+  announcement and the session's network record are kept for dealing with abuse
+  (moderators can still ban the network), with a note to staff that the guest
+  deleted the conversation. The ticket row stays, closed, so the normal
+  retention schedule deletes those staff records and then the guest's remaining
+  rows. A session that never asked for help is removed at once. Deletion while
+  the conversation is still opening is refused (409), as thread creation runs
+  outside the guest lock. Discord cleanup precedes database changes; errors
+  preserve retryability.
 
 All routes derive authorization from a hashed opaque secret in an HttpOnly,
 SameSite=Strict, host-only cookie (Secure on HTTPS; `__Host-` on HTTPS).
@@ -142,7 +150,8 @@ Verified on 2026-12-09 in the existing development guild with synthetic messages
   conversation isolation pass.
 - Existing ownership, staff discussion, backup, and resolution controls work for
   guests; staff notes stay out of webchat. Closing blocks guest sends. Explicit
-  deletion removes threads, announcements, sessions, tickets, and guest users.
+  deletion removes the support thread, the guest's name, delivery IDs and browser
+  access, and keeps the staff discussion for retention.
 - The test script removes its temporary channels, helper role, and database.
 
 To repeat the opt-in integration check inside the development container:
@@ -196,7 +205,8 @@ Node's [SocketAddress parser](https://nodejs.org/docs/latest-v22.x/api/net.html#
 validated IP addresses; IPv4-mapped IPv6 matches IPv4, and IPv6 interface addresses share a /64 ban.
 
 The moderation database stores only a keyed, guild-scoped network hash, actor Discord ID and creation time for active
-bans. Session network bindings follow normal guest deletion/retention. Bans are separate, pseudonymous moderation
+bans. Session network bindings follow normal ticket retention; a guest deleting their conversation does not remove
+the binding, so moderators can still ban an abusive network afterwards. Bans are separate, pseudonymous moderation
 records, retained until removed; browser storage clearing and conversation deletion do not lift them. Privacy access,
 conversation deletion and ending a conversation remain available while restricted. The browser shows support resources
 and an explanation during pauses/blocks. Network bans can affect shared networks and can be evaded with a different

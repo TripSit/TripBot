@@ -153,7 +153,9 @@ router.get('/privacy', wrap(async (_req, res) => {
     startedAt: session.started_at,
     expiresAt: session.expires_at,
     conversation: await guestState(session),
-    note: 'The conversation view contains the latest 100 Discord messages. No support transcript is stored in the TripBot database.',
+    note: 'The conversation view contains the latest 100 Discord messages. No support transcript is stored in the TripBot database. '
+      + 'If you delete your conversation, the support team keeps its own notes about it, and this session\'s network record, '
+      + 'for moderation until the ticket is removed on its normal schedule.',
   });
 }));
 router.delete('/session', wrap(async (_req, res) => {

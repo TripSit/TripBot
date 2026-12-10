@@ -25,7 +25,9 @@ const session = (): GuestSession => ({
   revoked_at: null,
 });
 let current: GuestSession;
-let ticket: { id: string; user_id: string; type: string; status: string; thread_id: string; archived_at: Date; meta_thread_id: null; first_message_id: null };
+let ticket: {
+  id: string; user_id: string; type: string; status: string; thread_id: string | null; archived_at: Date; meta_thread_id: string | null; first_message_id: string | null;
+};
 const send = vi.fn();
 const fetchChannel = vi.fn();
 let thread: Record<string, unknown>;
@@ -175,13 +177,42 @@ it('does not expose raw secrets or routing IDs in browser state', async () => {
   current.started_at = null;
   expect(await guestState(current)).toEqual({ status: 'NEW', displayName: null, messages: [] });
 });
-it('deletes Discord threads before removing database identity, and preserves retryability on failure', async () => {
+it('deletes the support thread before the guest\'s records, keeps staff records, and can be retried', async () => {
+  const metaThreadId = 'staff-discussion';
+  ticket.meta_thread_id = metaThreadId;
+  current.network_key = 'network';
+  const meta = {
+    id: metaThreadId, guildId: 'guild', isThread: () => true, isDMBased: () => false, isSendable: () => true, send: vi.fn(), delete: vi.fn(),
+  };
+  fetchChannel.mockImplementation(async channelId => (channelId === metaThreadId ? meta : thread));
   (thread.delete as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Discord unavailable'));
   await expect(deleteGuestData(current)).rejects.toThrow('Discord unavailable');
-  expect(dbMock.users.delete).not.toHaveBeenCalled();
+  expect(dbMock.webchat_sessions.update).not.toHaveBeenCalled();
   await deleteGuestData(current);
-  expect(dbMock.user_tickets.deleteMany).toHaveBeenCalledWith({ where: { user_id: current.user_id } });
+  expect(thread.delete).toHaveBeenCalledTimes(2);
+  // The staff discussion stays for moderation, with a note that the guest deleted the conversation.
+  expect(meta.delete).not.toHaveBeenCalled();
+  expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('deleted their support conversation'), allowedMentions: { parse: [] } }));
+  expect(dbMock.user_tickets.update).toHaveBeenCalledWith({ where: { id: 'ticket' }, data: { status: 'CLOSED', closed_at: expect.any(Date), thread_id: null } });
+  expect(dbMock.webchat_requests.deleteMany).toHaveBeenCalledWith({ where: { session_id: id } });
+  // The browser's secret and the chosen name go. The network record stays so moderators can still ban it,
+  // and the ticket row stays so retention removes the staff records.
+  const { data } = dbMock.webchat_sessions.update.mock.calls[0][0] as { data: Record<string, unknown> };
+  expect(data).toEqual({ secret_hash: expect.stringMatching(/^[a-f0-9]{64}$/), display_name: null });
+  expect(data.secret_hash).not.toBe(current.secret_hash);
+  expect(dbMock.user_tickets.deleteMany).not.toHaveBeenCalled();
+  expect(dbMock.users.delete).not.toHaveBeenCalled();
+});
+it('removes a guest who never asked for help completely', async () => {
+  current.ticket_id = null; current.started_at = null;
+  await deleteGuestData(current);
   expect(dbMock.users.delete).toHaveBeenCalledWith({ where: { id: current.user_id } });
+  expect(fetchChannel).not.toHaveBeenCalled();
+});
+it('refuses to delete a conversation that is still opening', async () => {
+  current.ready_at = null;
+  await expect(deleteGuestData(current)).rejects.toMatchObject({ status: 409 });
+  expect(thread.delete).not.toHaveBeenCalled();
 });
 
 it('recovers a completed thread after a crash before readiness without creating another ticket', async () => {

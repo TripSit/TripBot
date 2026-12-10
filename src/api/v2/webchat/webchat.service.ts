@@ -2,16 +2,17 @@ import { createHash, randomBytes } from 'crypto';
 import {
   ChannelType, Client, DiscordAPIError, Message, MessageFlags, SnowflakeUtil, TextChannel, ThreadChannel, Webhook, escapeMarkdown,
 } from 'discord.js';
-import { webchat_sessions } from '@db/tripbot';
+import { user_tickets, webchat_sessions } from '@db/tripbot';
 import { getOrCreateGuild } from '../../../global/utils/dbRecords';
 import { ticketExpiryDates } from '../../../global/utils/tickets';
 import {
   createTripSitThread, GuestBrowserContext, GUEST_INTAKE_TITLE, GUEST_INTAKE_FOOTER, GUEST_TAKEN_LABEL, GUEST_ISSUE_LABEL,
 } from '../../../discord/utils/tripsitme';
-import deleteGuestAnnouncement from '../../../discord/utils/guestRetention';
 import { retagTicketChannelName, setTicketChannelName } from '../../../discord/utils/ticketIcons';
 
 import { notifyGuestChange } from './webchat.events';
+
+const F = f(__filename);
 
 export const WEBCHAT_WEBHOOK = 'TripSit Guest Webchat';
 export const NOT_DELIVERED = 'Your message wasn’t delivered. You can send it again.';
@@ -417,29 +418,75 @@ export async function guestState(session: GuestSession) {
   };
 }
 
+async function deleteThread(id: string, guildId: string): Promise<void> {
+  invalidateSnapshot(id);
+  const channel = await discordClient.channels.fetch(id).catch(error => {
+    if (error.code === 10003) return null;
+    throw error;
+  });
+  if (!channel) return;
+  if (!channel.isThread() || channel.guildId !== guildId) throw new Error('Invalid cleanup target');
+  await channel.delete();
+}
+
+/** Tells staff, beside the records they keep, that the guest deleted the conversation. */
+async function noteGuestDeletion(guildId: string, ticket: user_tickets): Promise<void> {
+  const config = await getOrCreateGuild(guildId);
+  const target = ticket.meta_thread_id ?? config.channel_tripsitmeta;
+  if (!target) return;
+  try {
+    const channel = await discordClient.channels.fetch(target);
+    if (!channel || channel.isDMBased() || !channel.isSendable() || channel.guildId !== guildId) return;
+    const reply = !ticket.meta_thread_id && ticket.first_message_id
+      ? { reply: { messageReference: ticket.first_message_id, failIfNotExists: false } }
+      : {};
+    await channel.send({
+      content: 'The web guest deleted their support conversation. Staff notes about it are kept for moderation and removed on the normal ticket schedule.',
+      allowedMentions: { parse: [] },
+      ...reply,
+    });
+  } catch {
+    // The note is a courtesy; it must not stop the guest's deletion.
+    log.error(F, 'Could not tell staff that a guest deleted their conversation.');
+  }
+}
+
+/**
+ * The guest's "Delete my conversation". Deletes the support thread, delivery records, and anything that
+ * ties the session to the browser or the chosen name. The staff discussion, coordination announcement and
+ * network record stay with the team for dealing with abuse; the ticket row is kept so the normal retention
+ * schedule deletes those staff records, then the guest's remaining rows.
+ */
 export async function deleteGuestData(session: GuestSession): Promise<void> {
   await withGuestLock(session.id, async () => {
     const current = await db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
-    if (current.ticket_id) {
-      const { ticket } = await guestTicket(current);
-      await db.user_tickets.update({ where: { id: ticket.id }, data: { status: 'CLOSED' } });
-      await deleteGuestAnnouncement(ticket);
-      for (const id of [ticket.thread_id, ticket.meta_thread_id]) { // eslint-disable-line no-restricted-syntax
-        if (!id) continue; // eslint-disable-line no-continue
-        invalidateSnapshot(id);
-        const channel = await discordClient.channels.fetch(id).catch(error => { // eslint-disable-line no-await-in-loop
-          if (error.code === 10003) return null;
-          throw error;
-        });
-        if (channel) {
-          if (!channel.isThread() || channel.guildId !== current.guild_id) throw new Error('Invalid cleanup target');
-          await channel.delete(); // eslint-disable-line no-await-in-loop
-        }
-      }
+    const ticket = current.ticket_id ? await db.user_tickets.findUnique({ where: { id: current.ticket_id } }) : null;
+    if (!ticket) {
+      // Never asked for help, so there are no staff records: remove the guest user and, with it, the session.
+      await db.users.delete({ where: { id: current.user_id } });
+      notifyGuestChange();
+      return;
     }
+    if (ticket.user_id !== current.user_id || ticket.type !== 'TRIPSIT') throw new WebchatError(409, 'Your chat is not ready.');
+    // Thread creation runs outside this lock; deleting now could leave a thread nothing tracks.
+    if (current.started_at && !current.ready_at && !current.failed_at) {
+      throw new WebchatError(409, 'Your conversation is still opening. Please try again in a moment.');
+    }
+    if (ticket.thread_id) await deleteThread(ticket.thread_id, current.guild_id);
+    await noteGuestDeletion(current.guild_id, ticket);
     await db.$transaction(async tx => {
-      await tx.user_tickets.deleteMany({ where: { user_id: current.user_id } });
-      await tx.users.delete({ where: { id: current.user_id } });
+      await tx.user_tickets.update({
+        where: { id: ticket.id },
+        data: {
+          status: CLOSED.has(ticket.status) ? ticket.status : 'CLOSED', closed_at: ticket.closed_at ?? new Date(), thread_id: null,
+        },
+      });
+      await tx.webchat_requests.deleteMany({ where: { session_id: current.id } });
+      // The browser's secret no longer opens anything.
+      await tx.webchat_sessions.update({
+        where: { id: current.id },
+        data: { secret_hash: hashSecret(randomBytes(32).toString('hex')), display_name: null },
+      });
     });
     notifyGuestChange();
   });
