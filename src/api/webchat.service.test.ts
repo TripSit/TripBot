@@ -1,7 +1,10 @@
-import { ChannelType, Collection, TextChannel } from 'discord.js';
+import { EventEmitter } from 'node:events';
+import {
+  ChannelType, Client, Collection, TextChannel,
+} from 'discord.js';
 import {
   GuestSession, WEBCHAT_WEBHOOK, deleteGuestData, guestMessages, guestState, guestThread, guestTicket,
-  canRestartGuestSession, hashSecret, newGuestSession, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest, withGuestLock,
+  canRestartGuestSession, hashSecret, newGuestSession, registerGuestChatEvents, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest, withGuestLock,
 } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
@@ -274,4 +277,33 @@ it('reads compact pinned intake and privacy context without putting the helper c
   card.embeds[0].fields = [];
   messages.fetch.mockResolvedValue(new Collection([['100', card]]));
   expect((await guestMessages(current)).intake).toEqual({ triage: '**Their issue**', intro: '*anxious*' });
+});
+
+it('does not let an older in-flight read cache over a Discord message event', async () => {
+  ticket.thread_id = 'in-flight-message-thread'; thread.id = ticket.thread_id;
+  const events = new EventEmitter();
+  registerGuestChatEvents(events as Client);
+  const messages = thread.messages as { fetch: ReturnType<typeof vi.fn> };
+  let finishOldRead: (value: Collection<string, never>) => void = () => {};
+  messages.fetch.mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve; }));
+  const oldRead = guestMessages(current);
+  await vi.waitFor(() => expect(messages.fetch).toHaveBeenCalledOnce());
+  events.emit('messageCreate', { channelId: ticket.thread_id });
+  finishOldRead(new Collection());
+  await oldRead;
+  const text = 'Here to help';
+  const reply = {
+    id: '101',
+    system: false,
+    embeds: [],
+    webhookId: null,
+    content: text,
+    cleanContent: text,
+    author: { id: 'helper', displayName: 'Helper' },
+    member: null,
+    attachments: new Collection(),
+    createdAt: new Date(),
+  };
+  messages.fetch.mockResolvedValue(new Collection([['101', reply]]));
+  expect((await guestMessages(current)).messages).toEqual([expect.objectContaining({ text })]);
 });
