@@ -314,7 +314,13 @@ it.each(['ARCHIVED', 'OPEN', 'OWNED'])('permits a fresh request after an archive
   ticket.user_id = 'other-guest';
   expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
 });
-it.each(['CLOSED', 'RESOLVED', 'DELETED'])('does not treat a %s ticket as a restartable archive', async status => {
+it.each(['CLOSED', 'RESOLVED'])('permits fresh intake after a %s conversation', async status => {
+  ticket.status = status;
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(true);
+  current.revoked_at = new Date();
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+});
+it.each(['DELETED'])('does not treat a %s ticket as restartable', async status => {
   ticket.status = status; ticket.archived_at = new Date(0);
   expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
 });

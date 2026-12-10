@@ -97,8 +97,10 @@ Keep these in sync whenever the bot's behavior changes; a code change cannot ver
 
 ## Guest webchat browser context
 
-The website keeps a clearable request count locally, without a persistent browser identifier. Sharing the request
-number and local UTC offset is optional and off by default. These first-party, browser-reported snapshots are not
+The website reads or updates a clearable local request count only after the guest enables optional extra context,
+without a persistent browser identifier. Only opted-in requests count. Disabling or resetting clears the counter
+and stops future saving/sharing. Sharing the request number and local UTC offset is off by default.
+These first-party, browser-reported snapshots are not
 verified user history, are not used to score users or decide access, and stay only in the private support intake.
 They are included in guest privacy access and removed with the conversation on deletion or scheduled retention.
 No other-server data, geolocation service, or third-party analytics is used for this context.

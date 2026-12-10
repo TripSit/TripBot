@@ -47,8 +47,8 @@ production migration were not performed as part of implementation.
 
 - `POST /api/v2/webchat/session` bootstraps a guest cookie. A present but invalid or
   revoked cookie is rejected instead of silently replacing the identity. An explicit
-  `{ "restart": true }` can replace a missing/expired cookie record or an archived request.
-  Archived requests get a new session and must submit a fresh intake; the previous
+  `{ "restart": true }` can replace a missing/expired cookie record or an archived, closed, or resolved request.
+  Ended requests get a new session and must submit a fresh intake; the previous
   ticket remains on its original deletion schedule. Network bans and new-request
   pause mode still apply. Active sessions
   are resumed and support-team revocations cannot be bypassed with this option.
@@ -158,7 +158,7 @@ container, then run `npx tsc --noEmit` and targeted ESLint:
 ```sh
 npx vitest run src/api/webchat.service.test.ts src/api/webchat.routes.test.ts src/discord/tests/utils/tripsitme1.test.ts src/discord/tests/utils/tripsitme2.test.ts src/discord/tests/utils/tripsitme3.test.ts src/discord/tests/utils/tripsitResponseReminder.test.ts src/global/tests/utils/timer.test.ts --silent
 ```
-Guest intake is one pinned embed with “What they've taken” and “Their issue”, plus role mentions. Actual team role alerts remain in staff coordination. An opt-in `browserContext` accepts `requestNumber` (integer 1–1,000,000) and `utcOffsetMinutes` (integer ±840). The local time is derived from server time and that offset, with no timezone/city lookup. Both fields are browser-reported, resettable context rather than a verified person history. No aggregate history or new identifier is stored in the database. Shared snapshots remain in Discord until normal conversation cleanup and appear in the guest privacy export. Legacy pinned welcomes remain supported.
+Guest intake is one pinned embed with “What they've taken” and “Their issue”, plus role mentions. Actual team role alerts remain in staff coordination. The context checkbox is visible and unchecked by default; the local counter is only read or updated after opt-in, and only opted-in requests are counted. Disabling or resetting clears it. An opt-in `browserContext` accepts `requestNumber` (integer 1–1,000,000) and `utcOffsetMinutes` (integer ±840). The local time is derived from server time and that offset, with no timezone/city lookup. Both fields are browser-reported, resettable context rather than a verified person history. No aggregate history or new identifier is stored in the database. Shared snapshots remain in Discord until normal conversation cleanup and appear in the guest privacy export. Legacy pinned welcomes remain supported.
 
 ## Moderator abuse controls
 
