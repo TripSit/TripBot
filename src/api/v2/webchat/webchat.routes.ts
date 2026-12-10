@@ -6,6 +6,8 @@ import {
   startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession,
 } from './webchat.service';
 
+import { networkKey, guestAccess, bindGuestNetwork } from './webchat.moderation';
+
 function browserContext(value: unknown): GuestBrowserContext | undefined {
   if (value === undefined) return undefined;
   const { requestNumber, utcOffsetMinutes } = (value ?? {}) as Partial<GuestBrowserContext>;
@@ -34,7 +36,7 @@ const readLimit = limit(40, 60000, true);
 const preAuthLimit = limit(120);
 const wrap = (handler: RequestHandler): RequestHandler => async (req, res, next) => {
   try { await handler(req, res, next); } catch (error) {
-    if (error instanceof WebchatError) res.status(error.status).json({ error: error.message });
+    if (error instanceof WebchatError) res.status(error.status).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
     else next(Object.assign(new Error('Chat is temporarily unavailable. Please try again.'), { status: 503 }));
   }
 };
@@ -69,7 +71,28 @@ router.use(wrap(async (req, res, next) => {
   next();
 }));
 // Shared-IP visitors have independent authenticated budgets; only unauthenticated access uses the IP limiter.
-router.use((req, res, next) => { if (res.locals.guest) next(); else preAuthLimit(req, res, next); });
+router.use((req, res, next) => {
+  if (!res.locals.guest) { preAuthLimit(req, res, next); return; }
+  // Apply budgets before restricted-state responses too, so a paused/blocked cookie cannot flood database reads.
+  if (req.method === 'GET') readLimit(req, res, next);
+  else writeLimit(req, res, next);
+});
+router.use(wrap(async (req, res, next) => {
+  // Privacy access, deletion and ending a conversation remain available during moderation restrictions.
+  if (req.path === '/privacy' || req.method === 'DELETE' || req.path === '/resolve') { next(); return; }
+  const key = networkKey(req.ip);
+  let session = res.locals.guest as GuestSession | null;
+  res.locals.networkKey = key;
+  if (session) { session = await bindGuestNetwork(session, key); res.locals.guest = session; }
+  const access = await guestAccess(key, session, req.path === '/request' || !session?.started_at);
+  if (!access) { next(); return; }
+  if (session && req.path === '/session') {
+    res.json({
+      ...access, displayName: session.display_name, messages: [], privacyAvailable: true,
+    }); return;
+  }
+  throw new WebchatError(access.status === 'BLOCKED' ? 403 : 503, access.notice, access.status);
+}));
 router.post('/session', createLimit, wrap(async (req, res) => {
   let session = res.locals.guest as GuestSession | null;
   if (!session) {
@@ -77,7 +100,7 @@ router.post('/session', createLimit, wrap(async (req, res) => {
     if (previousCookie && (req.body?.restart !== true || !await canRestartGuestSession(previousCookie))) {
       throw new WebchatError(401, 'This chat session has expired.');
     }
-    const created = await newGuestSession();
+    const created = await newGuestSession(res.locals.networkKey);
     session = created.session;
     res.cookie(cookieName(), created.secret, {
       httpOnly: true, secure: secureCookie(), sameSite: 'strict', path: '/', maxAge: 6 * 24 * 60 * 60 * 1000,
@@ -90,10 +113,10 @@ router.use(wrap(async (req, res, next) => {
   if (!session) throw new WebchatError(401, 'This chat session has expired.');
   next();
 }));
-router.get('/session', readLimit, wrap(async (_req, res) => {
+router.get('/session', wrap(async (_req, res) => {
   res.json(await guestState(res.locals.guest));
 }));
-router.post('/request', writeLimit, wrap(async (req, res) => {
+router.post('/request', wrap(async (req, res) => {
   const { displayName, triage, intro } = req.body ?? {};
   if (typeof displayName !== 'string' || displayName.trim().length < 1 || displayName.trim().length > 32
     || /[\p{Cc}\p{Cf}@]/u.test(displayName) || /discord|clyde/i.test(displayName)
@@ -105,16 +128,22 @@ router.post('/request', writeLimit, wrap(async (req, res) => {
   await startGuestRequest(res.locals.guest, displayName.trim(), triage.trim(), intro.trim(), context);
   res.json(await guestState(res.locals.guest));
 }));
-router.post('/messages', writeLimit, wrap(async (req, res) => {
+router.post('/messages', wrap(async (req, res) => {
   const { requestId, text } = req.body ?? {};
   if (typeof requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)
     || typeof text !== 'string' || !text.trim() || text.length > 2000) throw new WebchatError(400, 'Enter a message up to 2,000 characters.');
   const result = await sendGuestMessage(res.locals.guest, requestId, text.trim());
   res.status(result.uncertain ? 202 : 200).json(result);
 }));
-router.get('/privacy', readLimit, wrap(async (_req, res) => {
+router.get('/privacy', wrap(async (_req, res) => {
   const session = res.locals.guest as GuestSession;
+  const ban = session.network_key ? await db.webchat_bans.findUnique({
+    where: {
+      guild_id_network_key: { guild_id: session.guild_id, network_key: session.network_key },
+    },
+  }) : null;
   res.json({
+    protection: { networkRecorded: Boolean(session.network_key), networkBanActive: Boolean(ban), banRetention: 'Active bans remain until a moderator removes them, including after conversation deletion.' },
     displayName: session.display_name,
     startedAt: session.started_at,
     expiresAt: session.expires_at,
@@ -122,14 +151,14 @@ router.get('/privacy', readLimit, wrap(async (_req, res) => {
     note: 'The conversation view contains the latest 100 Discord messages. No support transcript is stored in the TripBot database.',
   });
 }));
-router.delete('/session', writeLimit, wrap(async (_req, res) => {
+router.delete('/session', wrap(async (_req, res) => {
   await deleteGuestData(res.locals.guest);
   res.clearCookie(cookieName(), {
     httpOnly: true, secure: secureCookie(), sameSite: 'strict', path: '/',
   });
   res.json({ deleted: true });
 }));
-router.post('/resolve', writeLimit, wrap(async (_req, res) => {
+router.post('/resolve', wrap(async (_req, res) => {
   await resolveGuest(res.locals.guest);
   res.json(await guestState(res.locals.guest));
 }));

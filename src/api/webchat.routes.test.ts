@@ -5,12 +5,13 @@ import {
 import express from 'express';
 import supertest from 'supertest';
 import router from './v2/webchat/webchat.routes';
+import { dbMock } from '../vitest/utils/mockDb';
 
 const mocks = vi.hoisted(() => ({
-  canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(),
+  access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(),
 }));
 vi.mock('./v2/webchat/webchat.service', () => ({
-  WebchatError: class extends Error { constructor(public status: number, message: string) { super(message); } },
+  WebchatError: class extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } },
   sessionFromSecret: mocks.session,
   canRestartGuestSession: mocks.canRestart,
   newGuestSession: mocks.newSession,
@@ -20,6 +21,9 @@ vi.mock('./v2/webchat/webchat.service', () => ({
   resolveGuest: mocks.resolve,
   deleteGuestData: mocks.remove,
 }));
+vi.mock('./v2/webchat/webchat.moderation', () => ({
+  networkKey: mocks.network, bindGuestNetwork: mocks.bind, guestAccess: mocks.access,
+}));
 const origin = 'http://localhost:3000';
 const secret = 'a'.repeat(64);
 let counter = 0;
@@ -27,6 +31,8 @@ let guest: { id: string };
 let app: express.Express;
 beforeEach(() => {
   counter += 1;
+  mocks.network.mockReturnValue('network-key'); mocks.access.mockResolvedValue(null);
+  mocks.bind.mockImplementation(async value => value);
   mocks.canRestart.mockReset(); mocks.canRestart.mockResolvedValue(false);
   vi.stubEnv('WEBCHAT_ENABLED', 'true'); vi.stubEnv('WEBCHAT_ORIGIN', origin); vi.stubEnv('NODE_ENV', 'development');
   guest = { id: `guest-${counter}` };
@@ -153,4 +159,53 @@ it.each([
     displayName: 'Ally', triage: '', intro: 'Help', browserContext: context,
   }).expect(400);
   expect(mocks.start).not.toHaveBeenCalled();
+});
+
+it.each(['PAUSED', 'BLOCKED'])('returns a lightweight %s state without fetching Discord, preserving privacy access', async status => {
+  mocks.access.mockResolvedValue({ status, notice: 'Restricted' });
+  const response = await get().expect(200);
+  expect(response.body).toMatchObject({
+    status, notice: 'Restricted', messages: [], privacyAvailable: true,
+  });
+  expect(mocks.state).not.toHaveBeenCalled();
+  await post('messages').send({}).expect(status === 'BLOCKED' ? 403 : 503);
+  expect(mocks.send).not.toHaveBeenCalled();
+  await supertest(app).get('/chat/privacy').expect(200);
+  await supertest(app).delete('/chat/session').set('Origin', origin).expect(200);
+  expect(mocks.remove).toHaveBeenCalledWith(guest);
+});
+it('reports a machine-readable restriction before creating an anonymous session', async () => {
+  mocks.session.mockResolvedValue(null);
+  mocks.access.mockResolvedValue({ status: 'PAUSED', notice: 'Paused' });
+  const response = await supertest(app).get('/chat/session').expect(503);
+  expect(response.body).toEqual({ error: 'Paused', code: 'PAUSED' });
+  await supertest(app).post('/chat/session').set('Origin', origin).send({})
+    .expect(503);
+  expect(mocks.newSession).not.toHaveBeenCalled();
+});
+it('binds the issued session to the server-derived network key', async () => {
+  mocks.session.mockResolvedValue(null);
+  await supertest(app).post('/chat/session').set('Origin', origin).send({})
+    .expect(200);
+  expect(mocks.newSession).toHaveBeenCalledWith('network-key');
+  expect(mocks.network).toHaveBeenCalledWith(expect.any(String));
+});
+
+it('keeps privacy access/deletion independent of missing protection configuration and reports a retained ban', async () => {
+  Object.assign(guest, { network_key: 'private-key', guild_id: 'guild' });
+  dbMock.webchat_bans.findUnique.mockResolvedValue({ id: 'private-ban-id' } as never);
+  mocks.network.mockImplementation(() => { throw new Error('missing secret'); });
+  const result = await supertest(app).get('/chat/privacy').expect(200);
+  expect(result.body.protection).toMatchObject({ networkRecorded: true, networkBanActive: true });
+  expect(JSON.stringify(result.body)).not.toContain('private-key');
+  await supertest(app).delete('/chat/session').set('Origin', origin).expect(200);
+  expect(mocks.network).not.toHaveBeenCalled();
+  expect(dbMock.webchat_bans.deleteMany).not.toHaveBeenCalled();
+});
+
+it('retains the authenticated read limit on early restricted-state responses', async () => {
+  mocks.access.mockResolvedValue({ status: 'BLOCKED', notice: 'Blocked' });
+  await Promise.all(Array.from({ length: 40 }, () => get().expect(200)));
+  await get().expect(429);
+  expect(mocks.access).toHaveBeenCalledTimes(40);
 });

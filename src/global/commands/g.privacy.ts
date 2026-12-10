@@ -144,6 +144,8 @@ async function deleteUserRecords(tx: TransactionClient, userData: UserRecord, di
   await tx.drug_variants.updateMany({ where: { last_updated_by: userData.id }, data: { last_updated_by: null } });
   await tx.drugs.updateMany({ where: { last_updated_by: userData.id }, data: { last_updated_by: null } });
   if (discordId) {
+    await tx.webchat_bans.updateMany({ where: { created_by: discordId }, data: { created_by: null } });
+    await tx.webchat_controls.updateMany({ where: { updated_by: discordId }, data: { updated_by: null } });
     await tx.best_of.deleteMany({ where: { user_id: discordId } });
     await tx.claimed_bounties.deleteMany({ where: { user_id: discordId } });
     await tx.members.deleteMany({ where: { id: discordId } });
@@ -182,7 +184,7 @@ function describeDeletedData(counts: RecordCounts): string {
   if (counts.tickets > 0) response += `\n\nI deleted ${counts.tickets} support ticket records and Discord threads.`;
   if (counts.appeals > 0) response += `\n\nI deleted ${counts.appeals} moderation appeal records.`;
   if (counts.bestOf > 0) response += `\n\nI removed ${counts.bestOf} saved messages from the Best Of archive.`;
-  response += '\n\nI also deleted your quotes, game scores, RPG character, linked accounts, tickets, appeals, moderation history, and their Discord threads. Your moderator identity and notes on other moderation records were anonymized. TripBot kept no ban records about you: if you had a temporary Discord ban, its timer was deleted too, so that ban stays in place until a moderator lifts it. Command usage is retained only as aggregate totals and the most recent use time per command, without user, guild, channel, or option data. Discord-managed bans are not changed by this command. Copies already relayed to IRC and data in service logs or backups may remain as described in our privacy policy.';
+  response += '\n\nI also deleted your quotes, game scores, RPG character, linked accounts, tickets, appeals, moderation history, and their Discord threads. Your moderator identity and notes on other moderation records were anonymized. TripBot kept no Discord-account ban records about you: if you had a temporary Discord ban, its timer was deleted too, so that ban stays in place until a moderator lifts it. Command usage is retained only as aggregate totals and the most recent use time per command, without user, guild, channel, or option data. Discord-managed bans are not changed by this command. Copies already relayed to IRC and data in service logs or backups may remain as described in our privacy policy.';
   return response;
 }
 
@@ -234,6 +236,11 @@ export async function privacy(
 
   if (command === 'get') {
     response = describeStoredData(userData, counts);
+    if (userData.discord_id) {
+      const bans = await db.webchat_bans.count({ where: { created_by: userData.discord_id } });
+      const controls = await db.webchat_controls.count({ where: { updated_by: userData.discord_id } });
+      if (bans + controls > 0) response += `\n\nYour moderator identity appears on ${bans} active webchat network bans and ${controls} webchat pause settings. Deleting your profile anonymizes that attribution without removing the protection.`;
+    }
   }
   if (command === 'delete') {
     const discordId = userData.discord_id;

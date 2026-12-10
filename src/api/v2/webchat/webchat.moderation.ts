@@ -1,0 +1,79 @@
+import { createHmac } from 'node:crypto';
+import { isIP, SocketAddress } from 'node:net';
+import type { webchat_mode } from '@db/tripbot';
+import { GuestSession, WebchatError } from './webchat.service';
+
+export const BLOCKED_NOTICE = 'Webchat access from this network has been blocked. Contact discord@tripsit.me if you think this is a mistake.';
+export const PAUSED_NOTICE = 'Webchat is temporarily paused to protect our volunteers. Please check back later.';
+export const INTAKE_PAUSED_NOTICE = 'New webchat requests are temporarily paused. Existing conversations can continue.';
+
+/** Use only Express req.ip behind the configured trusted proxies, never a client-supplied header directly. */
+export function networkKey(ip: string | undefined): string {
+  const secret = process.env.WEBCHAT_ABUSE_SECRET;
+  if (!secret || !/^[a-f0-9]{64}$/i.test(secret) || !ip || ip.includes('%') || !isIP(ip)) {
+    throw new WebchatError(503, 'Webchat protection is not configured. Please try again later.');
+  }
+  const address = SocketAddress.parse(ip.includes(':') ? `[${ip}]:0` : `${ip}:0`)?.address;
+  if (!address) throw new WebchatError(503, 'Webchat protection is unavailable.');
+  let network = address.replace(/^::ffff:/, '');
+  if (network.includes(':')) {
+    const [left, right = ''] = network.split('::');
+    const first = left ? left.split(':') : [];
+    const last = right ? right.split(':') : [];
+    network = [...first, ...Array<string>(8 - first.length - last.length).fill('0'), ...last]
+      .slice(0, 4).map(part => part.padStart(4, '0')).join(':');
+    network = `${network}::/64`;
+  } else network = `${network}/32`;
+  return createHmac('sha256', secret).update(`${env.DISCORD_GUILD_ID}:${network}`).digest('hex');
+}
+
+export async function webchatMode(): Promise<webchat_mode> {
+  return (await db.webchat_controls.findUnique({ where: { guild_id: env.DISCORD_GUILD_ID as string } }))?.mode ?? 'OPEN';
+}
+
+export async function setWebchatMode(mode: webchat_mode, actorId: string): Promise<void> {
+  const guildId = env.DISCORD_GUILD_ID as string;
+  await db.webchat_controls.upsert({
+    where: { guild_id: guildId },
+    create: { guild_id: guildId, mode, updated_by: actorId },
+    update: { mode, updated_by: actorId },
+  });
+}
+
+export type GuestAccess = { status: 'BLOCKED' | 'PAUSED'; notice: string };
+export async function guestAccess(key: string, session: GuestSession | null, creating = false): Promise<GuestAccess | null> {
+  const ban = await db.webchat_bans.findFirst({
+    where: {
+      guild_id: env.DISCORD_GUILD_ID,
+      network_key: { in: [...new Set([key, ...(session?.network_key ? [session.network_key] : [])])] },
+    },
+  });
+  if (ban) return { status: 'BLOCKED', notice: BLOCKED_NOTICE };
+  const mode = await webchatMode();
+  if (mode === 'ALL_PAUSED') return { status: 'PAUSED', notice: PAUSED_NOTICE };
+  if (mode === 'NEW_REQUESTS_PAUSED' && creating) return { status: 'PAUSED', notice: INTAKE_PAUSED_NOTICE };
+  return null;
+}
+
+export async function bindGuestNetwork(session: GuestSession, key: string): Promise<GuestSession> {
+  if (session.network_key) return session;
+  // Bind legacy sessions once; a new network must not overwrite the network a moderator can block.
+  await db.webchat_sessions.updateMany({ where: { id: session.id, network_key: null }, data: { network_key: key } });
+  return db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
+}
+
+export async function banGuestNetwork(threadId: string, actorId: string) {
+  const session = await db.webchat_sessions.findFirst({
+    where: {
+      guild_id: env.DISCORD_GUILD_ID,
+      ticket: { OR: [{ thread_id: threadId }, { meta_thread_id: threadId }] },
+    },
+  });
+  if (!session?.network_key) throw new WebchatError(409, 'No network is recorded for this webchat. Use Block guest to revoke this session, or pause webchat.');
+  const ban = await db.webchat_bans.upsert({
+    where: { guild_id_network_key: { guild_id: session.guild_id, network_key: session.network_key } },
+    create: { guild_id: session.guild_id, network_key: session.network_key, created_by: actorId },
+    update: {},
+  });
+  return { ban, session };
+}

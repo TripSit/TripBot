@@ -102,3 +102,15 @@ number and local UTC offset is optional and off by default. These first-party, b
 verified user history, are not used to score users or decide access, and stay only in the private support intake.
 They are included in guest privacy access and removed with the conversation on deletion or scheduled retention.
 No other-server data, geolocation service, or third-party analytics is used for this context.
+
+## Guest webchat abuse protection
+
+The first-party website network address is used only for security and abuse prevention. TripBot stores a guild-scoped
+keyed network hash (IPv4 address or IPv6 /64), not raw IPs in its moderation database. Session bindings expire with
+normal guest cleanup; active bans retain only the hash, moderator Discord ID, and creation time until unbanned.
+These are pseudonymous moderation records, not anonymous data. Conversation deletion does not lift an active ban;
+this exception is disclosed in webchat, `/privacy`, the website privacy policy and README. Cookie-owned access and
+deletion remain available during a network ban or pause. The privacy response reports whether a network is recorded
+and banned, without exposing the reusable key or moderator identity. Contact requests can also use the published
+privacy/support email. Bans do not use Discord account profiling, other-server data, browser fingerprints or the
+clearable request counter. No new processor, Discord intent, or Developer Portal privilege is needed.

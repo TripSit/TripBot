@@ -9,6 +9,7 @@ const id = '11111111-1111-4111-8111-111111111111';
 const requestId = '22222222-2222-4222-8222-222222222222';
 const session = (): GuestSession => ({
   id,
+  network_key: null,
   secret_hash: hashSecret('a'.repeat(64)),
   user_id: 'guest-user',
   ticket_id: 'ticket',

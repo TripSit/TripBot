@@ -654,6 +654,7 @@ model bridge_channels {
 model webchat_sessions {
   id           String             @id @default(uuid()) @db.Uuid
   secret_hash  String             @unique
+  network_key  String?
   user_id      String             @unique @db.Uuid
   ticket_id    String?            @unique @db.Uuid
   guild_id     String
@@ -678,4 +679,28 @@ model webchat_requests {
   session    webchat_sessions @relation(fields: [session_id], references: [id], onDelete: Cascade)
 
   @@id([session_id, request_id])
+}
+
+enum webchat_mode {
+  OPEN
+  NEW_REQUESTS_PAUSED
+  ALL_PAUSED
+}
+
+model webchat_controls {
+  guild_id   String       @id
+  mode       webchat_mode @default(OPEN)
+  updated_by String?
+  updated_at DateTime     @updatedAt @db.Timestamptz(6)
+}
+
+model webchat_bans {
+  id          String   @id @default(uuid()) @db.Uuid
+  guild_id    String
+  network_key String
+  created_by  String?
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([guild_id, network_key])
+  @@index([guild_id, created_at])
 }
