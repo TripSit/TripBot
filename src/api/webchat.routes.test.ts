@@ -9,7 +9,7 @@ import { WebchatError } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
 const mocks = vi.hoisted(() => ({
-  stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(),
+  stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(), ready: vi.fn(),
 }));
 vi.mock('./v2/webchat/webchat.service', () => ({
   WebchatError: class extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } },
@@ -21,6 +21,8 @@ vi.mock('./v2/webchat/webchat.service', () => ({
   sendGuestMessage: mocks.send,
   resolveGuest: mocks.resolve,
   deleteGuestData: mocks.remove,
+  supportReady: mocks.ready,
+  UNAVAILABLE: 'Guest chat can’t open new conversations right now.',
 }));
 vi.mock('./v2/webchat/webchat.moderation', () => ({
   networkKey: mocks.network, bindGuestNetwork: mocks.bind, guestAccess: mocks.access,
@@ -29,7 +31,7 @@ vi.mock('./v2/webchat/webchat.stream', () => ({ default: mocks.stream }));
 const origin = 'http://localhost:3000';
 const secret = 'a'.repeat(64);
 let counter = 0;
-let guest: { id: string };
+let guest: { id: string; started_at?: Date };
 let app: express.Express;
 beforeEach(() => {
   counter += 1;
@@ -43,6 +45,8 @@ beforeEach(() => {
   mocks.newSession.mockReset(); mocks.newSession.mockResolvedValue({ secret, session: guest });
   mocks.state.mockResolvedValue({ status: 'OPEN', displayName: 'Ally', messages: [] });
   mocks.send.mockResolvedValue({ messageId: '1', uncertain: false });
+  mocks.ready.mockReset(); mocks.ready.mockResolvedValue(true);
+  mocks.start.mockReset();
   app = express(); app.use(express.json()); app.use('/chat', router);
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
@@ -244,4 +248,19 @@ it.each(['PAUSED', 'BLOCKED'])('applies new-request protection to an archived re
   expect(mocks.access).toHaveBeenCalledWith('network-key', guest, true);
   expect(mocks.canRestart).not.toHaveBeenCalled();
   expect(mocks.newSession).not.toHaveBeenCalled();
+});
+
+it('sends a visitor to the backup chat before they write a request if support cannot take one', async () => {
+  mocks.ready.mockResolvedValue(false);
+  mocks.state.mockResolvedValue({ status: 'NEW', displayName: null, messages: [] });
+  expect((await get().expect(200)).body.status).toBe('UNAVAILABLE');
+  const intake = { displayName: 'Ally', triage: '', intro: 'Help' };
+  expect((await post('request').send(intake).expect(503)).body).toMatchObject({ code: 'UNAVAILABLE' });
+  expect(mocks.start).not.toHaveBeenCalled();
+  // A conversation that already opened keeps working.
+  mocks.state.mockResolvedValue({ status: 'OPEN', displayName: 'Ally', messages: [] });
+  expect((await get().expect(200)).body.status).toBe('OPEN');
+  guest.started_at = new Date();
+  await post('request').send(intake).expect(200);
+  expect(mocks.start).toHaveBeenCalledTimes(1);
 });

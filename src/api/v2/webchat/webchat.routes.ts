@@ -2,8 +2,8 @@ import express, { RequestHandler } from 'express';
 import RateLimit from 'express-rate-limit';
 import type { GuestBrowserContext } from '../../../discord/utils/tripsitme';
 import {
-  GuestSession, WebchatError, guestState, newGuestSession, sessionFromSecret,
-  startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession,
+  GuestSession, UNAVAILABLE, WebchatError, guestState, newGuestSession, sessionFromSecret,
+  startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession, supportReady,
 } from './webchat.service';
 
 import { networkKey, guestAccess, bindGuestNetwork } from './webchat.moderation';
@@ -17,6 +17,16 @@ function browserContext(value: unknown): GuestBrowserContext | undefined {
     throw new WebchatError(400, 'Browser context is invalid. You can submit without sharing it.');
   }
   return { requestNumber, utcOffsetMinutes };
+}
+
+/**
+ * A visitor about to write a request is told when no conversation could be opened now (the bot is offline,
+ * or the support channels, roles or permissions are wrong), so the website can offer its backup chat first.
+ * An open conversation keeps working.
+ */
+async function withAvailability<T extends { status: string }>(state: T): Promise<T> {
+  if (state.status !== 'NEW' || await supportReady()) return state;
+  return { ...state, status: 'UNAVAILABLE' };
 }
 
 const router = express.Router();
@@ -108,7 +118,7 @@ router.post('/session', createLimit, wrap(async (req, res) => {
       httpOnly: true, secure: secureCookie(), sameSite: 'strict', path: '/', maxAge: 6 * 24 * 60 * 60 * 1000,
     });
   }
-  res.json(await guestState(session));
+  res.json(await withAvailability(await guestState(session)));
 }));
 router.use(wrap(async (req, res, next) => {
   const session = res.locals.guest as GuestSession | null;
@@ -119,7 +129,7 @@ router.get('/events', wrap(async (req, res) => {
   await openGuestStream(res, res.locals.guest, sessionCookie(req) as string, res.locals.networkKey);
 }));
 router.get('/session', wrap(async (_req, res) => {
-  res.json(await guestState(res.locals.guest));
+  res.json(await withAvailability(await guestState(res.locals.guest)));
 }));
 router.post('/request', wrap(async (req, res) => {
   const { displayName, triage, intro } = req.body ?? {};
@@ -130,6 +140,8 @@ router.post('/request', wrap(async (req, res) => {
     throw new WebchatError(400, 'Enter a name (1–32 characters), substance details (up to 120), and your situation (1–1,100).');
   }
   const context = browserContext(req.body?.browserContext);
+  // Checked again before anything is written, in case support stopped being available.
+  if (!(res.locals.guest as GuestSession).started_at && !await supportReady()) throw new WebchatError(503, UNAVAILABLE, 'UNAVAILABLE');
   await startGuestRequest(res.locals.guest, displayName.trim(), triage.trim(), intro.trim(), context);
   res.json(await guestState(res.locals.guest));
 }));

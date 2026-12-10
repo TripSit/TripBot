@@ -4,7 +4,8 @@ import {
 } from 'discord.js';
 import {
   GuestSession, WEBCHAT_WEBHOOK, deleteGuestData, guestMessages, guestState, guestThread, guestTicket,
-  canRestartGuestSession, hashSecret, newGuestSession, registerGuestChatEvents, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest, withGuestLock,
+  canRestartGuestSession, hashSecret, newGuestSession, registerGuestChatEvents, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest,
+  supportReady, withGuestLock,
 } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
@@ -390,4 +391,32 @@ it('does not restart an unfinished request into another ticket', async () => {
   expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
   current.ready_at = new Date(); current.ticket_id = null;
   expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+});
+
+it('checks the support setup before a visitor writes their request, caching the answer', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  vi.stubGlobal('discordClient', { isReady: () => false });
+  expect(await supportReady()).toBe(false);
+  const allowed = { has: () => true };
+  const channel = (channelId: string) => Object.assign(Object.create(TextChannel.prototype), { id: channelId, permissionsFor: () => allowed });
+  const guild = {
+    id: 'guild',
+    channels: { fetch: vi.fn(async (channelId: string) => channel(channelId)) },
+    members: { fetchMe: vi.fn(async () => ({})) },
+    roles: { fetch: vi.fn(async () => ({})) },
+  };
+  vi.stubGlobal('discordClient', { isReady: () => true, guilds: { fetch: vi.fn(async () => guild) } });
+  dbMock.discord_guilds.upsert.mockResolvedValue({ channel_tripsit: 'parent', channel_tripsitmeta: 'meta', role_tripsitter: 'team' } as never);
+  // A failure is cached briefly, so a fixed setup shows quickly.
+  expect(await supportReady()).toBe(false);
+  clock.mockReturnValue(now + 16000);
+  expect(await supportReady()).toBe(true);
+  clock.mockReturnValue(now + 30000);
+  expect(await supportReady()).toBe(true);
+  expect(guild.members.fetchMe).toHaveBeenCalledTimes(1);
+  allowed.has = () => false;
+  clock.mockReturnValue(now + 90000);
+  expect(await supportReady()).toBe(false);
+  clock.mockRestore();
 });

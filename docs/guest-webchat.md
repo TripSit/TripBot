@@ -58,8 +58,15 @@ production migration were not performed as part of implementation.
   recent history); no intake database fields are added. Browser polling is five seconds apart,
   with backoff on failure and hidden tabs. Gateway events invalidate the display
   cache; periodic fresh Discord reads recover missed events and edits/deletes.
+- Before a visitor writes a request, `GET` and `POST /session` answer `UNAVAILABLE`
+  instead of `NEW` if no conversation could be opened now: the bot is offline,
+  or the support channels, roles or permissions are wrong. The website then
+  shows its backup chat. The check is cached for a minute (15 seconds after a
+  failure). An open conversation is not affected.
 - `POST /api/v2/webchat/request` accepts `displayName` (1–32 characters), `triage`
-  (up to 120; optional for non-substance requests), and `intro` (1–1,100).
+  (up to 120; optional for non-substance requests), and `intro` (1–1,100). It
+  checks the support setup again before anything is written, answering 503 with
+  `code: "UNAVAILABLE"` if it fails.
 - `POST /api/v2/webchat/messages` accepts `text` (1–2,000) and a UUID v4
   `requestId`. Discord delivery is via a dedicated parent-channel incoming
   webhook, targeting only the stored thread. Mentions and link previews are

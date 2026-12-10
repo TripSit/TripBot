@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'crypto';
 import {
-  ChannelType, Client, DiscordAPIError, Message, MessageFlags, SnowflakeUtil, TextChannel, ThreadChannel, Webhook, escapeMarkdown,
+  ChannelType, Client, DiscordAPIError, Guild, Message, MessageFlags, SnowflakeUtil, TextChannel, ThreadChannel, Webhook, escapeMarkdown,
 } from 'discord.js';
-import { user_tickets, webchat_sessions } from '@db/tripbot';
+import { discord_guilds, user_tickets, webchat_sessions } from '@db/tripbot';
 import { getOrCreateGuild } from '../../../global/utils/dbRecords';
 import { ticketExpiryDates } from '../../../global/utils/tickets';
 import {
@@ -16,6 +16,7 @@ const F = f(__filename);
 
 export const WEBCHAT_WEBHOOK = 'TripSit Guest Webchat';
 export const NOT_DELIVERED = 'Your message wasn’t delivered. You can send it again.';
+export const UNAVAILABLE = 'Guest chat can’t open new conversations right now.';
 // Discord creates a message before it answers, and the guest lock makes a retry wait for the attempt it
 // repeats. This margin covers clock skew and a request Discord may still have been finishing.
 const DELIVERY_MARGIN = 15000;
@@ -131,6 +132,49 @@ export async function guestThread(session: GuestSession, writable = false): Prom
   return channel;
 }
 
+type SupportSetup = { guild: Guild; config: discord_guilds; parent: TextChannel; meta: TextChannel };
+
+/** The configured support and coordination channels, checked the way a guest request needs them. */
+async function supportSetup(guildId: string): Promise<SupportSetup> {
+  const guild = await discordClient.guilds.fetch(guildId);
+  const config = await getOrCreateGuild(guild.id);
+  if (!config.channel_tripsit || !config.channel_tripsitmeta || !config.role_tripsitter) throw new Error('Support is not configured');
+  const [parent, meta] = await Promise.all([
+    guild.channels.fetch(config.channel_tripsit), guild.channels.fetch(config.channel_tripsitmeta),
+  ]);
+  if (!(parent instanceof TextChannel) || !(meta instanceof TextChannel) || parent.id === meta.id) throw new Error('Invalid support channels');
+  const bot = await guild.members.fetchMe();
+  const required = ['ViewChannel', 'ReadMessageHistory', 'CreatePrivateThreads', 'SendMessagesInThreads', 'ManageThreads', 'ManageWebhooks'] as const;
+  if (!parent.permissionsFor(bot)?.has([...required])) throw new Error('Support permissions missing');
+  // Helpers must be able to discover private threads, as in the existing Discord workflow.
+  const helperRoles = [config.role_tripsitter, config.role_helper].filter((id): id is string => Boolean(id));
+  const roles = await Promise.all(helperRoles.map(id => guild.roles.fetch(id)));
+  if (!roles.some(role => role && parent.permissionsFor(role)?.has(['ViewChannel', 'ManageThreads', 'SendMessagesInThreads']))) {
+    throw new Error('Helpers cannot access private support threads');
+  }
+  return {
+    guild, config, parent, meta,
+  };
+}
+
+// Cached so page views stay cheap. A failed check expires sooner, so recovery shows quickly.
+let readiness: { until: number; ready: Promise<boolean> } | null = null;
+
+/**
+ * Whether a guest request could open a support thread now. Checked before a visitor writes theirs, so
+ * a broken setup sends them to the website's backup chat instead of failing after they've typed it.
+ */
+export async function supportReady(): Promise<boolean> {
+  if (readiness && readiness.until > Date.now()) return readiness.ready;
+  const ready = discordClient.isReady()
+    ? supportSetup(env.DISCORD_GUILD_ID as string).then(() => true, () => false)
+    : Promise.resolve(false);
+  const entry = { until: Date.now() + 60000, ready };
+  readiness = entry;
+  ready.then(ok => { if (!ok) entry.until = Date.now() + 15000; });
+  return ready;
+}
+
 export async function startGuestRequest(session: GuestSession, displayName: string, triage: string, intro: string, context?: GuestBrowserContext): Promise<void> {
   // Claim and persist before Discord calls: an uncertain create must never be blindly repeated.
   const claimed = await withGuestLock(session.id, async () => {
@@ -160,22 +204,9 @@ export async function startGuestRequest(session: GuestSession, displayName: stri
   if (!claimed) return;
   try {
     const current = await db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
-    const guild = await discordClient.guilds.fetch(session.guild_id);
-    const config = await getOrCreateGuild(guild.id);
-    if (!config.channel_tripsit || !config.channel_tripsitmeta || !config.role_tripsitter) throw new Error('Support is not configured');
-    const [parent, meta] = await Promise.all([
-      guild.channels.fetch(config.channel_tripsit), guild.channels.fetch(config.channel_tripsitmeta),
-    ]);
-    if (!(parent instanceof TextChannel) || !(meta instanceof TextChannel) || parent.id === meta.id) throw new Error('Invalid support channels');
-    const bot = await guild.members.fetchMe();
-    const required = ['ViewChannel', 'ReadMessageHistory', 'CreatePrivateThreads', 'SendMessagesInThreads', 'ManageThreads', 'ManageWebhooks'] as const;
-    if (!parent.permissionsFor(bot)?.has([...required])) throw new Error('Support permissions missing');
-    // Helpers must be able to discover private threads, as in the existing Discord workflow.
-    const helperRoles = [config.role_tripsitter, config.role_helper].filter((id): id is string => Boolean(id));
-    const roles = await Promise.all(helperRoles.map(id => guild.roles.fetch(id)));
-    if (!roles.some(role => role && parent.permissionsFor(role)?.has(['ViewChannel', 'ManageThreads', 'SendMessagesInThreads']))) {
-      throw new Error('Helpers cannot access private support threads');
-    }
+    const {
+      guild, config, parent, meta,
+    } = await supportSetup(session.guild_id);
     await createTripSitThread(guild, config, parent, meta, {
       userId: current.user_id,
       displayName: `${displayName} (web)`,
