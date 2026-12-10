@@ -45,6 +45,12 @@ production migration were not performed as part of implementation.
 
 ## Flow and access
 
+- Opening the page creates nothing: `GET /api/v2/webchat/session` without a
+  cookie answers `NEW` (or `UNAVAILABLE`, or the pause/ban answer) without
+  storing anything. The visitor's first `POST /request` creates the session
+  and cookie (counted against the session-creation limit), so page views
+  neither fill the database nor use up a shared network's ten-per-hour session
+  budget. An unknown or expired cookie still gets 401.
 - `POST /api/v2/webchat/session` bootstraps a guest cookie. A present but invalid or
   revoked cookie is rejected instead of silently replacing the identity. An explicit
   `{ "restart": true }` can replace a missing/expired cookie record, an archived or ended request,

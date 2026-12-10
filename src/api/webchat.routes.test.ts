@@ -268,3 +268,32 @@ it('sends a visitor to the backup chat before they write a request if support ca
   await post('request').send(intake).expect(200);
   expect(mocks.start).toHaveBeenCalledTimes(1);
 });
+
+it('creates nothing when a visitor without a cookie opens the page', async () => {
+  mocks.session.mockResolvedValue(null);
+  const result = await supertest(app).get('/chat/session').expect(200);
+  expect(result.body).toEqual({ status: 'NEW', displayName: null, messages: [] });
+  expect(result.headers['set-cookie']).toBeUndefined();
+  expect(mocks.newSession).not.toHaveBeenCalled();
+  mocks.ready.mockResolvedValue(false);
+  expect((await supertest(app).get('/chat/session').expect(200)).body.status).toBe('UNAVAILABLE');
+  // An unknown or expired cookie is still reported, so the browser can start again.
+  await get().expect(401);
+  expect(mocks.newSession).not.toHaveBeenCalled();
+});
+it('creates the session with a visitor\'s first request, so an older website keeps working', async () => {
+  mocks.session.mockResolvedValue(null);
+  const fresh = { id: 'fresh-guest' };
+  mocks.newSession.mockResolvedValue({ secret: 'c'.repeat(64), session: fresh });
+  mocks.state.mockResolvedValue({ status: 'OPEN', displayName: 'Ally', messages: [] });
+  const intake = { displayName: 'Ally', triage: '', intro: 'Help' };
+  const result = await supertest(app).post('/chat/request').set('Origin', origin).send(intake)
+    .expect(200);
+  expect(result.headers['set-cookie'][0]).toContain('c'.repeat(64));
+  expect(mocks.start).toHaveBeenCalledWith(fresh, 'Ally', '', 'Help', undefined);
+  // Nothing is created for an invalid request, or past an unknown cookie.
+  await supertest(app).post('/chat/request').set('Origin', origin).send({ ...intake, intro: '' })
+    .expect(400);
+  await post('request').send(intake).expect(401);
+  expect(mocks.newSession).toHaveBeenCalledTimes(1);
+});
