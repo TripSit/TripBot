@@ -11,6 +11,8 @@ import {
 import deleteGuestAnnouncement from '../../../discord/utils/guestRetention';
 import { retagTicketChannelName, setTicketChannelName } from '../../../discord/utils/ticketIcons';
 
+import { notifyGuestChange } from './webchat.events';
+
 export const WEBCHAT_WEBHOOK = 'TripSit Guest Webchat';
 const CLOSED = new Set(['CLOSED', 'RESOLVED', 'ARCHIVED', 'DELETED']);
 const TTL = 6 * 24 * 60 * 60 * 1000;
@@ -230,6 +232,7 @@ export async function resolveGuest(
     }
     // Commit access changes before Discord calls; webhook posting cannot reopen a closed session.
     if (revoke) await db.webchat_sessions.update({ where: { id: session.id }, data: { revoked_at: new Date() } });
+    notifyGuestChange(thread.id);
     if (!alreadyClosed && !revoke) {
       await thread.send({ content: 'This webchat conversation has ended.', allowedMentions: { parse: [] } });
     }
@@ -330,14 +333,15 @@ export async function guestMessages(session: GuestSession): Promise<GuestConvers
 }
 
 export function registerGuestChatEvents(client: Client): void {
-  const invalidate = (message: { channelId: string }) => snapshots.delete(message.channelId);
+  const invalidate = (message: { channelId: string }) => { snapshots.delete(message.channelId); notifyGuestChange(message.channelId); };
   client.on('messageCreate', invalidate);
   client.on('messageUpdate', (_old, message) => invalidate(message));
   client.on('messageDelete', invalidate);
-  client.on('messageDeleteBulk', (_messages, channel) => snapshots.delete(channel.id));
-  client.on('threadDelete', thread => snapshots.delete(thread.id));
-  client.on('shardDisconnect', () => snapshots.clear());
-  client.on('shardResume', () => snapshots.clear());
+  client.on('messageDeleteBulk', (_messages, channel) => { snapshots.delete(channel.id); notifyGuestChange(channel.id); });
+  client.on('threadDelete', thread => { snapshots.delete(thread.id); notifyGuestChange(thread.id); });
+  client.on('threadUpdate', (_old, thread) => notifyGuestChange(thread.id));
+  client.on('shardDisconnect', () => { snapshots.clear(); notifyGuestChange(); });
+  client.on('shardResume', () => { snapshots.clear(); notifyGuestChange(); });
 }
 
 export async function guestState(session: GuestSession) {
@@ -389,5 +393,6 @@ export async function deleteGuestData(session: GuestSession): Promise<void> {
       await tx.user_tickets.deleteMany({ where: { user_id: current.user_id } });
       await tx.users.delete({ where: { id: current.user_id } });
     });
+    notifyGuestChange();
   });
 }

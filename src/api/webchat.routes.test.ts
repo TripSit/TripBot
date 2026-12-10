@@ -8,7 +8,7 @@ import router from './v2/webchat/webchat.routes';
 import { dbMock } from '../vitest/utils/mockDb';
 
 const mocks = vi.hoisted(() => ({
-  access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(),
+  stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(),
 }));
 vi.mock('./v2/webchat/webchat.service', () => ({
   WebchatError: class extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } },
@@ -24,6 +24,7 @@ vi.mock('./v2/webchat/webchat.service', () => ({
 vi.mock('./v2/webchat/webchat.moderation', () => ({
   networkKey: mocks.network, bindGuestNetwork: mocks.bind, guestAccess: mocks.access,
 }));
+vi.mock('./v2/webchat/webchat.stream', () => ({ default: mocks.stream }));
 const origin = 'http://localhost:3000';
 const secret = 'a'.repeat(64);
 let counter = 0;
@@ -31,6 +32,7 @@ let guest: { id: string };
 let app: express.Express;
 beforeEach(() => {
   counter += 1;
+  vi.stubGlobal('env', { ...env, DISCORD_GUILD_ID: 'guild' });
   mocks.network.mockReturnValue('network-key'); mocks.access.mockResolvedValue(null);
   mocks.bind.mockImplementation(async value => value);
   mocks.canRestart.mockReset(); mocks.canRestart.mockResolvedValue(false);
@@ -42,7 +44,7 @@ beforeEach(() => {
   mocks.send.mockResolvedValue({ messageId: '1', uncertain: false });
   app = express(); app.use(express.json()); app.use('/chat', router);
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 const get = () => supertest(app).get('/chat/session').set('Cookie', `tripsit-webchat=${secret}`);
 const post = (route: string) => supertest(app).post(`/chat/${route}`).set('Origin', origin).set('Cookie', `tripsit-webchat=${secret}`);
 
@@ -208,4 +210,14 @@ it('retains the authenticated read limit on early restricted-state responses', a
   await Promise.all(Array.from({ length: 40 }, () => get().expect(200)));
   await get().expect(429);
   expect(mocks.access).toHaveBeenCalledTimes(40);
+});
+
+it('opens live updates only for the authenticated session and server-derived network', async () => {
+  mocks.stream.mockImplementation(async (res: express.Response) => { res.json({ streaming: true }); });
+  await supertest(app).get('/chat/events').set('Cookie', `tripsit-webchat=${secret}`).query({ threadId: 'other-thread' })
+    .expect(200);
+  expect(mocks.stream).toHaveBeenCalledWith(expect.anything(), guest, secret, 'network-key');
+  mocks.stream.mockClear(); mocks.session.mockResolvedValue(null);
+  await supertest(app).get('/chat/events').expect(401);
+  expect(mocks.stream).not.toHaveBeenCalled();
 });
