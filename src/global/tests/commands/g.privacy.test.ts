@@ -16,6 +16,8 @@ function seed(user: object, doses = 0, exp = 0, reminders = 0) {
 }
 
 beforeEach(() => {
+  dbMock.webchat_bans.count.mockResolvedValue(0);
+  dbMock.webchat_controls.count.mockResolvedValue(0);
   dbMock.discord_guilds.findMany.mockResolvedValue([]);
   dbMock.user_tickets.findMany.mockResolvedValue([]);
   dbMock.appeals.findMany.mockResolvedValue([]);
@@ -374,4 +376,19 @@ describe('reconcileLiftedBans', () => {
     expect(dbMock.user_actions.updateMany).not.toHaveBeenCalled();
     expect(dbMock.user_actions.deleteMany).not.toHaveBeenCalled();
   });
+});
+
+it('reports webchat moderator attribution without exposing visitor network keys', async () => {
+  seed({ id: 'mod-user', discord_id: 'mod' });
+  dbMock.webchat_bans.count.mockResolvedValue(2); dbMock.webchat_controls.count.mockResolvedValue(1);
+  expect(await privacy('get', 'mod')).toContain('2 active webchat network bans and 1 webchat pause settings');
+  expect(dbMock.webchat_bans.count).toHaveBeenCalledWith({ where: { created_by: 'mod' } });
+  expect(dbMock.webchat_controls.count).toHaveBeenCalledWith({ where: { updated_by: 'mod' } });
+});
+it('anonymizes webchat moderator attribution while preserving bans and pause settings', async () => {
+  seed({ id: 'mod-user', discord_id: 'mod' });
+  await privacy('delete', 'mod');
+  expect(dbMock.webchat_bans.updateMany).toHaveBeenCalledWith({ where: { created_by: 'mod' }, data: { created_by: null } });
+  expect(dbMock.webchat_controls.updateMany).toHaveBeenCalledWith({ where: { updated_by: 'mod' }, data: { updated_by: null } });
+  expect(dbMock.webchat_bans.deleteMany).not.toHaveBeenCalled();
 });

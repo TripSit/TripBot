@@ -156,3 +156,38 @@ container, then run `npx tsc --noEmit` and targeted ESLint:
 npx vitest run src/api/webchat.service.test.ts src/api/webchat.routes.test.ts src/discord/tests/utils/tripsitme1.test.ts src/discord/tests/utils/tripsitme2.test.ts src/discord/tests/utils/tripsitme3.test.ts src/discord/tests/utils/tripsitResponseReminder.test.ts src/global/tests/utils/timer.test.ts --silent
 ```
 Guest intake is one pinned embed with “What they've taken” and “Their issue”, plus role mentions. Actual team role alerts remain in staff coordination. An opt-in `browserContext` accepts `requestNumber` (integer 1–1,000,000) and `utcOffsetMinutes` (integer ±840). The local time is derived from server time and that offset, with no timezone/city lookup. Both fields are browser-reported, resettable context rather than a verified person history. No aggregate history or new identifier is stored in the database. Shared snapshots remain in Discord until normal conversation cleanup and appear in the guest privacy export. Legacy pinned welcomes remain supported.
+
+## Moderator abuse controls
+
+Run `/webchat` in the configured support guild with **Ban Members** permission. Membership and permissions are fetched
+fresh for each action. Replies are private unless `ephemeral:False` is explicitly selected.
+
+- `/webchat status` shows the current mode and active ban count.
+- `/webchat pause mode:NEW_REQUESTS_PAUSED` stops new intakes and sessions while existing conversations continue.
+- `/webchat pause mode:ALL_PAUSED` stops guest reads and messaging as well as new requests.
+- `/webchat resume` reopens webchat. Pause mode survives bot restarts.
+- `/webchat ban confirm:True thread:<private support or staff thread>` blocks the network captured by that guest
+  session and closes the conversation. Omit `thread` when running inside that guest's support/staff thread. The
+  confirmation acknowledges that other people sharing the network can also be blocked. A failed Discord closure
+  does not roll back a committed network ban. Existing **Block guest** buttons only revoke that browser session.
+- `/webchat bans` lists the latest ten active ban IDs and creation dates, never IPs or network hashes.
+- `/webchat unban id:<ban UUID>` deletes that ban. Closed conversations remain closed; a visitor may delete their
+  old conversation and start again after an unban. Use the saved ID from the ban response for older bans.
+
+Deploy `20261210020000_webchat_abuse_controls` and supply `WEBCHAT_ABUSE_SECRET` before starting the updated backend.
+Generate a random 32-byte secret as 64 hex characters and keep it stable, private and backed up. Rotating or losing
+it invalidates matching of existing network bans for new sessions. Never copy the secret into source control.
+The API fails closed for new chat access if it is missing; cookie-owned privacy access/deletion still works.
+
+The network key uses Express `req.ip`, not an arbitrary `CF-Connecting-IP` header. The deployment must strip untrusted
+forwarding headers, accept Cloudflare forwarding headers only from trusted Cloudflare proxies, and prevent direct
+public access to the backend. Verify the real client address and forged-header resistance before enabling bans.
+Node's [SocketAddress parser](https://nodejs.org/docs/latest-v22.x/api/net.html#socketaddressparseinput) canonicalizes
+validated IP addresses; IPv4-mapped IPv6 matches IPv4, and IPv6 interface addresses share a /64 ban.
+
+The moderation database stores only a keyed, guild-scoped network hash, actor Discord ID and creation time for active
+bans. Session network bindings follow normal guest deletion/retention. Bans are separate, pseudonymous moderation
+records, retained until removed; browser storage clearing and conversation deletion do not lift them. Privacy access,
+conversation deletion and ending a conversation remain available while restricted. The browser shows support resources
+and an explanation during pauses/blocks. Network bans can affect shared networks and can be evaded with a different
+network; the full pause is the fallback during an attack. The optional browser counter is never a ban signal.

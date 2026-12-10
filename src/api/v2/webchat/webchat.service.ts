@@ -15,7 +15,7 @@ export const WEBCHAT_WEBHOOK = 'TripSit Guest Webchat';
 const CLOSED = new Set(['CLOSED', 'RESOLVED', 'ARCHIVED', 'DELETED']);
 const TTL = 6 * 24 * 60 * 60 * 1000;
 export class WebchatError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }
 export const hashSecret = (value: string): string => createHash('sha256').update(value).digest('hex');
 export const guestLabel = (name: string): string => `${escapeMarkdown(name).replace(/@/g, '@\u200b')} (web guest)`;
@@ -46,11 +46,12 @@ export async function canRestartGuestSession(secret: string): Promise<boolean> {
   return !previous || (previous.guild_id === env.DISCORD_GUILD_ID && !previous.revoked_at && previous.expires_at <= new Date());
 }
 
-export async function newGuestSession(): Promise<{ secret: string; session: GuestSession }> {
+export async function newGuestSession(network?: string): Promise<{ secret: string; session: GuestSession }> {
   const secret = randomBytes(32).toString('hex');
   const session = await db.webchat_sessions.create({
     data: {
       secret_hash: hashSecret(secret),
+      network_key: network,
       guild_id: env.DISCORD_GUILD_ID as string,
       expires_at: new Date(Date.now() + TTL),
       users: { create: {} },
