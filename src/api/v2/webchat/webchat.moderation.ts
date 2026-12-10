@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { isIP, SocketAddress } from 'node:net';
 import type { webchat_mode } from '@db/tripbot';
+import { notifyGuestChange } from './webchat.events';
 import { GuestSession, WebchatError } from './webchat.service';
 
 export const BLOCKED_NOTICE = 'Webchat access from this network has been blocked. Contact discord@tripsit.me if you think this is a mistake.';
@@ -38,6 +39,7 @@ export async function setWebchatMode(mode: webchat_mode, actorId: string): Promi
     create: { guild_id: guildId, mode, updated_by: actorId },
     update: { mode, updated_by: actorId },
   });
+  notifyGuestChange();
 }
 
 export type GuestAccess = { status: 'BLOCKED' | 'PAUSED'; notice: string };
@@ -75,5 +77,6 @@ export async function banGuestNetwork(threadId: string, actorId: string) {
     create: { guild_id: session.guild_id, network_key: session.network_key, created_by: actorId },
     update: {},
   });
+  notifyGuestChange();
   return { ban, session };
 }

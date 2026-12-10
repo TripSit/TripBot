@@ -450,7 +450,8 @@ it.each([
     const embed = posted.embeds[0].toJSON();
     expect(embed.description.length).toBeGreaterThan(1100);
     expect(embed.description.length).toBeLessThanOrEqual(4096);
-    expect(embed.fields).toEqual([
+    expect(embed.fields[0]).toMatchObject({ name: 'Replies go to webchat', value: expect.stringContaining('By replying here') });
+    expect(embed.fields.slice(1)).toEqual([
       { name: 'Browser request', value: '#4 (resettable; not verified user history)', inline: true },
       { name: 'Local time at request', value: expected, inline: true },
     ]);

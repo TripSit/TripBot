@@ -1148,7 +1148,8 @@ function guestIntakeEmbed(triage: string, intro: string, context?: GuestBrowserC
   const embed = embedTemplate().setColor(Colors.DarkBlue)
     .setTitle(GUEST_INTAKE_TITLE)
     .setDescription(`${GUEST_TAKEN_LABEL}${triage ? escapeMarkdown(triage) : '*Not provided*'}${GUEST_ISSUE_LABEL}${escapeMarkdown(intro)}`)
-    .setFooter({ text: GUEST_INTAKE_FOOTER });
+    .setFooter({ text: GUEST_INTAKE_FOOTER })
+    .addFields({ name: 'Replies go to webchat', value: "Anything you post in this support thread is sent to the guest's browser. By replying here, you choose to share it with them. Keep staff-only notes in the staff discussion thread." });
   if (context) {
     const offset = -context.utcOffsetMinutes;
     const sign = offset < 0 ? '-' : '+';
@@ -1173,7 +1174,7 @@ export interface TripSitSubject {
 }
 
 function helperAnnouncement(subject: TripSitSubject, threadId: string, triage: string, intro: string): string {
-  if (subject.guest) return `Webchat request: <#${threadId}>.`;
+  if (subject.guest) return `Webchat request: <#${threadId}>.\nReplies in that support thread are sent to the guest's browser. Reply there only when you intend the guest to see it. Keep staff-only notes in the staff discussion thread.`;
   const noInfo = '\n*No info given*';
   return stripIndents`
       ${subject.mention} has requested assistance!

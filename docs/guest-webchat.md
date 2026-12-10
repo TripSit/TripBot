@@ -191,3 +191,34 @@ records, retained until removed; browser storage clearing and conversation delet
 conversation deletion and ending a conversation remain available while restricted. The browser shows support resources
 and an explanation during pauses/blocks. Network bans can affect shared networks and can be evaded with a different
 network; the full pause is the fallback during an attack. The optional browser counter is never a ban signal.
+
+## Live updates
+
+Authenticated `GET /api/v2/webchat/events` returns SSE state snapshots. Discord create/update/delete and thread
+changes invalidate the existing display cache and trigger a coalesced snapshot for that thread only. Initial state
+is sent on every connection, so reconnects do not depend on a durable event log. No additional transcript is stored.
+Authentication, network bans, full pause and Gateway readiness are checked on every update and 15-second heartbeat,
+and again after an asynchronous snapshot read. Closed/slow clients release their listeners and connection slots.
+Limits are two streams per browser session and 200 in the process; ordinary API rate limits also apply to connects.
+The one-process bot/API deployment owns these subscriptions; multiple workers would require shared notification
+routing before scaling. Use `text/event-stream`, no transformation/cache, no proxy buffering and heartbeat flushing.
+
+The browser uses EventSource, automatic reconnect, 5-second fallback polling and a 30-second maintenance resync while
+streaming. Privacy deletion and session expiry close its stream. New helper intake cards and staff coordination
+announcements explicitly say that posting in the support thread shares the reply with the guest's browser; staff
+notes belong in the separate staff discussion thread. Existing intake markers remain readable for older tickets.
+
+## Encryption and review checks
+
+Checked December 10, 2026, read-only: the production PostgreSQL data bind mount is on a LUKS-mapped filesystem.
+The production Duplicati job specifies AES encryption with a nonempty passphrase. This verifies current storage and
+configuration, not restore success or the encryption of every historical copy. UAT PostgreSQL is bound to the root
+ext4 filesystem with no guest-level encryption mapping; UAT backup encryption/coverage was not verified. Synthetic
+data is appropriate for UAT until that storage gap is addressed. No disks were reformatted or production data moved.
+
+The production application reports verified-bot status and approved Message Content and Guild Members intent flags.
+Those flags do not expose the original submitted App Review use case or grant a separate webchat approval. No approval
+record covering this relay was found in the accessible repository/email evidence. Obtain the original submission
+and confirm material changes with Discord if external guest relaying was outside the approved purpose. The Discord
+Developer Terms sections 5–6 and Developer Policy's sensitive-information restrictions still apply. A helper notice
+and privacy disclosure explain sharing; they do not themselves establish Discord approval.

@@ -7,6 +7,7 @@ import {
 } from './webchat.service';
 
 import { networkKey, guestAccess, bindGuestNetwork } from './webchat.moderation';
+import openGuestStream from './webchat.stream';
 
 function browserContext(value: unknown): GuestBrowserContext | undefined {
   if (value === undefined) return undefined;
@@ -112,6 +113,9 @@ router.use(wrap(async (req, res, next) => {
   const session = res.locals.guest as GuestSession | null;
   if (!session) throw new WebchatError(401, 'This chat session has expired.');
   next();
+}));
+router.get('/events', wrap(async (req, res) => {
+  await openGuestStream(res, res.locals.guest, sessionCookie(req) as string, res.locals.networkKey);
 }));
 router.get('/session', wrap(async (_req, res) => {
   res.json(await guestState(res.locals.guest));
