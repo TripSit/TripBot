@@ -221,3 +221,24 @@ it('opens live updates only for the authenticated session and server-derived net
   await supertest(app).get('/chat/events').expect(401);
   expect(mocks.stream).not.toHaveBeenCalled();
 });
+
+it('rotates an archived session into fresh intake without reusing its ticket', async () => {
+  Object.assign(guest, { started_at: new Date() });
+  mocks.canRestart.mockResolvedValue(true);
+  const fresh = { id: 'fresh-guest' };
+  mocks.newSession.mockResolvedValue({ secret: 'b'.repeat(64), session: fresh });
+  mocks.state.mockResolvedValue({ status: 'NEW', displayName: null, messages: [] });
+  const result = await post('session').send({ restart: true }).expect(200);
+  expect(result.body.status).toBe('NEW');
+  expect(result.headers['set-cookie'][0]).toContain('b'.repeat(64));
+  expect(mocks.state).toHaveBeenCalledWith(fresh);
+  expect(mocks.start).not.toHaveBeenCalled();
+});
+it.each(['PAUSED', 'BLOCKED'])('applies new-request protection to an archived restart: %s', async status => {
+  Object.assign(guest, { started_at: new Date() });
+  mocks.access.mockResolvedValue({ status, notice: 'Restricted' });
+  await post('session').send({ restart: true }).expect(200);
+  expect(mocks.access).toHaveBeenCalledWith('network-key', guest, true);
+  expect(mocks.canRestart).not.toHaveBeenCalled();
+  expect(mocks.newSession).not.toHaveBeenCalled();
+});

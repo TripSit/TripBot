@@ -307,3 +307,21 @@ it('does not let an older in-flight read cache over a Discord message event', as
   messages.fetch.mockResolvedValue(new Collection([['101', reply]]));
   expect((await guestMessages(current)).messages).toEqual([expect.objectContaining({ text })]);
 });
+
+it.each(['ARCHIVED', 'OPEN', 'OWNED'])('permits a fresh request after an archived %s ticket', async status => {
+  ticket.status = status; ticket.archived_at = new Date(0);
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(true);
+  ticket.user_id = 'other-guest';
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+});
+it.each(['CLOSED', 'RESOLVED', 'DELETED'])('does not treat a %s ticket as a restartable archive', async status => {
+  ticket.status = status; ticket.archived_at = new Date(0);
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+});
+
+it('does not restart an unfinished request into another ticket', async () => {
+  current.ready_at = null;
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+  current.ready_at = new Date(); current.ticket_id = null;
+  expect(await canRestartGuestSession('a'.repeat(64))).toBe(false);
+});

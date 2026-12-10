@@ -47,10 +47,16 @@ export async function sessionFromSecret(secret: string | undefined): Promise<Gue
   });
 }
 
-/** A deliberate restart may replace a missing/expired session, never an active or revoked one. */
+/** Restart only a missing/expired session or an archived ticket; never bypass a revocation. */
 export async function canRestartGuestSession(secret: string): Promise<boolean> {
   const previous = await db.webchat_sessions.findUnique({ where: { secret_hash: hashSecret(secret) } });
-  return !previous || (previous.guild_id === env.DISCORD_GUILD_ID && !previous.revoked_at && previous.expires_at <= new Date());
+  if (!previous) return true;
+  if (previous.guild_id !== env.DISCORD_GUILD_ID || previous.revoked_at) return false;
+  if (previous.expires_at <= new Date()) return true;
+  if (!previous.ready_at || !previous.ticket_id) return false;
+  const ticket = await db.user_tickets.findUnique({ where: { id: previous.ticket_id } });
+  return Boolean(ticket && ticket.user_id === previous.user_id && ticket.type === 'TRIPSIT'
+    && (ticket.status === 'ARCHIVED' || (!CLOSED.has(ticket.status) && ticket.archived_at <= new Date())));
 }
 
 export async function newGuestSession(network?: string): Promise<{ secret: string; session: GuestSession }> {
