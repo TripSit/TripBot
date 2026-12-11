@@ -64,19 +64,31 @@ export async function bindGuestNetwork(session: GuestSession, key: string): Prom
   return db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
 }
 
-export async function banGuestNetwork(threadId: string, actorId: string) {
+export const NO_NETWORK = 'No network is recorded for this webchat. Use Block guest to revoke this session, or pause webchat.';
+
+/** Bans the session's network until a moderator removes it. An existing ban keeps its first reason. */
+export async function banGuestSession(session: GuestSession, actorId: string, reason?: string) {
+  if (!session.network_key) throw new WebchatError(409, NO_NETWORK);
+  // A blank reason is stored as no reason.
+  const note = reason?.trim();
+  const ban = await db.webchat_bans.upsert({
+    where: { guild_id_network_key: { guild_id: session.guild_id, network_key: session.network_key } },
+    create: {
+      guild_id: session.guild_id, network_key: session.network_key, created_by: actorId, reason: note?.length ? note : null,
+    },
+    update: {},
+  });
+  notifyGuestChange();
+  return { ban, session };
+}
+
+export async function banGuestNetwork(threadId: string, actorId: string, reason?: string) {
   const session = await db.webchat_sessions.findFirst({
     where: {
       guild_id: env.DISCORD_GUILD_ID,
       ticket: { OR: [{ thread_id: threadId }, { meta_thread_id: threadId }] },
     },
   });
-  if (!session?.network_key) throw new WebchatError(409, 'No network is recorded for this webchat. Use Block guest to revoke this session, or pause webchat.');
-  const ban = await db.webchat_bans.upsert({
-    where: { guild_id_network_key: { guild_id: session.guild_id, network_key: session.network_key } },
-    create: { guild_id: session.guild_id, network_key: session.network_key, created_by: actorId },
-    update: {},
-  });
-  notifyGuestChange();
-  return { ban, session };
+  if (!session) throw new WebchatError(409, NO_NETWORK);
+  return banGuestSession(session, actorId, reason);
 }

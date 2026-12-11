@@ -6,6 +6,7 @@ import {
   GuestSession, WEBCHAT_WEBHOOK, deleteGuestData, guestMessages, guestState, guestThread, guestTicket,
   canRestartGuestSession, hashSecret, newGuestSession, registerGuestChatEvents, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest,
   supportReady, withGuestLock, discardFailedRequest, teamResolveGuest, TEAM_RESOLVED_MESSAGE,
+  guestDoneMessage, reopenGuestTicket, visibleMessage, guestMedia,
 } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 import { ticketExpiryDates } from '../global/utils/tickets';
@@ -477,4 +478,218 @@ it('keeps a team-resolved conversation open for the guest, as for Discord member
   expect(ticket.status).toBe('CLOSED');
   expect(thread.edit).toHaveBeenCalledWith({ archived: true, locked: true });
   expect(await guestState(current)).toMatchObject({ status: 'CLOSED', writable: false });
+});
+
+describe('when the guest says they no longer need help', () => {
+  let meta: { id: string; guildId: string; isDMBased: () => boolean; isSendable: () => boolean; send: ReturnType<typeof vi.fn> };
+  beforeEach(() => {
+    meta = {
+      id: 'meta', guildId: 'guild', isDMBased: () => false, isSendable: () => true, send: vi.fn(),
+    };
+    dbMock.discord_guilds.upsert.mockResolvedValue({ channel_tripsit: 'parent', channel_tripsitmeta: 'meta' } as never);
+    fetchChannel.mockImplementation(async channelId => (channelId === 'meta' ? meta : thread));
+    thread.client = { channels: { fetch: vi.fn(async () => null) } };
+    ticket.first_message_id = 'announcement';
+  });
+  it('says so in the thread and where the team coordinates, as for a Discord member', async () => {
+    await resolveGuest(current);
+    const done = 'Ally (web guest) has indicated that they no longer need help!';
+    expect(guestDoneMessage('Ally')).toBe(done);
+    expect(thread.send).toHaveBeenCalledWith({ content: done, allowedMentions: { parse: [] } });
+    expect(meta.send).toHaveBeenCalledWith({
+      content: done, allowedMentions: { parse: [] }, reply: { messageReference: 'announcement', failIfNotExists: false },
+    });
+  });
+  it('says nothing of the kind when the team blocks the guest', async () => {
+    await resolveGuest(current, true);
+    expect(thread.send).not.toHaveBeenCalled();
+    expect(meta.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('asking for help again', () => {
+  let meta: { id: string; guildId: string; isDMBased: () => boolean; isSendable: () => boolean; send: ReturnType<typeof vi.fn> };
+  let reopenTicket: typeof ticket & { created_at: Date; reopened_at: Date | null };
+  beforeEach(() => {
+    meta = {
+      id: 'meta', guildId: 'guild', isDMBased: () => false, isSendable: () => true, send: vi.fn(),
+    };
+    dbMock.discord_guilds.upsert.mockResolvedValue({
+      channel_tripsit: 'parent', channel_tripsitmeta: 'meta', role_tripsitter: 'sitters', role_helper: 'helpers',
+    } as never);
+    fetchChannel.mockImplementation(async channelId => (channelId === 'meta' ? meta : thread));
+    thread.client = { channels: { fetch: vi.fn(async () => null) } };
+    reopenTicket = Object.assign(ticket, {
+      status: 'CLOSED', created_at: new Date(Date.now() - 3600000), reopened_at: null, first_message_id: 'announcement',
+    });
+    dbMock.user_tickets.update.mockImplementation((async (args: { data: Partial<typeof ticket> }) => Object.assign(ticket, args.data)) as never);
+  });
+  it('reopens the same support thread, so the team sees what was said before', async () => {
+    expect(await reopenGuestTicket(current)).toBe(true);
+    expect(thread.edit).toHaveBeenCalledWith({ archived: false, locked: false });
+    expect(dbMock.user_tickets.update).toHaveBeenCalledWith({
+      where: { id: 'ticket' },
+      data: expect.objectContaining({
+        status: 'OPEN', reopened_at: expect.any(Date), archived_at: expect.any(Date), deleted_at: expect.any(Date), response_due_at: expect.any(Date),
+      }),
+    });
+    expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith({ where: { id }, data: { expires_at: expect.any(Date) } });
+    expect(thread.send).toHaveBeenCalledWith({
+      content: 'Hey Ally (web guest), thanks for asking for help again. We can continue talking here: what’s up?', allowedMentions: { parse: [] },
+    });
+    // An hour later, so the team is pinged again.
+    expect(meta.send).toHaveBeenCalledWith({
+      content: '<@&sitters> <@&helpers> Ally (web guest) has asked for help again in <#thread>.',
+      allowedMentions: { parse: [], roles: ['sitters', 'helpers'] },
+      reply: { messageReference: 'announcement', failIfNotExists: false },
+    });
+    expect(dbMock.webchat_requests.findUnique.mockResolvedValue(null)).toBeTruthy();
+    expect(await sendGuestMessage(current, requestId, 'Me again')).toEqual({ messageId: '99', uncertain: false });
+    expect(await guestState(current)).toMatchObject({ status: 'OPEN', writable: true });
+  });
+  it('pings nobody when the guest comes straight back', async () => {
+    reopenTicket.created_at = new Date();
+    expect(await reopenGuestTicket(current)).toBe(true);
+    expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({
+      content: 'Ally (web guest) has asked for help again in <#thread>.', allowedMentions: { parse: [] },
+    }));
+  });
+  it('reopens a conversation the schedule archived', async () => {
+    Object.assign(reopenTicket, { status: 'RESOLVED', archived_at: new Date(0) });
+    expect(await reopenGuestTicket(current)).toBe(true);
+  });
+  it.each([
+    ['still open', () => { reopenTicket.status = 'OPEN'; }],
+    ['deleted', () => { reopenTicket.status = 'DELETED'; }],
+    ['without a thread', () => { reopenTicket.thread_id = null; }],
+    ['blocked', () => { current.revoked_at = new Date(); }],
+    ['never opened', () => { current.ready_at = null; }],
+    ['removed from Discord', () => { fetchChannel.mockRejectedValue(new Error('Unknown Channel')); }],
+  ])('starts a new request instead when the conversation is %s', async (_case, change) => {
+    change();
+    expect(await reopenGuestTicket(current)).toBe(false);
+    expect(thread.edit).not.toHaveBeenCalled();
+    expect(dbMock.user_tickets.update).not.toHaveBeenCalled();
+    expect(thread.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('pictures', () => {
+  const imageLink = 'https://i.example.org/cat.png';
+  const attachment = (name: string, contentType: string | null, url = `https://cdn.discordapp.com/attachments/1/2/${name}`) => [name, {
+    name, contentType, url, width: 40, height: 30,
+  }];
+  const reply = (changes: Record<string, unknown> = {}) => ({
+    id: '123456789012345678',
+    system: false,
+    webhookId: null,
+    author: { id: 'helper', displayName: 'Helper' },
+    member: null,
+    content: '',
+    cleanContent: '',
+    attachments: new Collection(),
+    embeds: [],
+    createdAt: new Date(),
+    ...changes,
+  });
+  const gif = {
+    data: { type: 'gifv' },
+    url: 'https://tenor.com/view/calm-123',
+    thumbnail: null,
+    image: null,
+    video: { proxyURL: 'https://images-ext-1.discordapp.net/external/a/https/media.tenor.com/b.mp4', width: 200, height: 100 },
+  };
+  const linked = {
+    data: { type: 'image' },
+    url: imageLink,
+    image: null,
+    video: null,
+    thumbnail: { proxyURL: 'https://images-ext-2.discordapp.net/external/c/https/i.example.org/cat.png', width: 50, height: 50 },
+  };
+  it('shows a volunteer’s images and GIFs instead of their links', () => {
+    const message = reply({
+      cleanContent: 'Breathe with this https://tenor.com/view/calm-123 and https://i.example.org/cat.png',
+      attachments: new Collection([attachment('photo.jpg', 'image/jpeg'), attachment('guide.pdf', 'application/pdf')] as never),
+      embeds: [gif, linked, { data: { type: 'rich' }, url: 'https://tripsit.me' }],
+    });
+    expect(visibleMessage(message as never)).toMatchObject({
+      text: 'Breathe with this  and\n[An attachment was shared in Discord. Attachments are not shown here.]',
+      media: [
+        {
+          kind: 'image', name: 'photo.jpg', width: 40, height: 30,
+        },
+        {
+          kind: 'video', name: 'GIF', width: 200, height: 100,
+        },
+        {
+          kind: 'image', name: 'Image', width: 50, height: 50,
+        },
+      ],
+    });
+  });
+  it('shows a message that is only a picture', () => {
+    const message = reply({ attachments: new Collection([attachment('photo.png', 'image/png')] as never) });
+    expect(visibleMessage(message as never)).toMatchObject({ text: '', media: [expect.objectContaining({ name: 'photo.png' })] });
+  });
+  it('never shows pictures from a guest: guests can only send text', () => {
+    const message = reply({
+      webhookId: 'webhook',
+      author: { username: 'Ally (web)' },
+      cleanContent: imageLink,
+      attachments: new Collection([attachment('photo.png', 'image/png')] as never),
+      embeds: [linked],
+    });
+    const shown = visibleMessage(message as never);
+    expect(shown).not.toHaveProperty('media');
+    expect(shown?.text).toContain(imageLink);
+  });
+  it('does not show SVGs, which can carry scripts', () => {
+    const message = reply({ attachments: new Collection([attachment('icon.svg', 'image/svg+xml')] as never) });
+    expect(visibleMessage(message as never)).not.toHaveProperty('media');
+  });
+
+  describe('loading one for the guest', () => {
+    let fetchMedia: ReturnType<typeof vi.fn>;
+    const fetchMessage = () => (thread.messages as { fetch: ReturnType<typeof vi.fn> }).fetch;
+    beforeEach(() => {
+      fetchMedia = vi.fn(async () => new Response(Buffer.from('png'), { headers: { 'content-type': 'image/png' } }));
+      vi.stubGlobal('fetch', fetchMedia);
+      fetchMessage().mockResolvedValue(reply({ attachments: new Collection([attachment('photo.png', 'image/png')] as never) }));
+    });
+    it('reads the message again and fetches the picture from Discord itself', async () => {
+      expect(await guestMedia(current, '123456789012345678', 0)).toEqual({ type: 'image/png', body: Buffer.from('png') });
+      expect(fetchMessage()).toHaveBeenCalledWith({ message: '123456789012345678', cache: false });
+      expect(fetchMedia).toHaveBeenCalledWith(new URL('https://cdn.discordapp.com/attachments/1/2/photo.png'), expect.objectContaining({ redirect: 'error' }));
+    });
+    it.each([
+      ['a malformed message ID', 'abc', 0],
+      ['an index past the pictures', '123456789012345678', 1],
+      ['a negative index', '123456789012345678', -1],
+    ])('refuses %s', async (_case, messageId, index) => {
+      await expect(guestMedia(current, messageId as string, index as number)).rejects.toMatchObject({ status: 404 });
+      expect(fetchMedia).not.toHaveBeenCalled();
+    });
+    it('fetches nothing from outside Discord', async () => {
+      fetchMessage().mockResolvedValue(reply({ attachments: new Collection([attachment('x.png', 'image/png', 'https://evil.example/x.png')] as never) }));
+      await expect(guestMedia(current, '123456789012345678', 0)).rejects.toMatchObject({ status: 404 });
+      expect(fetchMedia).not.toHaveBeenCalled();
+    });
+    it('has nothing to give for a guest’s own message', async () => {
+      fetchMessage().mockResolvedValue(reply({ webhookId: 'webhook', attachments: new Collection([attachment('photo.png', 'image/png')] as never) }));
+      await expect(guestMedia(current, '123456789012345678', 0)).rejects.toMatchObject({ status: 404 });
+      expect(fetchMedia).not.toHaveBeenCalled();
+    });
+    it('refuses what turns out not to be a picture', async () => {
+      fetchMedia.mockResolvedValue(new Response('<svg/>', { headers: { 'content-type': 'image/svg+xml' } }));
+      await expect(guestMedia(current, '123456789012345678', 0)).rejects.toMatchObject({ status: 404 });
+    });
+    it('refuses a picture too large to pass on', async () => {
+      fetchMedia.mockResolvedValue(new Response(new Uint8Array(9 * 1024 * 1024), { headers: { 'content-type': 'image/png' } }));
+      await expect(guestMedia(current, '123456789012345678', 0)).rejects.toMatchObject({ status: 413 });
+    });
+    it('reports a picture Discord would not give', async () => {
+      fetchMedia.mockResolvedValue(new Response('gone', { status: 404 }));
+      await expect(guestMedia(current, '123456789012345678', 0)).rejects.toMatchObject({ status: 502 });
+    });
+  });
 });

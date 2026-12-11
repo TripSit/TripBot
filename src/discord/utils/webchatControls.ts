@@ -1,12 +1,80 @@
 import {
-  ButtonInteraction, ChannelType, MessageFlags, TextChannel,
+  ButtonInteraction, ChannelType, LabelBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, TextChannel, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { getOrCreateGuild } from '../../global/utils/dbRecords';
 import {
-  guestLabel, guestThread, guestTicket, resolveGuest, teamResolveGuest, withGuestLock,
+  guestLabel, guestThread, guestTicket, noteToStaff, resolveGuest, teamResolveGuest, withGuestLock, WebchatError,
 } from '../../api/v2/webchat/webchat.service';
+import { banGuestSession } from '../../api/v2/webchat/webchat.moderation';
 import { tripsitterButtons } from './tripsitme';
 import { retagTicketChannelName, setTicketChannelName } from './ticketIcons';
+import { awaitModal } from './awaitModal';
+
+const F = f(__filename);
+const UNAVAILABLE = 'This guest session is unavailable.';
+const BAN_REASON = 'webchatBanReason';
+
+/**
+ * "Ban from webchat", on the request at the top of a guest's support thread. Asks why, then bans the network the
+ * guest uses until a moderator removes it, and ends their conversation. For tripsitters and moderators.
+ */
+export async function guestBanButton(interaction: ButtonInteraction): Promise<void> {
+  const modalId = `webchatBanSubmit~${interaction.id}`;
+  await interaction.showModal(new ModalBuilder()
+    .setCustomId(modalId)
+    .setTitle('Ban from webchat')
+    .addLabelComponents(new LabelBuilder()
+      .setLabel('Why are you banning them?')
+      .setDescription('Only staff see this. Anyone else on the same network loses webchat access too.')
+      .setTextInputComponent(new TextInputBuilder()
+        .setCustomId(BAN_REASON)
+        .setStyle(TextInputStyle.Paragraph)
+        .setMinLength(3)
+        .setMaxLength(500)
+        .setRequired(true))));
+  const submit = await awaitModal(interaction, modal => modal.customId === modalId);
+  await submit.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    const [, target] = interaction.customId.split('~');
+    const sessionId = target?.slice(4);
+    const session = target?.startsWith('web:') && /^[0-9a-f-]{36}$/i.test(sessionId)
+      ? await db.webchat_sessions.findUnique({ where: { id: sessionId } })
+      : null;
+    if (!session || !interaction.guild || session.guild_id !== interaction.guildId || interaction.guildId !== env.DISCORD_GUILD_ID) {
+      await submit.editReply(UNAVAILABLE); return;
+    }
+    const config = await getOrCreateGuild(interaction.guild.id);
+    const actor = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
+    if (!actor.permissions.has(PermissionFlagsBits.BanMembers) && !(config.role_tripsitter && actor.roles.cache.has(config.role_tripsitter))) {
+      await submit.editReply('Only tripsitters and moderators can ban someone from webchat.'); return;
+    }
+    const { ticket } = await guestTicket(session);
+    if (![ticket.thread_id, ticket.meta_thread_id, config.channel_tripsitmeta].includes(interaction.channelId)) {
+      await submit.editReply('Use this control in the guest’s support thread.'); return;
+    }
+    const reason = submit.fields.getTextInputValue(BAN_REASON).trim();
+    const name = guestLabel(session.display_name ?? 'Visitor');
+    let outcome: string;
+    try {
+      const { ban } = await banGuestSession(session, interaction.user.id, reason);
+      outcome = `banned ${name} from webchat (ban ID: ${ban.id})`;
+    } catch (error) {
+      if (!(error instanceof WebchatError)) throw error;
+      // Older sessions may have no network on record: this browser is still blocked below.
+      outcome = `blocked ${name}'s browser from webchat. No network was recorded, so others on it aren't affected`;
+    }
+    try {
+      await resolveGuest(session, true);
+    } catch {
+      // The ban is already in force; the thread can be closed by hand.
+      log.error(F, 'A webchat ban could not close the conversation.');
+    }
+    await noteToStaff(session.guild_id, ticket, `${actor.displayName} ${outcome}. Reason: ${reason}`);
+    await submit.editReply(`Done: ${outcome}. A moderator can lift a network ban with /webchat unban.`);
+  } catch {
+    await submit.editReply('The ban could not be completed. Check /webchat bans before trying again.');
+  }
+}
 
 /** Routes only guest variants of the existing helper controls. No guest is a GuildMember. */
 export default async function guestHelperButton(interaction: ButtonInteraction): Promise<void> {
@@ -15,10 +83,10 @@ export default async function guestHelperButton(interaction: ButtonInteraction):
     const [action, target] = interaction.customId.split('~');
     const sessionId = target?.slice(4);
     if (!target?.startsWith('web:') || !/^[0-9a-f-]{36}$/i.test(sessionId) || interaction.guildId !== env.DISCORD_GUILD_ID || !interaction.guild) {
-      await interaction.editReply('This guest session is unavailable.'); return;
+      await interaction.editReply(UNAVAILABLE); return;
     }
     const session = await db.webchat_sessions.findUnique({ where: { id: sessionId } });
-    if (!session || session.guild_id !== interaction.guildId) { await interaction.editReply('This guest session is unavailable.'); return; }
+    if (!session || session.guild_id !== interaction.guildId) { await interaction.editReply(UNAVAILABLE); return; }
     const { guild } = interaction;
     const config = await getOrCreateGuild(interaction.guildId);
     const coordinationId = config.channel_tripsitmeta;

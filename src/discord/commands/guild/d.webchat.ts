@@ -12,7 +12,7 @@ const ephemeral = (command: SlashCommandSubcommandBuilder) => command.addBoolean
 async function ban(interaction: ChatInputCommandInteraction): Promise<string> {
   if (interaction.options.getBoolean('confirm') !== true) return 'Set confirm:True to block this network. Other people sharing it may also lose access.';
   const threadId = interaction.options.getChannel('thread')?.id ?? interaction.channelId;
-  const result = await banGuestNetwork(threadId, interaction.user.id);
+  const result = await banGuestNetwork(threadId, interaction.user.id, interaction.options.getString('reason') ?? undefined);
   // The durable block must succeed independently of Discord cleanup; keep cookie-owned privacy access available.
   try {
     await resolveGuest(result.session);
@@ -33,8 +33,8 @@ async function run(interaction: ChatInputCommandInteraction): Promise<string> {
   }
   if (action === 'bans') {
     const bans = await db.webchat_bans.findMany({ where: { guild_id: interaction.guildId as string }, orderBy: { created_at: 'desc' }, take: 10 });
-    const lines = bans.map(row => `${row.id} · ${row.created_at.toISOString()}`).join('\n');
-    return bans.length ? `Latest 10 network bans (ID · date UTC):\n${lines}` : 'There are no active network bans.';
+    const lines = bans.map(row => [row.id, row.created_at.toISOString(), row.reason].filter(Boolean).join(' · ')).join('\n');
+    return bans.length ? `Latest 10 network bans (ID · date UTC · reason):\n${lines}` : 'There are no active network bans.';
   }
   if (action === 'pause' || action === 'resume') {
     const mode: webchat_mode = action === 'resume' ? 'OPEN' : interaction.options.getString('mode', true) as webchat_mode;
@@ -59,7 +59,8 @@ export const dWebchat: SlashCommand = {
     .addSubcommand(command => ephemeral(command.setName('resume').setDescription('Resume webchat')))
     .addSubcommand(command => ephemeral(command.setName('ban').setDescription('Block a guest network until unbanned; shared networks affect others')
       .addBooleanOption(option => option.setName('confirm').setDescription('Confirm that other people sharing this network may lose access').setRequired(true))
-      .addChannelOption(option => option.setName('thread').setDescription('Guest support/staff thread; defaults to this thread').addChannelTypes(ChannelType.PrivateThread))))
+      .addChannelOption(option => option.setName('thread').setDescription('Guest support/staff thread; defaults to this thread').addChannelTypes(ChannelType.PrivateThread))
+      .addStringOption(option => option.setName('reason').setDescription('Why? Shown to staff in /webchat bans').setMaxLength(500))))
     .addSubcommand(command => ephemeral(command.setName('bans').setDescription('List the latest 10 active network ban IDs')))
     .addSubcommand(command => ephemeral(command.setName('unban').setDescription('Remove a network ban by its ID')
       .addStringOption(option => option.setName('id').setDescription('Ban ID from /webchat bans').setRequired(true)))),

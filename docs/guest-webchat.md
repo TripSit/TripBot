@@ -55,9 +55,16 @@ production migration were not performed as part of implementation.
   revoked cookie is rejected instead of silently replacing the identity. An explicit
   `{ "restart": true }` can replace a missing/expired cookie record, an archived or ended request,
   or a request that never finished opening.
-  Ended requests get a new session and must submit a fresh intake; the previous
-  ticket remains on its original deletion schedule. Network bans and new-request
-  pause mode still apply. Active sessions
+  A conversation that ended (the guest pressed “I’m good now!”, or the schedule
+  archived it) is picked back up while its support thread still exists, as for
+  Discord members who ask for help again: the same thread is unarchived and
+  unlocked, the ticket reopens with a fresh archive and deletion clock (and the
+  session's expiry with it), TripBot greets the guest in the thread, and the team
+  is told where it coordinates, with a ping if the guest was away more than five
+  minutes. The answer is then the open conversation, not `NEW`. Only when there's
+  no thread left (or the reopen can't be done) does an ended request get a new
+  session and a fresh intake; the previous ticket remains on its original
+  deletion schedule. Network bans and new-request pause mode still apply. Active sessions
   are resumed and support-team revocations cannot be bypassed with this option.
 - `GET /api/v2/webchat/session` resumes the current ticket and returns a bounded
   snapshot of its latest 100 messages, excluding TripBot’s setup/welcome messages.
@@ -79,8 +86,22 @@ production migration were not performed as part of implementation.
   `requestId`. Discord delivery is via a dedicated parent-channel incoming
   webhook, targeting only the stored thread. Mentions and link previews are
   disabled, so a guest's links never unfurl images in front of volunteers.
+  Guests can only send text: the webhook never sends files or embeds, and the
+  conversation never shows pictures on a guest's message.
+- `GET /api/v2/webchat/media/<message ID>/<index>` serves a picture a volunteer
+  shared: an image attachment (PNG, JPEG, GIF or WebP; never SVG), or the
+  picture or GIF Discord previews for a posted image link, whose link is then
+  left out of the message text. Messages list these as `media` (kind, name and
+  size only). TripBot reads the message from the guest's own thread again and
+  fetches the file itself, only from Discord's CDN and media proxy, without
+  following redirects and up to 8 MB, so the guest's browser never connects to
+  Discord and Discord's expiring links don't matter. Files are served inert
+  (`nosniff`, a sandboxing CSP) and cached privately for an hour, with their own
+  per-session limit of 120 a minute.
 - `POST /api/v2/webchat/resolve` is the guest's “I’m good now!”. It closes the
-  ticket and blocks guest sending before archiving/locking in Discord. A failed
+  ticket and blocks guest sending before archiving/locking in Discord. As for a
+  Discord member, TripBot posts “<name> (web guest) has indicated that they no
+  longer need help!” in the thread and where the team coordinates. A failed
   Discord operation can be retried.
 - `GET /api/v2/webchat/privacy` returns guest-visible session data and the latest
   conversation snapshot without access secrets or internal routing IDs.
@@ -152,8 +173,9 @@ or intake content goes to database fields, application logs, analytics, or AI.
 Privacy disclosure is included in `/privacy`, README, and the webchat interface.
 Confirm published privacy-policy text matches before public rollout.
 
-The first version is plain text, with a placeholder for Discord attachments.
-No attachments, reactions, DMs, voice, cross-device recovery, or other channels.
+Volunteers' images and GIFs are shown (see `/media` above); other attachments
+show a placeholder. Guests send text only. No reactions, DMs, voice,
+cross-device recovery, or other channels.
 Clearing cookies loses access. Discord account bans do not identify anonymous
 visitors; session revocation and IP/session limits are the available controls.
 Rate-limit/cache state is process-local: use a single API/bot process for this
@@ -204,15 +226,21 @@ Guest intake is one pinned embed with “What they've taken” and “Their issu
 Run `/webchat` in the configured support guild with **Ban Members** permission. Membership and permissions are fetched
 fresh for each action. Replies are private unless `ephemeral:False` is explicitly selected.
 
+The pinned request at the top of each guest support thread has a **Ban from webchat** button for tripsitters and
+anyone with Ban Members (not Helpers). It asks why in a form, then does what `/webchat ban` does: bans the network,
+revokes the session and closes the conversation. The reason is kept with the ban and posted, with the ban ID and who
+banned, where the team coordinates. A guest session with no network on record is revoked instead (that browser only).
+Requests opened before this button existed don't have it; use `/webchat ban` there.
+
 - `/webchat status` shows the current mode and active ban count.
 - `/webchat pause mode:NEW_REQUESTS_PAUSED` stops new intakes and sessions while existing conversations continue.
 - `/webchat pause mode:ALL_PAUSED` stops guest reads and messaging as well as new requests.
 - `/webchat resume` reopens webchat. Pause mode survives bot restarts.
-- `/webchat ban confirm:True thread:<private support or staff thread>` blocks the network captured by that guest
+- `/webchat ban confirm:True thread:<private support or staff thread> reason:<why>` blocks the network captured by that guest
   session and closes the conversation. Omit `thread` when running inside that guest's support/staff thread. The
   confirmation acknowledges that other people sharing the network can also be blocked. A failed Discord closure
   does not roll back a committed network ban. Existing **Block guest** buttons only revoke that browser session.
-- `/webchat bans` lists the latest ten active ban IDs and creation dates, never IPs or network hashes.
+- `/webchat bans` lists the latest ten active ban IDs, creation dates and reasons, never IPs or network hashes.
 - `/webchat unban id:<ban UUID>` deletes that ban. Closed conversations remain closed; a visitor may delete their
   old conversation and start again after an unban. Use the saved ID from the ban response for older bans.
 
@@ -227,8 +255,9 @@ public access to the backend. Verify the real client address and forged-header r
 Node's [SocketAddress parser](https://nodejs.org/docs/latest-v22.x/api/net.html#socketaddressparseinput) canonicalizes
 validated IP addresses; IPv4-mapped IPv6 matches IPv4, and IPv6 interface addresses share a /64 ban.
 
-The moderation database stores only a keyed, guild-scoped network hash, actor Discord ID and creation time for active
-bans. Session network bindings follow normal ticket retention; a guest deleting their conversation does not remove
+The moderation database stores only a keyed, guild-scoped network hash, actor Discord ID, the staff-written reason
+and creation time for active bans (`20261211180000_webchat_ban_reason` adds the reason).
+Reasons are for staff: write why, not what the guest said. Session network bindings follow normal ticket retention; a guest deleting their conversation does not remove
 the binding, so moderators can still ban an abusive network afterwards. Bans are separate, pseudonymous moderation
 records, retained until removed; browser storage clearing and conversation deletion do not lift them. Privacy access,
 conversation deletion and ending a conversation remain available while restricted. The browser shows support resources

@@ -1,6 +1,6 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import {
-  afterEach, beforeEach, expect, it, vi,
+  afterEach, beforeEach, describe, expect, it, vi,
 } from 'vitest';
 import express from 'express';
 import supertest from 'supertest';
@@ -9,7 +9,7 @@ import { WebchatError } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
 const mocks = vi.hoisted(() => ({
-  stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(), ready: vi.fn(), discard: vi.fn(),
+  stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(), ready: vi.fn(), discard: vi.fn(), reopen: vi.fn(), media: vi.fn(),
 }));
 vi.mock('./v2/webchat/webchat.service', () => ({
   WebchatError: class extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } },
@@ -23,6 +23,8 @@ vi.mock('./v2/webchat/webchat.service', () => ({
   deleteGuestData: mocks.remove,
   supportReady: mocks.ready,
   discardFailedRequest: mocks.discard,
+  reopenGuestTicket: mocks.reopen,
+  guestMedia: mocks.media,
   UNAVAILABLE: 'Guest chat can’t open new conversations right now.',
 }));
 vi.mock('./v2/webchat/webchat.moderation', () => ({
@@ -36,6 +38,8 @@ let guest: { id: string; started_at?: Date };
 let app: express.Express;
 beforeEach(() => {
   counter += 1;
+  // Each test starts a fresh rate-limit window, so the per-network budgets don't carry from test to test.
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + counter * 2 * 60 * 60 * 1000 });
   vi.stubGlobal('env', { ...env, DISCORD_GUILD_ID: 'guild' });
   mocks.network.mockReturnValue('network-key'); mocks.access.mockResolvedValue(null);
   mocks.bind.mockImplementation(async value => value);
@@ -48,9 +52,10 @@ beforeEach(() => {
   mocks.send.mockResolvedValue({ messageId: '1', uncertain: false });
   mocks.ready.mockReset(); mocks.ready.mockResolvedValue(true);
   mocks.start.mockReset(); mocks.discard.mockReset();
+  mocks.reopen.mockReset(); mocks.reopen.mockResolvedValue(false); mocks.media.mockReset();
   app = express(); app.use(express.json()); app.use('/chat', router);
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 const get = () => supertest(app).get('/chat/session').set('Cookie', `tripsit-webchat=${secret}`);
 const post = (route: string) => supertest(app).post(`/chat/${route}`).set('Origin', origin).set('Cookie', `tripsit-webchat=${secret}`);
 
@@ -245,6 +250,26 @@ it('rotates an archived session into fresh intake without reusing its ticket', a
   expect(mocks.discard).toHaveBeenCalledWith(guest);
   expect(mocks.discard.mock.invocationCallOrder[0]).toBeLessThan(mocks.newSession.mock.invocationCallOrder[0]);
 });
+it('picks an ended conversation back up when the guest asks for help again, instead of starting another', async () => {
+  Object.assign(guest, { started_at: new Date() });
+  mocks.reopen.mockResolvedValue(true);
+  mocks.canRestart.mockResolvedValue(true);
+  const result = await post('session').send({ restart: true }).expect(200);
+  expect(result.body.status).toBe('OPEN');
+  expect(mocks.reopen).toHaveBeenCalledWith(guest);
+  expect(mocks.state).toHaveBeenCalledWith(guest);
+  // Same session and cookie: nothing new is created.
+  expect(result.headers['set-cookie']).toBeUndefined();
+  expect(mocks.canRestart).not.toHaveBeenCalled();
+  expect(mocks.newSession).not.toHaveBeenCalled();
+  expect(mocks.discard).not.toHaveBeenCalled();
+});
+it('only tries to reopen for a restart of a conversation that started', async () => {
+  await post('session').send({ restart: true }).expect(200);
+  Object.assign(guest, { started_at: new Date() });
+  await post('session').send({}).expect(200);
+  expect(mocks.reopen).not.toHaveBeenCalled();
+});
 it.each(['PAUSED', 'BLOCKED'])('applies new-request protection to an archived restart: %s', async status => {
   Object.assign(guest, { started_at: new Date() });
   mocks.access.mockResolvedValue({ status, notice: 'Restricted' });
@@ -296,4 +321,28 @@ it('creates the session with a visitor\'s first request, so an older website kee
     .expect(400);
   await post('request').send(intake).expect(401);
   expect(mocks.newSession).toHaveBeenCalledTimes(1);
+});
+
+describe('pictures volunteers share', () => {
+  const media = (path: string) => supertest(app).get(`/chat/media/${path}`).set('Cookie', `tripsit-webchat=${secret}`);
+  it('serves them from TripBot as inert, privately cached files', async () => {
+    mocks.media.mockResolvedValue({ type: 'image/png', body: Buffer.from('png') });
+    const result = await media('123456789012345678/1').expect(200);
+    expect(mocks.media).toHaveBeenCalledWith(guest, '123456789012345678', 1);
+    expect(result.headers['content-type']).toBe('image/png');
+    expect(result.headers['cache-control']).toBe('private, max-age=3600');
+    expect(result.headers['x-content-type-options']).toBe('nosniff');
+    expect(result.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+    expect(result.body).toEqual(Buffer.from('png'));
+  });
+  it('passes on only a single-digit index', async () => {
+    mocks.media.mockRejectedValue(new WebchatError(404, 'This image isn’t available.'));
+    expect((await media('123456789012345678/12').expect(404)).body).toEqual({ error: 'This image isn’t available.' });
+    expect(mocks.media).toHaveBeenCalledWith(guest, '123456789012345678', -1);
+  });
+  it('needs the guest’s session', async () => {
+    mocks.session.mockResolvedValue(null);
+    await supertest(app).get('/chat/media/123456789012345678/0').expect(401);
+    expect(mocks.media).not.toHaveBeenCalled();
+  });
 });

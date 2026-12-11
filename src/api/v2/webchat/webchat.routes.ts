@@ -4,6 +4,7 @@ import type { GuestBrowserContext } from '../../../discord/utils/tripsitme';
 import {
   GuestSession, UNAVAILABLE, WebchatError, guestState, newGuestSession, sessionFromSecret,
   startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession, supportReady, discardFailedRequest,
+  reopenGuestTicket, guestMedia,
 } from './webchat.service';
 
 import { networkKey, guestAccess, bindGuestNetwork } from './webchat.moderation';
@@ -52,6 +53,8 @@ const limit = (max: number, windowMs = 60000, session = false) => RateLimit({
 const createLimit = limit(10, 60 * 60 * 1000);
 const writeLimit = limit(20, 60000, true);
 const readLimit = limit(40, 60000, true);
+// Pictures in a conversation load together, and the browser keeps them, so they have their own budget.
+const mediaLimit = limit(120, 60000, true);
 const preAuthLimit = limit(120);
 const wrap = (handler: RequestHandler): RequestHandler => async (req, res, next) => {
   try { await handler(req, res, next); } catch (error) {
@@ -93,7 +96,8 @@ router.use(wrap(async (req, res, next) => {
 router.use((req, res, next) => {
   if (!res.locals.guest) { preAuthLimit(req, res, next); return; }
   // Apply budgets before restricted-state responses too, so a paused/blocked cookie cannot flood database reads.
-  if (req.method === 'GET') readLimit(req, res, next);
+  if (req.method === 'GET' && req.path.startsWith('/media/')) mediaLimit(req, res, next);
+  else if (req.method === 'GET') readLimit(req, res, next);
   else writeLimit(req, res, next);
 });
 router.use(wrap(async (req, res, next) => {
@@ -116,6 +120,10 @@ router.post('/session', createLimit, wrap(async (req, res) => {
   const previous = res.locals.guest as GuestSession | null;
   let session = previous;
   const previousCookie = sessionCookie(req);
+  // Asking for help again after a conversation ended picks the same support thread back up while it still exists.
+  if (session?.started_at && req.body?.restart === true && await reopenGuestTicket(session)) {
+    res.json(await guestState(session)); return;
+  }
   if (session?.started_at && req.body?.restart === true && previousCookie && await canRestartGuestSession(previousCookie)) session = null;
   if (!session) {
     if (previousCookie && (req.body?.restart !== true || !await canRestartGuestSession(previousCookie))) {
@@ -149,6 +157,19 @@ router.get('/events', wrap(async (req, res) => {
 }));
 router.get('/session', wrap(async (_req, res) => {
   res.json(await withAvailability(await guestState(res.locals.guest)));
+}));
+router.get('/media/:messageId/:index', wrap(async (req, res) => {
+  const { messageId, index } = req.params;
+  const media = await guestMedia(res.locals.guest, String(messageId), /^\d$/.test(String(index)) ? Number(index) : -1);
+  res.set({
+    'Content-Type': media.type,
+    'Cache-Control': 'private, max-age=3600',
+    'Content-Disposition': 'inline',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  });
+  res.send(media.body);
 }));
 router.post('/request', wrap(async (req, res) => {
   const { displayName, triage, intro } = req.body ?? {};
