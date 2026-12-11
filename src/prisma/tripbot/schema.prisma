@@ -688,10 +688,12 @@ enum webchat_mode {
 }
 
 model webchat_controls {
-  guild_id   String       @id
-  mode       webchat_mode @default(OPEN)
-  updated_by String?
-  updated_at DateTime     @updatedAt @db.Timestamptz(6)
+  guild_id     String       @id
+  mode         webchat_mode @default(OPEN)
+  /// A timed pause ends by itself at this time. Null: until someone resumes webchat.
+  paused_until DateTime?    @db.Timestamptz(6)
+  updated_by   String?
+  updated_at   DateTime     @updatedAt @db.Timestamptz(6)
 }
 
 model webchat_bans {

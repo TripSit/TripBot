@@ -419,18 +419,31 @@ it('creates guest support through the shared helper flow, alerts only configured
     content: string; embeds: { toJSON: () => { description: string } }[]; flags: unknown[]; components: { toJSON: () => unknown }[];
   };
   expect(welcome.content).toBe('<@&team-role> <@&helper-role>');
-  // The pinned request at the top of the thread carries the ban control.
-  expect(welcome.components.map(row => row.toJSON())).toEqual([{
+  // The pinned request at the top of the thread carries the ban and pause controls.
+  const moderation = {
     type: 1,
-    components: [{
-      type: 2, custom_id: 'webchatBan~web:session', label: 'Ban from webchat', style: 4,
-    }],
-  }]);
+    components: [
+      {
+        type: 2, custom_id: 'webchatBan~web:session', label: 'Ban from webchat', style: 4,
+      },
+      {
+        type: 2, custom_id: 'webchatPause~web:session', label: 'Pause webchat', style: 2,
+      },
+    ],
+  };
+  expect(welcome.components.map(row => row.toJSON())).toEqual([moderation]);
   expect(welcome.embeds[0].toJSON().description).toBe("**What they've taken**\nSynthetic substance intake\n\n**Their issue**\nSynthetic private situation");
   expect(welcome.flags).toEqual([]);
   expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({ content: '<@&team-role> <@&helper-role>', allowedMentions: { parse: [], roles: ['team-role', 'helper-role'] } }));
-  const announcement = meta.send.mock.calls[0][0] as never as { embeds: { toJSON: () => { description: string } }[] };
+  const announcement = meta.send.mock.calls[0][0] as never as {
+    embeds: { toJSON: () => { description: string } }[]; components: { toJSON: () => { components: { custom_id: string }[] } }[];
+  };
   expect(announcement.embeds[0].toJSON().description).not.toContain('Synthetic private situation');
+  // The team's announcement has them too, under the usual controls.
+  expect(announcement.components.map(row => row.toJSON().components.map(button => button.custom_id))).toEqual([
+    ['tripsitmeOwned~web:session', 'tripsitmeTeamClose~web:session', 'tripsitmeMeta~web:session', 'tripsitmeBackup~web:session', 'webchatBlock~web:session'],
+    ['webchatBan~web:session', 'webchatPause~web:session'],
+  ]);
   expect(dbMock.users.upsert).not.toHaveBeenCalled();
   expect(dbMock.user_tickets.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ first_message_id: 'announcement' }) }));
 });
