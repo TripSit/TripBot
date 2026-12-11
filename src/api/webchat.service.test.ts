@@ -451,6 +451,10 @@ it('keeps a team-resolved conversation open for the guest, as for Discord member
     Object.assign(ticket, args.data); return ticket;
   }) as never);
   thread.client = { channels: { fetch: vi.fn(async () => null) } };
+  let sessionExpiry = new Date(0);
+  dbMock.webchat_sessions.update.mockImplementation((async (args: { data: { expires_at: Date } }) => {
+    sessionExpiry = args.data.expires_at; return current;
+  }) as never);
   // Opened a while ago: without a fresh clock it would archive a minute after being resolved.
   ticket.archived_at = new Date(Date.now() + 60000);
   await teamResolveGuest(current);
@@ -460,7 +464,6 @@ it('keeps a team-resolved conversation open for the guest, as for Discord member
   });
   expect(Math.abs(ticket.archived_at.getTime() - expiry.archivedAt.getTime())).toBeLessThan(5000);
   expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith({ where: { id }, data: { expires_at: expect.any(Date) } });
-  const sessionExpiry = (dbMock.webchat_sessions.update.mock.calls.at(-1)?.[0] as { data: { expires_at: Date } }).data.expires_at;
   expect(Math.abs(sessionExpiry.getTime() - expiry.deletedAt.getTime())).toBeLessThan(5000);
   expect(thread.send).toHaveBeenCalledWith({ content: TEAM_RESOLVED_MESSAGE, allowedMentions: { parse: [] } });
   expect(thread.edit).not.toHaveBeenCalled();
