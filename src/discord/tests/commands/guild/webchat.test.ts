@@ -79,9 +79,13 @@ it('requires explicit shared-network confirmation before a ban', async () => {
 });
 it.each([undefined, { id: 'chosen-thread' }])('bans the selected/current thread network and closes its conversation', async thread => {
   const i = setup('ban', { confirm: true, thread }); await dWebchat.execute(i as never);
-  expect(mocks.ban).toHaveBeenCalledWith(thread?.id ?? 'support', 'mod');
+  expect(mocks.ban).toHaveBeenCalledWith(thread?.id ?? 'support', 'mod', undefined);
   expect(mocks.resolve).toHaveBeenCalledWith({ id: 'guest' });
   expect(i.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining(id) }));
+});
+it('records the reason a moderator gives for a ban', async () => {
+  const i = setup('ban', { confirm: true, reason: 'Spamming the form' }); await dWebchat.execute(i as never);
+  expect(mocks.ban).toHaveBeenCalledWith('support', 'mod', 'Spamming the form');
 });
 it('reports a committed ban accurately even if Discord closure fails', async () => {
   mocks.resolve.mockRejectedValue(new Error('offline'));
@@ -91,10 +95,20 @@ it('reports a committed ban accurately even if Discord closure fails', async () 
 it('lists only limited scoped ban IDs and dates, never network keys or intake', async () => {
   const i = setup('bans'); await dWebchat.execute(i as never);
   expect(i.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: 'There are no active network bans.' }));
-  dbMock.webchat_bans.findMany.mockResolvedValue([{ id, created_at: new Date('2026-12-10T00:00:00Z'), network_key: 'secret' }] as never);
+  dbMock.webchat_bans.findMany.mockResolvedValue([
+    {
+      id, created_at: new Date('2026-12-10T00:00:00Z'), network_key: 'secret', reason: 'Spam',
+    },
+    {
+      id, created_at: new Date('2026-12-09T00:00:00Z'), network_key: 'secret', reason: null,
+    },
+  ] as never);
   await dWebchat.execute(i as never);
   expect(dbMock.webchat_bans.findMany).toHaveBeenCalledWith({ where: { guild_id: 'guild' }, orderBy: { created_at: 'desc' }, take: 10 });
-  expect(i.editReply).toHaveBeenLastCalledWith({ content: `Latest 10 network bans (ID · date UTC):\n${id} · 2026-12-10T00:00:00.000Z`, allowedMentions: { parse: [] } });
+  expect(i.editReply).toHaveBeenLastCalledWith({
+    content: `Latest 10 network bans (ID · date UTC · reason):\n${id} · 2026-12-10T00:00:00.000Z · Spam\n${id} · 2026-12-09T00:00:00.000Z`,
+    allowedMentions: { parse: [] },
+  });
 });
 it.each([0, 1])('removes only a scoped ban and reports count=%s', async count => {
   dbMock.webchat_bans.deleteMany.mockResolvedValue({ count }); const i = setup('unban', { id });

@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import {
-  networkKey, guestAccess, bindGuestNetwork, banGuestNetwork, setWebchatMode, webchatMode,
+  networkKey, guestAccess, bindGuestNetwork, banGuestNetwork, banGuestSession, setWebchatMode, webchatMode,
 } from './v2/webchat/webchat.moderation';
 import { GuestSession } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
@@ -87,9 +87,22 @@ it('creates an idempotent ban from a scoped support or staff thread without reta
   });
   expect(dbMock.webchat_bans.upsert).toHaveBeenCalledWith({
     where: { guild_id_network_key: { guild_id: 'guild', network_key: 'original' } },
-    create: { guild_id: 'guild', network_key: 'original', created_by: 'mod' },
+    create: {
+      guild_id: 'guild', network_key: 'original', created_by: 'mod', reason: null,
+    },
     update: {},
   });
+});
+it('keeps the reason given for a ban, trimmed', async () => {
+  dbMock.webchat_bans.upsert.mockResolvedValue({ id: 'ban' } as never);
+  await banGuestSession(session as never, 'tripsitter', '  Spamming the form  ');
+  expect(dbMock.webchat_bans.upsert).toHaveBeenCalledWith(expect.objectContaining({
+    create: {
+      guild_id: 'guild', network_key: 'original', created_by: 'tripsitter', reason: 'Spamming the form',
+    },
+    // A network that's already banned keeps its first reason.
+    update: {},
+  }));
 });
 it.each([null, { ...session, network_key: null }])('does not invent a network ban for a missing or legacy target', async value => {
   dbMock.webchat_sessions.findFirst.mockResolvedValue(value);

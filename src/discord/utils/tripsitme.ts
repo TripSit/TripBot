@@ -286,6 +286,14 @@ export function tripsitterButtons(
   return row;
 }
 
+/** On the pinned request at the top of a guest's support thread, so spam can be stopped where it's seen. */
+export function guestModerationButtons(targetId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder()
+    .setCustomId(`webchatBan~${targetId}`)
+    .setLabel('Ban from webchat')
+    .setStyle(ButtonStyle.Danger));
+}
+
 /** Posts the "is receiving help" note in the meta channel. Returns false when permissions block the post. */
 async function notifyOwnedInMeta(
   guild: Guild,
@@ -1257,7 +1265,7 @@ export async function createTripSitThread(
       content: guestTeamIds.map(id => `<@&${id}>`).join(' '),
       embeds: [guestIntakeEmbed(triage, intro, request.browserContext)],
     } : { content: firstMessage }),
-    components: subject.guest ? [] : [row],
+    components: [subject.guest ? guestModerationButtons(subject.buttonId) : row],
     allowedMentions: {
       // parse: showMentions,
       parse: subject.guest ? [] : ['users', 'roles'] as MessageMentionTypes[],

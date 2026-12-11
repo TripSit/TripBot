@@ -415,8 +415,17 @@ it('creates guest support through the shared helper flow, alerts only configured
   );
   expect(parent.threads.create).toHaveBeenCalledWith(expect.objectContaining({ type: 12, invitable: false }));
   expect(thread.send).toHaveBeenCalledTimes(1);
-  const welcome = thread.send.mock.calls[0][0] as unknown as { content: string; embeds: { toJSON: () => { description: string } }[]; flags: unknown[] };
+  const welcome = thread.send.mock.calls[0][0] as unknown as {
+    content: string; embeds: { toJSON: () => { description: string } }[]; flags: unknown[]; components: { toJSON: () => unknown }[];
+  };
   expect(welcome.content).toBe('<@&team-role> <@&helper-role>');
+  // The pinned request at the top of the thread carries the ban control.
+  expect(welcome.components.map(row => row.toJSON())).toEqual([{
+    type: 1,
+    components: [{
+      type: 2, custom_id: 'webchatBan~web:session', label: 'Ban from webchat', style: 4,
+    }],
+  }]);
   expect(welcome.embeds[0].toJSON().description).toBe("**What they've taken**\nSynthetic substance intake\n\n**Their issue**\nSynthetic private situation");
   expect(welcome.flags).toEqual([]);
   expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({ content: '<@&team-role> <@&helper-role>', allowedMentions: { parse: [], roles: ['team-role', 'helper-role'] } }));

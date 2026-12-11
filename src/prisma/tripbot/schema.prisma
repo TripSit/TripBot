@@ -699,6 +699,7 @@ model webchat_bans {
   guild_id    String
   network_key String
   created_by  String?
+  reason      String?
   created_at  DateTime @default(now()) @db.Timestamptz(6)
 
   @@unique([guild_id, network_key])

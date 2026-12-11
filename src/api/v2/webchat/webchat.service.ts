@@ -9,6 +9,7 @@ import {
   createTripSitThread, GuestBrowserContext, GUEST_INTAKE_TITLE, GUEST_INTAKE_FOOTER, GUEST_TAKEN_LABEL, GUEST_ISSUE_LABEL,
 } from '../../../discord/utils/tripsitme';
 import { retagTicketChannelName, setTicketChannelName } from '../../../discord/utils/ticketIcons';
+import { tripSitReminderState } from '../../../discord/utils/tripsitResponseReminder';
 
 import { notifyGuestChange } from './webchat.events';
 
@@ -31,8 +32,12 @@ export class WebchatError extends Error {
 }
 export const hashSecret = (value: string): string => createHash('sha256').update(value).digest('hex');
 export const guestLabel = (name: string): string => `${escapeMarkdown(name).replace(/@/g, '@\u200b')} (web guest)`;
+/** Posted in the support thread, and told to the team, when the guest presses "I'm good now!". */
+export const guestDoneMessage = (name: string): string => `${guestLabel(name)} has indicated that they no longer need help!`;
 export type GuestSession = webchat_sessions;
-export type ChatMessage = { id: string; author: string; text: string; at: string; guest: boolean };
+/** An image or GIF a volunteer shared. The website loads it through TripBot (see guestMedia), never from Discord. */
+export type ChatMedia = { kind: 'image' | 'video'; name: string; width: number | null; height: number | null };
+export type ChatMessage = { id: string; author: string; text: string; at: string; guest: boolean; media?: ChatMedia[] };
 // Bounded, short-lived display cache only. Discord remains the transcript store.
 export type GuestIntake = { triage: string; intro: string; sharedContext?: { requestNumber: string; localTime: string } };
 type GuestConversation = { messages: ChatMessage[]; intake: GuestIntake | null };
@@ -308,6 +313,31 @@ export async function sendGuestMessage(session: GuestSession, requestId: string,
   });
 }
 
+/**
+ * Tells the team about the guest where they coordinate: the staff discussion thread, or else the coordination
+ * channel, in reply to the ticket's announcement. `roles` are pinged.
+ */
+export async function noteToStaff(guildId: string, ticket: user_tickets, content: string, roles: string[] = []): Promise<void> {
+  const config = await getOrCreateGuild(guildId);
+  const target = ticket.meta_thread_id ?? config.channel_tripsitmeta;
+  if (!target) return;
+  try {
+    const channel = await discordClient.channels.fetch(target);
+    if (!channel || channel.isDMBased() || !channel.isSendable() || channel.guildId !== guildId) return;
+    const reply = !ticket.meta_thread_id && ticket.first_message_id
+      ? { reply: { messageReference: ticket.first_message_id, failIfNotExists: false } }
+      : {};
+    await channel.send({
+      content: [...roles.map(id => `<@&${id}>`), content].join(' '),
+      allowedMentions: roles.length ? { parse: [], roles } : { parse: [] },
+      ...reply,
+    });
+  } catch {
+    // The note is a courtesy; it must not stop what the guest asked for.
+    log.error(F, 'Could not post a webchat note for the team.');
+  }
+}
+
 /** Ends the conversation: the guest's "I'm good now!", or the team's Block guest with `revoke`. */
 export async function resolveGuest(session: GuestSession, revoke = false): Promise<void> {
   await withGuestLock(session.id, async () => {
@@ -322,7 +352,10 @@ export async function resolveGuest(session: GuestSession, revoke = false): Promi
     if (revoke) await db.webchat_sessions.update({ where: { id: session.id }, data: { revoked_at: new Date() } });
     notifyGuestChange(thread.id);
     if (!alreadyClosed && !revoke) {
-      await thread.send({ content: 'This webchat conversation has ended.', allowedMentions: { parse: [] } });
+      // As for a Discord member's "I'm good", in the thread and where the team coordinates.
+      const done = guestDoneMessage(session.display_name ?? 'Visitor');
+      await thread.send({ content: done, allowedMentions: { parse: [] } });
+      await noteToStaff(session.guild_id, ticket, done);
     }
     // Revocation must not wait on Discord's slow thread-rename bucket.
     if (!revoke) await setTicketChannelName(thread, retagTicketChannelName(thread.name, 'closed'));
@@ -351,21 +384,6 @@ export async function teamResolveGuest(session: GuestSession): Promise<void> {
     await setTicketChannelName(thread, retagTicketChannelName(thread.name, 'resolved'));
     invalidateSnapshot(thread.id);
   });
-}
-
-export function visibleMessage(message: Message): ChatMessage | null {
-  if (message.system) return null;
-  const guest = Boolean(message.webhookId);
-  // Webhooks are filtered against the dedicated webhook in guestMessages below.
-  const text = message.cleanContent || (message.attachments.size ? '[An attachment was shared in Discord. Attachments are not shown here.]' : '');
-  if (!text) return null;
-  return {
-    id: message.id,
-    author: guest ? message.author.username : message.member?.displayName ?? message.author.displayName,
-    text,
-    at: message.createdAt.toISOString(),
-    guest,
-  };
 }
 
 function guestIntakeCard(message: Message) {
@@ -414,6 +432,115 @@ function welcomeIntake(message: Message, session: GuestSession): GuestIntake | n
   // Discord's escaped markdown is plain text in webchat; undo only its escape characters.
   const triage = plainIntake(message.content.slice(taken + takenLabel.length, issue));
   return { triage: triage === '*No info given*' ? '' : triage, intro: plainIntake(message.content.slice(issue + issueLabel.length, end)) };
+}
+
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const MEDIA_TYPES = new Set([...IMAGE_TYPES, 'video/mp4']);
+// Discord's attachment CDN and media proxy. Nothing else is ever fetched for a guest.
+const MEDIA_HOST = /^(?:cdn\.discordapp\.com|media\.discordapp\.net|images-ext-\d+\.discordapp\.net)$/;
+const MEDIA_LIMIT = 8 * 1024 * 1024;
+const NOT_SHOWN = '[An attachment was shared in Discord. Attachments are not shown here.]';
+type MediaSource = ChatMedia & { url: string; link?: string };
+const mediaType = (value: string | null | undefined) => (value ?? '').split(';')[0].trim().toLowerCase();
+
+/**
+ * What a volunteer's message shows as pictures: image attachments, and the picture or GIF Discord previews
+ * for a posted image link. A guest's message never shows any: guests can only send text.
+ */
+export function messageMedia(message: Message): MediaSource[] {
+  if (message.webhookId) return [];
+  const attachments: MediaSource[] = [...message.attachments.values()]
+    .filter(attachment => IMAGE_TYPES.has(mediaType(attachment.contentType)))
+    .map(attachment => ({
+      kind: 'image', name: attachment.name, width: attachment.width, height: attachment.height, url: attachment.url,
+    }));
+  const previews = message.embeds.flatMap((embed): MediaSource[] => {
+    const link = embed.url ?? undefined;
+    const { video } = embed;
+    if (embed.data.type === 'gifv' && video?.proxyURL) {
+      return [{
+        kind: 'video', name: 'GIF', width: video.width ?? null, height: video.height ?? null, url: video.proxyURL, link,
+      }];
+    }
+    const picture = embed.data.type === 'image' ? embed.thumbnail ?? embed.image : null;
+    if (!picture?.proxyURL) return [];
+    return [{
+      kind: 'image', name: 'Image', width: picture.width ?? null, height: picture.height ?? null, url: picture.proxyURL, link,
+    }];
+  });
+  return [...attachments, ...previews].slice(0, 10);
+}
+
+export function visibleMessage(message: Message): ChatMessage | null {
+  if (message.system) return null;
+  const guest = Boolean(message.webhookId);
+  const sources = messageMedia(message);
+  // A link that shows as a picture isn't repeated as a link.
+  let text = message.cleanContent;
+  sources.forEach(source => { if (source.link) text = text.split(source.link).join(''); });
+  text = text.trim();
+  if (message.attachments.size > sources.filter(source => !source.link).length) text = text ? `${text}\n${NOT_SHOWN}` : NOT_SHOWN;
+  if (!text && !sources.length) return null;
+  return {
+    id: message.id,
+    // Webhooks are filtered against the dedicated webhook in guestMessages below.
+    author: guest ? message.author.username : message.member?.displayName ?? message.author.displayName,
+    text,
+    at: message.createdAt.toISOString(),
+    guest,
+    ...(sources.length ? {
+      media: sources.map(({
+        kind, name, width, height,
+      }) => ({
+        kind, name, width, height,
+      })),
+    } : {}),
+  };
+}
+
+async function readLimited(body: ReadableStream<Uint8Array>): Promise<Buffer> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const next = async (): Promise<Buffer> => {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks);
+    size += value.byteLength;
+    if (size > MEDIA_LIMIT) {
+      await reader.cancel();
+      throw new WebchatError(413, 'This image is too large to show here.');
+    }
+    chunks.push(value);
+    return next();
+  };
+  return next();
+}
+
+/**
+ * A picture from a volunteer's message in the guest's own conversation, fetched by TripBot so the guest's
+ * browser never connects to Discord. Discord's links also expire, so the message is read again each time.
+ */
+export async function guestMedia(session: GuestSession, messageId: string, index: number): Promise<{ type: string; body: Buffer }> {
+  const notFound = new WebchatError(404, 'This image isn’t available.');
+  if (!/^\d{17,20}$/.test(messageId) || !Number.isInteger(index) || index < 0 || index > 9) throw notFound;
+  const thread = await guestThread(session);
+  const message = await thread.messages.fetch({ message: messageId, cache: false }).catch(() => null);
+  if (!message || message.system || isGuestSetup(message, session)) throw notFound;
+  const source = messageMedia(message)[index];
+  const url = source && URL.canParse(source.url) ? new URL(source.url) : null;
+  if (!url || url.protocol !== 'https:' || !MEDIA_HOST.test(url.hostname)) throw notFound;
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) }).catch(() => null);
+  if (!response?.ok || !response.body) throw new WebchatError(502, 'This image couldn’t be loaded.');
+  const type = mediaType(response.headers.get('content-type'));
+  if (!MEDIA_TYPES.has(type)) {
+    await response.body.cancel();
+    throw notFound;
+  }
+  if (Number(response.headers.get('content-length')) > MEDIA_LIMIT) {
+    await response.body.cancel();
+    throw new WebchatError(413, 'This image is too large to show here.');
+  }
+  return { type, body: await readLimited(response.body) };
 }
 
 export async function guestMessages(session: GuestSession): Promise<GuestConversation> {
@@ -508,26 +635,49 @@ export async function discardFailedRequest(session: GuestSession): Promise<void>
   });
 }
 
-/** Tells staff, beside the records they keep, that the guest deleted the conversation. */
-async function noteGuestDeletion(guildId: string, ticket: user_tickets): Promise<void> {
-  const config = await getOrCreateGuild(guildId);
-  const target = ticket.meta_thread_id ?? config.channel_tripsitmeta;
-  if (!target) return;
-  try {
-    const channel = await discordClient.channels.fetch(target);
-    if (!channel || channel.isDMBased() || !channel.isSendable() || channel.guildId !== guildId) return;
-    const reply = !ticket.meta_thread_id && ticket.first_message_id
-      ? { reply: { messageReference: ticket.first_message_id, failIfNotExists: false } }
-      : {};
-    await channel.send({
-      content: 'The web guest deleted their support conversation. Staff notes about it are kept for moderation and removed on the normal ticket schedule.',
-      allowedMentions: { parse: [] },
-      ...reply,
+// As for Discord members, the team is pinged again when a guest comes back after more than a few minutes.
+const QUIET_RETURN = 5 * 60 * 1000;
+
+/** The guest's ticket, if their conversation ended (they closed it, or it was archived) and its thread is kept. */
+async function endedTicket(session: GuestSession): Promise<user_tickets | null> {
+  if (!session.ready_at || !session.ticket_id || session.revoked_at || session.expires_at <= new Date()) return null;
+  const ticket = await db.user_tickets.findUnique({ where: { id: session.ticket_id } });
+  if (!ticket?.thread_id || ticket.user_id !== session.user_id || ticket.type !== 'TRIPSIT' || ticket.status === 'DELETED') return null;
+  return ['CLOSED', 'ARCHIVED'].includes(ticket.status) || ticket.archived_at <= new Date() ? ticket : null;
+}
+
+/**
+ * "I need help again" after the conversation ended: reopens the guest's support thread, so the team sees what was
+ * said before, instead of starting another. False when there's nothing to reopen (the thread or the ticket is
+ * gone, or the conversation never ended): the guest then starts a new request.
+ */
+export async function reopenGuestTicket(session: GuestSession): Promise<boolean> {
+  return withGuestLock(session.id, async () => {
+    const current = await db.webchat_sessions.findUnique({ where: { id: session.id } });
+    const ticket = current ? await endedTicket(current) : null;
+    const thread = current && ticket ? await guestThread(current).catch(() => null) : null;
+    if (!current || !ticket || !thread) return false;
+    await thread.edit({ archived: false, locked: false });
+    const reopenedAt = new Date();
+    const quiet = reopenedAt.getTime() - (ticket.reopened_at ?? ticket.created_at).getTime() > QUIET_RETURN;
+    const expiry = ticketExpiryDates();
+    await db.user_tickets.update({
+      where: { id: ticket.id },
+      data: {
+        status: 'OPEN', reopened_at: reopenedAt, archived_at: expiry.archivedAt, deleted_at: expiry.deletedAt, ...tripSitReminderState('TRIPSIT', 'OPEN', reopenedAt),
+      },
     });
-  } catch {
-    // The note is a courtesy; it must not stop the guest's deletion.
-    log.error(F, 'Could not tell staff that a guest deleted their conversation.');
-  }
+    await db.webchat_sessions.update({ where: { id: current.id }, data: { expires_at: expiry.deletedAt } });
+    invalidateSnapshot(thread.id);
+    notifyGuestChange(thread.id);
+    const name = guestLabel(current.display_name ?? 'Visitor');
+    await thread.send({ content: `Hey ${name}, thanks for asking for help again. We can continue talking here: what’s up?`, allowedMentions: { parse: [] } });
+    await setTicketChannelName(thread, retagTicketChannelName(thread.name, 'reopened'));
+    const config = await getOrCreateGuild(current.guild_id);
+    const roles = quiet ? [config.role_tripsitter, config.role_helper].filter((id): id is string => Boolean(id)) : [];
+    await noteToStaff(current.guild_id, ticket, `${name} has asked for help again in <#${thread.id}>.`, roles);
+    return true;
+  });
 }
 
 /**
@@ -552,7 +702,11 @@ export async function deleteGuestData(session: GuestSession): Promise<void> {
       throw new WebchatError(409, 'Your conversation is still opening. Please try again in a moment.');
     }
     if (ticket.thread_id) await deleteThread(ticket.thread_id, current.guild_id);
-    await noteGuestDeletion(current.guild_id, ticket);
+    await noteToStaff(
+      current.guild_id,
+      ticket,
+      'The web guest deleted their support conversation. Staff notes about it are kept for moderation and removed on the normal ticket schedule.',
+    );
     await db.$transaction(async tx => {
       await tx.user_tickets.update({
         where: { id: ticket.id },
