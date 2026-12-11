@@ -131,13 +131,14 @@ describe('Ban from webchat', () => {
     const submit = {
       customId: 'webchatBanSubmit~click', deferReply: vi.fn(), editReply: submitReply, fields: { getTextInputValue: () => reason },
     };
-    return setup('webchatBan', {
+    return {
+      ...setup('webchatBan'),
       id: 'click',
       channelId: 'support',
       showModal: vi.fn(),
       awaitModalSubmit: vi.fn(async ({ filter }: { filter: (value: typeof submit) => boolean }) => (filter(submit) ? submit : new Promise(() => {}))),
       ...changes,
-    });
+    };
   };
   beforeEach(() => {
     Object.assign(row, { thread_id: 'support' });

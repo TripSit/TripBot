@@ -69,10 +69,12 @@ export const NO_NETWORK = 'No network is recorded for this webchat. Use Block gu
 /** Bans the session's network until a moderator removes it. An existing ban keeps its first reason. */
 export async function banGuestSession(session: GuestSession, actorId: string, reason?: string) {
   if (!session.network_key) throw new WebchatError(409, NO_NETWORK);
+  // A blank reason is stored as no reason.
+  const note = reason?.trim();
   const ban = await db.webchat_bans.upsert({
     where: { guild_id_network_key: { guild_id: session.guild_id, network_key: session.network_key } },
     create: {
-      guild_id: session.guild_id, network_key: session.network_key, created_by: actorId, reason: reason?.trim() || null,
+      guild_id: session.guild_id, network_key: session.network_key, created_by: actorId, reason: note?.length ? note : null,
     },
     update: {},
   });
