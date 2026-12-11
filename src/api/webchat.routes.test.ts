@@ -5,10 +5,11 @@ import {
 import express from 'express';
 import supertest from 'supertest';
 import router from './v2/webchat/webchat.routes';
+import { WebchatError } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
 
 const mocks = vi.hoisted(() => ({
-  stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(),
+  stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(), ready: vi.fn(), discard: vi.fn(),
 }));
 vi.mock('./v2/webchat/webchat.service', () => ({
   WebchatError: class extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } },
@@ -20,6 +21,9 @@ vi.mock('./v2/webchat/webchat.service', () => ({
   sendGuestMessage: mocks.send,
   resolveGuest: mocks.resolve,
   deleteGuestData: mocks.remove,
+  supportReady: mocks.ready,
+  discardFailedRequest: mocks.discard,
+  UNAVAILABLE: 'Guest chat can’t open new conversations right now.',
 }));
 vi.mock('./v2/webchat/webchat.moderation', () => ({
   networkKey: mocks.network, bindGuestNetwork: mocks.bind, guestAccess: mocks.access,
@@ -28,7 +32,7 @@ vi.mock('./v2/webchat/webchat.stream', () => ({ default: mocks.stream }));
 const origin = 'http://localhost:3000';
 const secret = 'a'.repeat(64);
 let counter = 0;
-let guest: { id: string };
+let guest: { id: string; started_at?: Date };
 let app: express.Express;
 beforeEach(() => {
   counter += 1;
@@ -42,6 +46,8 @@ beforeEach(() => {
   mocks.newSession.mockReset(); mocks.newSession.mockResolvedValue({ secret, session: guest });
   mocks.state.mockResolvedValue({ status: 'OPEN', displayName: 'Ally', messages: [] });
   mocks.send.mockResolvedValue({ messageId: '1', uncertain: false });
+  mocks.ready.mockReset(); mocks.ready.mockResolvedValue(true);
+  mocks.start.mockReset(); mocks.discard.mockReset();
   app = express(); app.use(express.json()); app.use('/chat', router);
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
@@ -103,6 +109,8 @@ it('routes a valid message only through the authenticated session', async () => 
   expect(mocks.send).toHaveBeenCalledWith(guest, requestId, 'hello');
   mocks.send.mockResolvedValueOnce({ messageId: null, uncertain: true });
   await post('messages').send({ requestId, text: 'hello' }).expect(202);
+  mocks.send.mockRejectedValueOnce(new WebchatError(502, 'Your message wasn’t delivered. You can send it again.', 'NOT_SENT'));
+  expect((await post('messages').send({ requestId, text: 'hello' }).expect(502)).body).toMatchObject({ code: 'NOT_SENT' });
 });
 it('resolves and deletes only the cookie-owned conversation', async () => {
   await post('resolve').send({ ticketId: 'other-ticket' }).expect(200);
@@ -233,6 +241,9 @@ it('rotates an archived session into fresh intake without reusing its ticket', a
   expect(result.headers['set-cookie'][0]).toContain('b'.repeat(64));
   expect(mocks.state).toHaveBeenCalledWith(fresh);
   expect(mocks.start).not.toHaveBeenCalled();
+  // A request that never finished opening is cleared up before the new session starts.
+  expect(mocks.discard).toHaveBeenCalledWith(guest);
+  expect(mocks.discard.mock.invocationCallOrder[0]).toBeLessThan(mocks.newSession.mock.invocationCallOrder[0]);
 });
 it.each(['PAUSED', 'BLOCKED'])('applies new-request protection to an archived restart: %s', async status => {
   Object.assign(guest, { started_at: new Date() });
@@ -241,4 +252,48 @@ it.each(['PAUSED', 'BLOCKED'])('applies new-request protection to an archived re
   expect(mocks.access).toHaveBeenCalledWith('network-key', guest, true);
   expect(mocks.canRestart).not.toHaveBeenCalled();
   expect(mocks.newSession).not.toHaveBeenCalled();
+});
+
+it('sends a visitor to the backup chat before they write a request if support cannot take one', async () => {
+  mocks.ready.mockResolvedValue(false);
+  mocks.state.mockResolvedValue({ status: 'NEW', displayName: null, messages: [] });
+  expect((await get().expect(200)).body.status).toBe('UNAVAILABLE');
+  const intake = { displayName: 'Ally', triage: '', intro: 'Help' };
+  expect((await post('request').send(intake).expect(503)).body).toMatchObject({ code: 'UNAVAILABLE' });
+  expect(mocks.start).not.toHaveBeenCalled();
+  // A conversation that already opened keeps working.
+  mocks.state.mockResolvedValue({ status: 'OPEN', displayName: 'Ally', messages: [] });
+  expect((await get().expect(200)).body.status).toBe('OPEN');
+  guest.started_at = new Date();
+  await post('request').send(intake).expect(200);
+  expect(mocks.start).toHaveBeenCalledTimes(1);
+});
+
+it('creates nothing when a visitor without a cookie opens the page', async () => {
+  mocks.session.mockResolvedValue(null);
+  const result = await supertest(app).get('/chat/session').expect(200);
+  expect(result.body).toEqual({ status: 'NEW', displayName: null, messages: [] });
+  expect(result.headers['set-cookie']).toBeUndefined();
+  expect(mocks.newSession).not.toHaveBeenCalled();
+  mocks.ready.mockResolvedValue(false);
+  expect((await supertest(app).get('/chat/session').expect(200)).body.status).toBe('UNAVAILABLE');
+  // An unknown or expired cookie is still reported, so the browser can start again.
+  await get().expect(401);
+  expect(mocks.newSession).not.toHaveBeenCalled();
+});
+it('creates the session with a visitor\'s first request, so an older website keeps working', async () => {
+  mocks.session.mockResolvedValue(null);
+  const fresh = { id: 'fresh-guest' };
+  mocks.newSession.mockResolvedValue({ secret: 'c'.repeat(64), session: fresh });
+  mocks.state.mockResolvedValue({ status: 'OPEN', displayName: 'Ally', messages: [] });
+  const intake = { displayName: 'Ally', triage: '', intro: 'Help' };
+  const result = await supertest(app).post('/chat/request').set('Origin', origin).send(intake)
+    .expect(200);
+  expect(result.headers['set-cookie'][0]).toContain('c'.repeat(64));
+  expect(mocks.start).toHaveBeenCalledWith(fresh, 'Ally', '', 'Help', undefined);
+  // Nothing is created for an invalid request, or past an unknown cookie.
+  await supertest(app).post('/chat/request').set('Origin', origin).send({ ...intake, intro: '' })
+    .expect(400);
+  await post('request').send(intake).expect(401);
+  expect(mocks.newSession).toHaveBeenCalledTimes(1);
 });

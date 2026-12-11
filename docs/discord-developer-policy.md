@@ -109,7 +109,7 @@ No other-server data, geolocation service, or third-party analytics is used for 
 
 The first-party website network address is used only for security and abuse prevention. TripBot stores a guild-scoped
 keyed network hash (IPv4 address or IPv6 /64), not raw IPs in its moderation database. Session bindings expire with
-normal guest cleanup; active bans retain only the hash, moderator Discord ID, and creation time until unbanned.
+normal guest cleanup, including after a guest deletes their conversation, so a ban stays possible until then; active bans retain only the hash, moderator Discord ID, and creation time until unbanned.
 These are pseudonymous moderation records, not anonymous data. Conversation deletion does not lift an active ban;
 this exception is disclosed in webchat, `/privacy`, the website privacy policy and README. Cookie-owned access and
 deletion remain available during a network ban or pause. The privacy response reports whether a network is recorded

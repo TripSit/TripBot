@@ -3,10 +3,15 @@ import guestHelperButton from '../../utils/webchatControls';
 import { dbMock } from '../../../vitest/utils/mockDb';
 
 const mocks = vi.hoisted(() => ({
-  ticket: vi.fn(), thread: vi.fn(), resolve: vi.fn(), lock: vi.fn(), rename: vi.fn(), buttons: vi.fn(),
+  ticket: vi.fn(), thread: vi.fn(), resolve: vi.fn(), teamResolve: vi.fn(), lock: vi.fn(), rename: vi.fn(), buttons: vi.fn(),
 }));
 vi.mock('../../../api/v2/webchat/webchat.service', () => ({
-  guestTicket: mocks.ticket, guestThread: mocks.thread, resolveGuest: mocks.resolve, withGuestLock: mocks.lock, guestLabel: (name: string) => name,
+  guestTicket: mocks.ticket,
+  guestThread: mocks.thread,
+  resolveGuest: mocks.resolve,
+  teamResolveGuest: mocks.teamResolve,
+  withGuestLock: mocks.lock,
+  guestLabel: (name: string) => name,
 }));
 vi.mock('../../utils/tripsitme', () => ({ tripsitterButtons: mocks.buttons }));
 vi.mock('../../utils/ticketIcons', async original => ({ ...await original<object>(), setTicketChannelName: mocks.rename }));
@@ -75,10 +80,17 @@ it('uses fresh actor membership and supports helper-role authorization', async (
   expect(dbMock.user_tickets.update).toHaveBeenCalledWith({ where: { id: 'ticket' }, data: { status: 'OWNED' } });
   expect(metaSend).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('<#support>') }));
 });
-it.each(['tripsitmeTeamClose', 'webchatBlock'])('resolves/revokes using the shared service: %s', async action => {
-  const i = setup(action); await guestHelperButton(i as never);
-  expect(mocks.resolve).toHaveBeenCalledWith(session, action === 'webchatBlock' ? 'CLOSED' : 'RESOLVED', action === 'webchatBlock');
-  expect(i.editReply).toHaveBeenCalledWith(action === 'webchatBlock' ? 'Guest access revoked.' : 'Conversation resolved.');
+it('revokes a blocked guest\'s access through the shared service', async () => {
+  const i = setup('webchatBlock'); await guestHelperButton(i as never);
+  expect(mocks.resolve).toHaveBeenCalledWith(session, true);
+  expect(i.editReply).toHaveBeenCalledWith('Guest access revoked.');
+});
+it('resolves without ending the guest\'s chat, and tells the team the guest can still reply', async () => {
+  const i = setup('tripsitmeTeamClose'); await guestHelperButton(i as never);
+  expect(mocks.teamResolve).toHaveBeenCalledWith(session);
+  expect(mocks.resolve).not.toHaveBeenCalled();
+  expect(metaSend).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('can still reply until they end the chat'), allowedMentions: { parse: [] } }));
+  expect(i.editReply).toHaveBeenCalledWith('Conversation resolved. The guest can still reply until they end the chat.');
 });
 it('creates and records a private staff discussion, and reuses existing discussions', async () => {
   const i = setup('tripsitmeMeta'); await guestHelperButton(i as never);
