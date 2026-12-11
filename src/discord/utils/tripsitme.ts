@@ -287,11 +287,16 @@ export function tripsitterButtons(
 }
 
 /**
- * On the pinned request at the top of a guest's support thread, and under the team's announcement of it, so spam
- * can be stopped where it's seen: ban this guest, or pause webchat for a while when they come back from elsewhere.
+ * On the pinned request at the top of a guest's support thread, under the team's announcement of it and in the
+ * staff discussion: get the attention of a guest who has gone quiet, or stop spam where it's seen by banning this
+ * guest or pausing webchat for a while when they come back from elsewhere.
  */
 export function guestModerationButtons(targetId: string): ActionRowBuilder<ButtonBuilder> {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`webchatAttention~${targetId}`)
+      .setLabel('🔔 Get their attention')
+      .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`webchatBan~${targetId}`)
       .setLabel('Ban from webchat')

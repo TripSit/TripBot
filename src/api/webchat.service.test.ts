@@ -6,8 +6,9 @@ import {
   GuestSession, WEBCHAT_WEBHOOK, deleteGuestData, guestMessages, guestState, guestThread, guestTicket,
   canRestartGuestSession, hashSecret, newGuestSession, registerGuestChatEvents, resolveGuest, sendGuestMessage, sessionFromSecret, startGuestRequest,
   supportReady, withGuestLock, discardFailedRequest, teamResolveGuest, TEAM_RESOLVED_MESSAGE,
-  guestDoneMessage, reopenGuestTicket, visibleMessage, guestMedia,
+  guestDoneMessage, reopenGuestTicket, visibleMessage, guestMedia, requestGuestAttention,
 } from './v2/webchat/webchat.service';
+import { subscribeGuestChanges } from './v2/webchat/webchat.events';
 import { dbMock } from '../vitest/utils/mockDb';
 import { ticketExpiryDates } from '../global/utils/tickets';
 
@@ -26,6 +27,7 @@ const session = (): GuestSession => ({
   failed_at: null,
   expires_at: new Date(Date.now() + 86400000),
   revoked_at: null,
+  attention_at: null,
 });
 let current: GuestSession;
 let ticket: {
@@ -478,6 +480,46 @@ it('keeps a team-resolved conversation open for the guest, as for Discord member
   expect(ticket.status).toBe('CLOSED');
   expect(thread.edit).toHaveBeenCalledWith({ archived: true, locked: true });
   expect(await guestState(current)).toMatchObject({ status: 'CLOSED', writable: false });
+});
+
+describe('getting a quiet guest’s attention', () => {
+  beforeEach(() => {
+    dbMock.webchat_sessions.update.mockImplementation((async (args: { data: Partial<GuestSession> }) => {
+      Object.assign(current, args.data); return current;
+    }) as never);
+  });
+  afterEach(() => vi.useRealTimers());
+  it('tells the guest’s page, and asks in the thread if they’re still there', async () => {
+    const signal = vi.fn();
+    const unsubscribe = subscribeGuestChanges('thread', signal);
+    expect(await requestGuestAttention(current, 'Helper')).toBeNull();
+    unsubscribe();
+    expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith({ where: { id }, data: { attention_at: expect.any(Date) } });
+    expect(signal).toHaveBeenCalled();
+    expect(thread.send).toHaveBeenCalledWith({ content: '🔔 Helper is checking in: are you still there? Reply here when you can.', allowedMentions: { parse: [] } });
+    // The page's next update carries when it was asked, so the page can alert the guest once.
+    expect(await guestState(current)).toMatchObject({ status: 'OPEN', attentionAt: current.attention_at?.toISOString() });
+  });
+  it('stops alerting a page that opens two minutes later', async () => {
+    current.attention_at = new Date(Date.now() - 2 * 60 * 1000 - 1);
+    expect(await guestState(current)).toMatchObject({ attentionAt: null });
+  });
+  it('refuses a second press within 30 seconds, saying how long to wait', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await requestGuestAttention(current, 'Helper');
+    vi.setSystemTime(Date.now() + 18000);
+    expect(await requestGuestAttention(current, 'Another helper')).toBe(12);
+    expect(thread.send).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + 12000);
+    expect(await requestGuestAttention(current, 'Another helper')).toBeNull();
+    expect(thread.send).toHaveBeenCalledTimes(2);
+  });
+  it('does nothing once the conversation has ended', async () => {
+    ticket.status = 'CLOSED';
+    await expect(requestGuestAttention(current, 'Helper')).rejects.toThrow('This conversation is closed.');
+    expect(dbMock.webchat_sessions.update).not.toHaveBeenCalled();
+    expect(thread.send).not.toHaveBeenCalled();
+  });
 });
 
 describe('when the guest says they no longer need help', () => {

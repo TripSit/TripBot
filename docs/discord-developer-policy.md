@@ -119,6 +119,12 @@ and banned, without exposing the reusable key or moderator identity. Contact req
 privacy/support email. Bans do not use Discord account profiling, other-server data, browser fingerprints or the
 clearable request counter. No new processor, Discord intent, or Developer Portal privilege is needed.
 
+## Guest webchat attention requests
+
+A support thread's **Get their attention** button stores only the time it was pressed, with the guest's session,
+and it is deleted with the session. The guest's page then plays a sound made in the browser and flashes its tab.
+No notification or other service is involved. The time is included in guest privacy access.
+
 ## Guest webchat pictures
 
 Images and GIFs that volunteers post in a guest's support thread are shown in that guest's webchat. TripBot fetches

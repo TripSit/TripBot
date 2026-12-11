@@ -3,7 +3,7 @@ import {
   ButtonInteraction,
   Client,
 } from 'discord.js';
-import guestHelperButton, { guestBanButton, guestPauseButton } from '../utils/webchatControls';
+import guestHelperButton, { guestAttentionButton, guestBanButton, guestPauseButton } from '../utils/webchatControls';
 import commandContext from '../utils/context';
 import { applicationApprove } from '../utils/application';
 import {
@@ -150,6 +150,10 @@ export async function buttonClick(interaction:ButtonInteraction, discordClient:C
   }
   if (buttonID.startsWith('webchatPause~web:')) {
     await guestPauseButton(interaction);
+    return;
+  }
+  if (buttonID.startsWith('webchatAttention~web:')) {
+    await guestAttentionButton(interaction);
     return;
   }
   if (/^(tripsitmeOwned|tripsitmeMeta|tripsitmeBackup|tripsitmeTeamClose|webchatBlock)~web:/.test(buttonID)) {

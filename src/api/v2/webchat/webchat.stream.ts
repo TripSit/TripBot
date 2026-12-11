@@ -8,6 +8,11 @@ import { subscribeGuestChanges } from './webchat.events';
 const connections = new Map<string, number>();
 let total = 0;
 
+/** Whether the guest's page has a live connection, so a volunteer knows if a nudge will reach them now. */
+export function guestPageOpen(sessionId: string): boolean {
+  return (connections.get(sessionId) ?? 0) > 0;
+}
+
 async function streamSession(secret: string, key: string): Promise<GuestSession | null> {
   const session = await sessionFromSecret(secret);
   if (!session || !discordClient.isReady() || process.env.WEBCHAT_ENABLED !== 'true') return null;

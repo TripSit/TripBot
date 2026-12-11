@@ -664,6 +664,8 @@ model webchat_sessions {
   failed_at    DateTime?          @db.Timestamptz(6)
   expires_at   DateTime           @db.Timestamptz(6)
   revoked_at   DateTime?          @db.Timestamptz(6)
+  /// When a volunteer last pressed "Get their attention". The guest's page alerts for two minutes after.
+  attention_at DateTime?          @db.Timestamptz(6)
   users        users              @relation(fields: [user_id], references: [id], onDelete: Cascade)
   ticket       user_tickets?      @relation(fields: [ticket_id], references: [id], onDelete: Cascade)
   requests     webchat_requests[]
