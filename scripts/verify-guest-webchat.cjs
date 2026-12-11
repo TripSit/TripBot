@@ -26,7 +26,7 @@ async function main() {
   await testPool.query(readFileSync('/tmp/webchat-schema.sql', 'utf8'));
   // Recreate the feature tables with the actual migration, so this validates migration SQL too.
   await testPool.query('DROP TABLE webchat_bans; DROP TABLE webchat_controls; DROP TYPE webchat_mode; DROP TABLE webchat_requests; DROP TABLE webchat_sessions;');
-  await testPool.query(['20261209180000_guest_webchat', '20261210020000_webchat_abuse_controls']
+  await testPool.query(['20261209180000_guest_webchat', '20261210020000_webchat_abuse_controls', '20261211180000_webchat_ban_reason', '20261211200000_webchat_pause_until']
     .map(migration => readFileSync(`src/prisma/tripbot/migrations/${migration}/migration.sql`, 'utf8')).join('\n'));
   require('node:child_process').execFileSync('node', ['node_modules/prisma/build/index.js', 'migrate', 'diff', '--from-config-datasource', '--to-schema', 'src/prisma/tripbot/schema.prisma', '--exit-code'], { env: { ...process.env, PRISMA_DB_URL: source.href }, stdio: 'pipe' });
   console.log('PASS: actual guest migration matches the Prisma schema with no drift.');

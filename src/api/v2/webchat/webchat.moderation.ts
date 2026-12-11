@@ -1,8 +1,11 @@
 import { createHmac } from 'node:crypto';
 import { isIP, SocketAddress } from 'node:net';
 import type { webchat_mode } from '@db/tripbot';
+import { getOrCreateGuild } from '../../../global/utils/dbRecords';
 import { notifyGuestChange } from './webchat.events';
 import { GuestSession, WebchatError } from './webchat.service';
+
+const F = f(__filename);
 
 export const BLOCKED_NOTICE = 'Webchat access from this network has been blocked. Contact discord@tripsit.me if you think this is a mistake.';
 export const PAUSED_NOTICE = 'Webchat is temporarily paused to protect our volunteers. Please check back later.';
@@ -28,18 +31,71 @@ export function networkKey(ip: string | undefined): string {
   return createHmac('sha256', secret).update(`${env.DISCORD_GUILD_ID}:${network}`).digest('hex');
 }
 
-export async function webchatMode(): Promise<webchat_mode> {
-  return (await db.webchat_controls.findUnique({ where: { guild_id: env.DISCORD_GUILD_ID as string } }))?.mode ?? 'OPEN';
+/** How long the team can pause webchat for at once, from the Pause webchat button or /webchat pause. */
+export const PAUSE_LENGTHS = [
+  { name: '15 minutes', minutes: 15 },
+  { name: '1 hour', minutes: 60 },
+  { name: '6 hours', minutes: 360 },
+  { name: '24 hours', minutes: 1440 },
+] as const;
+
+export type WebchatControl = { mode: webchat_mode; until: Date | null };
+
+/** The pause in force. A timed pause ends by itself: once its time has passed, webchat is open again. */
+export async function webchatControl(): Promise<WebchatControl> {
+  const row = await db.webchat_controls.findUnique({ where: { guild_id: env.DISCORD_GUILD_ID as string } });
+  const until = row?.paused_until ?? null;
+  if (!row || row.mode === 'OPEN' || (until && until <= new Date())) return { mode: 'OPEN', until: null };
+  return { mode: row.mode, until };
 }
 
-export async function setWebchatMode(mode: webchat_mode, actorId: string): Promise<void> {
+export async function webchatMode(): Promise<webchat_mode> {
+  return (await webchatControl()).mode;
+}
+
+/** `until`: when a pause ends by itself. Without it, a pause lasts until someone resumes webchat. */
+export async function setWebchatMode(mode: webchat_mode, actorId: string, until: Date | null = null): Promise<void> {
   const guildId = env.DISCORD_GUILD_ID as string;
+  const pausedUntil = mode === 'OPEN' ? null : until;
   await db.webchat_controls.upsert({
     where: { guild_id: guildId },
-    create: { guild_id: guildId, mode, updated_by: actorId },
-    update: { mode, updated_by: actorId },
+    create: {
+      guild_id: guildId, mode, paused_until: pausedUntil, updated_by: actorId,
+    },
+    update: { mode, paused_until: pausedUntil, updated_by: actorId },
   });
   notifyGuestChange();
+}
+
+/** "paused new webchat requests for 1 hour, until <time>", for the team's notes and the moderators' alert. */
+export function describePause(mode: webchat_mode, until: Date | null, length?: string): string {
+  const what = mode === 'ALL_PAUSED' ? 'all of webchat, including open conversations' : 'new webchat requests (open conversations continue)';
+  if (!until) return `paused ${what} until someone resumes it`;
+  const at = Math.floor(until.getTime() / 1000);
+  const span = length ? ` for ${length}` : '';
+  return `paused ${what}${span}, until <t:${at}:t> (<t:${at}:R>)`;
+}
+
+/**
+ * Tells moderators about a webchat ban or pause: in the moderators' room with a ping, and in the mod log for the
+ * record. A failure is logged and never undoes the action itself.
+ */
+export async function alertModerators(guildId: string, content: string): Promise<void> {
+  try {
+    const config = await getOrCreateGuild(guildId);
+    const roles = config.role_moderator ? [config.role_moderator] : [];
+    const posts = [
+      { channelId: config.channel_moderators, text: [...roles.map(id => `<@&${id}>`), content].join(' '), roles },
+      { channelId: config.channel_mod_log, text: content, roles: [] as string[] },
+    ];
+    await Promise.all(posts.filter(post => post.channelId).map(async post => {
+      const channel = await discordClient.channels.fetch(post.channelId as string);
+      if (!channel || channel.isDMBased() || !channel.isSendable() || channel.guildId !== guildId) return;
+      await channel.send({ content: post.text, allowedMentions: { parse: [], roles: post.roles } });
+    }));
+  } catch {
+    log.error(F, 'Could not alert moderators about a webchat action.');
+  }
 }
 
 export type GuestAccess = { status: 'BLOCKED' | 'PAUSED'; notice: string };

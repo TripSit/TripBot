@@ -1,22 +1,52 @@
 import {
-  ButtonInteraction, ChannelType, LabelBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, TextChannel, TextInputBuilder, TextInputStyle,
+  ButtonInteraction, ChannelType, GuildMember, LabelBuilder, MessageFlags, ModalBuilder, ModalSubmitInteraction, PermissionFlagsBits,
+  StringSelectMenuBuilder, TextChannel, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
+import type { discord_guilds, webchat_mode } from '@db/tripbot';
 import { getOrCreateGuild } from '../../global/utils/dbRecords';
 import {
-  guestLabel, guestThread, guestTicket, noteToStaff, resolveGuest, teamResolveGuest, withGuestLock, WebchatError,
+  GuestSession, guestLabel, guestThread, guestTicket, noteToStaff, resolveGuest, teamResolveGuest, withGuestLock, WebchatError,
 } from '../../api/v2/webchat/webchat.service';
-import { banGuestSession } from '../../api/v2/webchat/webchat.moderation';
-import { tripsitterButtons } from './tripsitme';
+import {
+  alertModerators, banGuestSession, describePause, PAUSE_LENGTHS, setWebchatMode, webchatControl,
+} from '../../api/v2/webchat/webchat.moderation';
+import { guestModerationButtons, tripsitterButtons } from './tripsitme';
 import { retagTicketChannelName, setTicketChannelName } from './ticketIcons';
 import { awaitModal } from './awaitModal';
 
 const F = f(__filename);
 const UNAVAILABLE = 'This guest session is unavailable.';
 const BAN_REASON = 'webchatBanReason';
+const PAUSE_LENGTH = 'webchatPauseLength';
+const PAUSE_MODE = 'webchatPauseMode';
+const PAUSE_REASON = 'webchatPauseReason';
+
+type GuestModerator = { session: GuestSession; config: discord_guilds; actor: GuildMember };
 
 /**
- * "Ban from webchat", on the request at the top of a guest's support thread. Asks why, then bans the network the
- * guest uses until a moderator removes it, and ends their conversation. For tripsitters and moderators.
+ * The guest a moderation button is for, and the member who pressed it, when they may use it: tripsitters and members
+ * with Ban Members. Otherwise answers the submitted form and returns null.
+ */
+async function guestModerator(interaction: ButtonInteraction, submit: ModalSubmitInteraction): Promise<GuestModerator | null> {
+  const [, target] = interaction.customId.split('~');
+  const sessionId = target?.slice(4);
+  const session = target?.startsWith('web:') && /^[0-9a-f-]{36}$/i.test(sessionId)
+    ? await db.webchat_sessions.findUnique({ where: { id: sessionId } })
+    : null;
+  if (!session || !interaction.guild || session.guild_id !== interaction.guildId || interaction.guildId !== env.DISCORD_GUILD_ID) {
+    await submit.editReply(UNAVAILABLE); return null;
+  }
+  const config = await getOrCreateGuild(interaction.guild.id);
+  const actor = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
+  if (!actor.permissions.has(PermissionFlagsBits.BanMembers) && !(config.role_tripsitter && actor.roles.cache.has(config.role_tripsitter))) {
+    await submit.editReply('Only tripsitters and moderators can use webchat moderation.'); return null;
+  }
+  return { session, config, actor };
+}
+
+/**
+ * "Ban from webchat", on the guest's request in their support thread and the team's announcement. Asks why, then
+ * bans the network the guest uses until a moderator removes it, ends their conversation, and alerts moderators.
  */
 export async function guestBanButton(interaction: ButtonInteraction): Promise<void> {
   const modalId = `webchatBanSubmit~${interaction.id}`;
@@ -35,19 +65,9 @@ export async function guestBanButton(interaction: ButtonInteraction): Promise<vo
   const submit = await awaitModal(interaction, modal => modal.customId === modalId);
   await submit.deferReply({ flags: MessageFlags.Ephemeral });
   try {
-    const [, target] = interaction.customId.split('~');
-    const sessionId = target?.slice(4);
-    const session = target?.startsWith('web:') && /^[0-9a-f-]{36}$/i.test(sessionId)
-      ? await db.webchat_sessions.findUnique({ where: { id: sessionId } })
-      : null;
-    if (!session || !interaction.guild || session.guild_id !== interaction.guildId || interaction.guildId !== env.DISCORD_GUILD_ID) {
-      await submit.editReply(UNAVAILABLE); return;
-    }
-    const config = await getOrCreateGuild(interaction.guild.id);
-    const actor = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
-    if (!actor.permissions.has(PermissionFlagsBits.BanMembers) && !(config.role_tripsitter && actor.roles.cache.has(config.role_tripsitter))) {
-      await submit.editReply('Only tripsitters and moderators can ban someone from webchat.'); return;
-    }
+    const allowed = await guestModerator(interaction, submit);
+    if (!allowed) return;
+    const { session, config, actor } = allowed;
     const { ticket } = await guestTicket(session);
     if (![ticket.thread_id, ticket.meta_thread_id, config.channel_tripsitmeta].includes(interaction.channelId)) {
       await submit.editReply('Use this control in the guest’s support thread.'); return;
@@ -55,9 +75,11 @@ export async function guestBanButton(interaction: ButtonInteraction): Promise<vo
     const reason = submit.fields.getTextInputValue(BAN_REASON).trim();
     const name = guestLabel(session.display_name ?? 'Visitor');
     let outcome: string;
+    let unban = '';
     try {
       const { ban } = await banGuestSession(session, interaction.user.id, reason);
       outcome = `banned ${name} from webchat (ban ID: ${ban.id})`;
+      unban = `\nA moderator can lift it with \`/webchat unban id:${ban.id}\`.`;
     } catch (error) {
       if (!(error instanceof WebchatError)) throw error;
       // Older sessions may have no network on record: this browser is still blocked below.
@@ -70,9 +92,79 @@ export async function guestBanButton(interaction: ButtonInteraction): Promise<vo
       log.error(F, 'A webchat ban could not close the conversation.');
     }
     await noteToStaff(session.guild_id, ticket, `${actor.displayName} ${outcome}. Reason: ${reason}`);
-    await submit.editReply(`Done: ${outcome}. A moderator can lift a network ban with /webchat unban.`);
+    const thread = ticket.thread_id ? `\n**Support thread:** <#${ticket.thread_id}>` : '';
+    await alertModerators(session.guild_id, `🚫 **Webchat ban:** ${actor.displayName} ${outcome}.\n**Reason:** ${reason}${thread}${unban}`);
+    await submit.editReply(`Done: ${outcome}. Moderators have been told.`);
   } catch {
     await submit.editReply('The ban could not be completed. Check /webchat bans before trying again.');
+  }
+}
+
+/**
+ * "Pause webchat", beside Ban from webchat. Stops new requests (or all of webchat) for a set time, for when someone
+ * banned comes straight back from another network. It ends by itself; moderators are alerted and can resume early.
+ */
+export async function guestPauseButton(interaction: ButtonInteraction): Promise<void> {
+  const modalId = `webchatPauseSubmit~${interaction.id}`;
+  await interaction.showModal(new ModalBuilder()
+    .setCustomId(modalId)
+    .setTitle('Pause webchat')
+    .addLabelComponents(
+      new LabelBuilder()
+        .setLabel('For how long?')
+        .setDescription('Webchat opens again by itself afterwards.')
+        .setStringSelectMenuComponent(new StringSelectMenuBuilder()
+          .setCustomId(PAUSE_LENGTH)
+          .setRequired(true)
+          .addOptions(PAUSE_LENGTHS.map(length => ({ label: length.name, value: String(length.minutes), default: length.minutes === 60 })))),
+      new LabelBuilder()
+        .setLabel('What should stop?')
+        .setStringSelectMenuComponent(new StringSelectMenuBuilder()
+          .setCustomId(PAUSE_MODE)
+          .setRequired(true)
+          .addOptions(
+            {
+              label: 'New requests', description: 'People already talking to the team can carry on.', value: 'NEW_REQUESTS_PAUSED', default: true,
+            },
+            { label: 'Everything', description: 'Open conversations are paused too.', value: 'ALL_PAUSED' },
+          )),
+      new LabelBuilder()
+        .setLabel('Why? (optional)')
+        .setDescription('Moderators see this.')
+        .setTextInputComponent(new TextInputBuilder()
+          .setCustomId(PAUSE_REASON)
+          .setStyle(TextInputStyle.Paragraph)
+          .setMaxLength(500)
+          .setRequired(false)),
+    ));
+  const submit = await awaitModal(interaction, modal => modal.customId === modalId);
+  await submit.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    const allowed = await guestModerator(interaction, submit);
+    if (!allowed) return;
+    const { session, actor } = allowed;
+    const current = await webchatControl();
+    if (current.mode !== 'OPEN') {
+      const ends = current.until ? `until <t:${Math.floor(current.until.getTime() / 1000)}:t>` : 'until a moderator resumes it';
+      await submit.editReply(`Webchat is already paused ${ends}. A moderator can change that with /webchat pause or /webchat resume.`);
+      return;
+    }
+    const length = PAUSE_LENGTHS.find(option => String(option.minutes) === submit.fields.getStringSelectValues(PAUSE_LENGTH)[0]);
+    const mode = submit.fields.getStringSelectValues(PAUSE_MODE)[0] as webchat_mode;
+    if (!length || !['NEW_REQUESTS_PAUSED', 'ALL_PAUSED'].includes(mode)) { await submit.editReply('Choose how long and what to pause.'); return; }
+    const until = new Date(Date.now() + length.minutes * 60 * 1000);
+    await setWebchatMode(mode, interaction.user.id, until);
+    const pause = describePause(mode, until, length.name);
+    const reason = submit.fields.getTextInputValue(PAUSE_REASON).trim() || 'None given';
+    const { ticket } = await guestTicket(session);
+    await noteToStaff(session.guild_id, ticket, `${actor.displayName} ${pause}.`);
+    await alertModerators(
+      session.guild_id,
+      `⏸️ **Webchat paused:** ${actor.displayName} ${pause}.\n**Reason:** ${reason}\nResume early with \`/webchat resume\`.`,
+    );
+    await submit.editReply(`Done: ${pause}. Moderators have been told.`);
+  } catch {
+    await submit.editReply('Webchat could not be paused. Check /webchat status before trying again.');
   }
 }
 
@@ -132,7 +224,7 @@ export default async function guestHelperButton(interaction: ButtonInteraction):
         });
           // Persist before sending so a failed send never causes another thread on retry.
         await db.user_tickets.update({ where: { id: ticket.id }, data: { meta_thread_id: meta.id } });
-        await meta.send({ content: `Staff coordination for ${name}. Replies here are not shown to the guest. Support thread: <#${thread.id}>`, components: [tripsitterButtons(`web:${session.id}`, { includeMeta: false })], allowedMentions: { parse: [] } });
+        await meta.send({ content: `Staff coordination for ${name}. Replies here are not shown to the guest. Support thread: <#${thread.id}>`, components: [tripsitterButtons(`web:${session.id}`, { includeMeta: false }), guestModerationButtons(`web:${session.id}`)], allowedMentions: { parse: [] } });
       } else if (action === 'tripsitmeBackup') {
         const meta = await guild.channels.fetch(current.ticket.meta_thread_id ?? coordinationId);
         const roles = [config.role_tripsitter, config.role_helper].filter((id): id is string => Boolean(id));

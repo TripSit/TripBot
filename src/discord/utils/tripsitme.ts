@@ -286,12 +286,21 @@ export function tripsitterButtons(
   return row;
 }
 
-/** On the pinned request at the top of a guest's support thread, so spam can be stopped where it's seen. */
+/**
+ * On the pinned request at the top of a guest's support thread, and under the team's announcement of it, so spam
+ * can be stopped where it's seen: ban this guest, or pause webchat for a while when they come back from elsewhere.
+ */
 export function guestModerationButtons(targetId: string): ActionRowBuilder<ButtonBuilder> {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder()
-    .setCustomId(`webchatBan~${targetId}`)
-    .setLabel('Ban from webchat')
-    .setStyle(ButtonStyle.Danger));
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`webchatBan~${targetId}`)
+      .setLabel('Ban from webchat')
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(`webchatPause~${targetId}`)
+      .setLabel('Pause webchat')
+      .setStyle(ButtonStyle.Secondary),
+  );
 }
 
 /** Posts the "is receiving help" note in the meta channel. Returns false when permissions block the post. */
@@ -1296,7 +1305,7 @@ export async function createTripSitThread(
   const announcement = await channelTripsitmeta.send({
     ...(subject.guest ? { content: guestTeamIds.map(id => `<@&${id}>`).join(' ') } : {}),
     embeds: [embedTripsitter],
-    components: [endSession],
+    components: subject.guest ? [endSession, guestModerationButtons(subject.buttonId)] : [endSession],
     allowedMentions: {
       // parse: showMentions,
       parse: subject.guest ? [] : ['users', 'roles'] as MessageMentionTypes[],

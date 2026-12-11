@@ -226,16 +226,29 @@ Guest intake is one pinned embed with “What they've taken” and “Their issu
 Run `/webchat` in the configured support guild with **Ban Members** permission. Membership and permissions are fetched
 fresh for each action. Replies are private unless `ephemeral:False` is explicitly selected.
 
-The pinned request at the top of each guest support thread has a **Ban from webchat** button for tripsitters and
-anyone with Ban Members (not Helpers). It asks why in a form, then does what `/webchat ban` does: bans the network,
-revokes the session and closes the conversation. The reason is kept with the ban and posted, with the ban ID and who
-banned, where the team coordinates. A guest session with no network on record is revoked instead (that browser only).
-Requests opened before this button existed don't have it; use `/webchat ban` there.
+The pinned request at the top of each guest support thread, the team's announcement of it in the coordination
+channel and the staff discussion thread have two buttons for tripsitters and anyone with Ban Members (not Helpers):
 
-- `/webchat status` shows the current mode and active ban count.
+- **Ban from webchat** asks why in a form, then does what `/webchat ban` does: bans the network, revokes the session
+  and closes the conversation. The reason is kept with the ban and posted, with the ban ID and who banned, where the
+  team coordinates. A guest session with no network on record is revoked instead (that browser only).
+- **Pause webchat** is for someone banned coming straight back from another network. It asks for how long (15
+  minutes, 1 hour, 6 hours or 24 hours), what to stop (new requests, the default, so people already talking to the
+  team can carry on; or everything) and, optionally, why. Webchat opens again by itself at that time. It won't
+  change a pause already in force; a moderator can, with `/webchat pause` or `/webchat resume`.
+
+Every ban and pause, from a button or a command, alerts moderators: a message in the moderators' room that pings the
+moderator role, and the same record in the mod log (`channel_moderators`, `role_moderator` and `channel_mod_log` in
+the guild settings; any that isn't set is skipped). Ban alerts include the reason, the ban ID, the thread and the
+`/webchat unban` command. Requests opened before these buttons existed don't have them; use the commands there.
+
+- `/webchat status` shows the current mode, when a timed pause ends, and the active ban count.
 - `/webchat pause mode:NEW_REQUESTS_PAUSED` stops new intakes and sessions while existing conversations continue.
 - `/webchat pause mode:ALL_PAUSED` stops guest reads and messaging as well as new requests.
-- `/webchat resume` reopens webchat. Pause mode survives bot restarts.
+- `for:` (15 minutes, 1 hour, 6 hours or 24 hours) makes either pause end by itself. Without it, a pause lasts until
+  `/webchat resume`.
+- `/webchat resume` reopens webchat. Pauses, and when a timed one ends (`webchat_controls.paused_until`), survive bot
+  restarts.
 - `/webchat ban confirm:True thread:<private support or staff thread> reason:<why>` blocks the network captured by that guest
   session and closes the conversation. Omit `thread` when running inside that guest's support/staff thread. The
   confirmation acknowledges that other people sharing the network can also be blocked. A failed Discord closure

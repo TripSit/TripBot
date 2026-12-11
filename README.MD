@@ -261,6 +261,9 @@ Guest support replies are relayed between the TripSit website and a private Disc
 Webchat abuse protection requires a stable `WEBCHAT_ABUSE_SECRET` (32 random bytes encoded as 64 hex characters).
 Sessions hold a keyed network hash, not a raw IP address in the moderation database. Bans (by moderators, or by
 tripsitters from a guest thread's **Ban from webchat** button) keep the hash, the banner's Discord ID, their reason
-and creation time until manually removed, including after conversation deletion. IPv4 bans
+and creation time until manually removed, including after conversation deletion. Each ban is announced to moderators
+(moderators' room and mod log) with the guest's chosen name, the reason and the ban ID. IPv4 bans
 cover one address; IPv6 bans cover a /64. Shared networks may affect other visitors; VPNs and changing networks can
-bypass a network ban. Moderator-only `/webchat` commands provide both new-request and full guest-messaging pauses.
+bypass a network ban. For that, a guest thread's **Pause webchat** button lets tripsitters pause new requests (or all
+of webchat) for up to 24 hours, ending by itself, and moderator `/webchat` commands pause either way, timed or until
+resumed. Every pause also alerts moderators.
