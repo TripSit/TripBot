@@ -419,10 +419,13 @@ it('creates guest support through the shared helper flow, alerts only configured
     content: string; embeds: { toJSON: () => { description: string } }[]; flags: unknown[]; components: { toJSON: () => unknown }[];
   };
   expect(welcome.content).toBe('<@&team-role> <@&helper-role>');
-  // The pinned request at the top of the thread carries the ban and pause controls.
+  // The pinned request at the top of the thread carries the attention, ban and pause controls.
   const moderation = {
     type: 1,
     components: [
+      {
+        type: 2, custom_id: 'webchatAttention~web:session', label: '🔔 Get their attention', style: 1,
+      },
       {
         type: 2, custom_id: 'webchatBan~web:session', label: 'Ban from webchat', style: 4,
       },
@@ -442,7 +445,7 @@ it('creates guest support through the shared helper flow, alerts only configured
   // The team's announcement has them too, under the usual controls.
   expect(announcement.components.map(row => row.toJSON().components.map(button => button.custom_id))).toEqual([
     ['tripsitmeOwned~web:session', 'tripsitmeTeamClose~web:session', 'tripsitmeMeta~web:session', 'tripsitmeBackup~web:session', 'webchatBlock~web:session'],
-    ['webchatBan~web:session', 'webchatPause~web:session'],
+    ['webchatAttention~web:session', 'webchatBan~web:session', 'webchatPause~web:session'],
   ]);
   expect(dbMock.users.upsert).not.toHaveBeenCalled();
   expect(dbMock.user_tickets.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ first_message_id: 'announcement' }) }));

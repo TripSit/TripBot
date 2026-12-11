@@ -69,7 +69,8 @@ production migration were not performed as part of implementation.
 - `GET /api/v2/webchat/session` resumes the current ticket and returns a bounded
   snapshot of its latest 100 messages, excluding TripBot’s setup/welcome messages.
   `writable` says whether the guest can send messages (a team-resolved
-  conversation can). The `intake` summary is read from the existing welcome (or its pin when it leaves
+  conversation can). `attentionAt` is when a volunteer pressed **Get their attention**, for two minutes after
+  (otherwise null): the website plays a sound and flashes its tab once for each new value. The `intake` summary is read from the existing welcome (or its pin when it leaves
   recent history); no intake database fields are added. Browser polling is five seconds apart,
   with backoff on failure and hidden tabs. Gateway events invalidate the display
   cache; periodic fresh Discord reads recover missed events and edits/deletes.
@@ -227,7 +228,16 @@ Run `/webchat` in the configured support guild with **Ban Members** permission. 
 fresh for each action. Replies are private unless `ephemeral:False` is explicitly selected.
 
 The pinned request at the top of each guest support thread, the team's announcement of it in the coordination
-channel and the staff discussion thread have two buttons for tripsitters and anyone with Ban Members (not Helpers):
+channel and the staff discussion thread have three buttons.
+
+- **🔔 Get their attention** is for a guest who has gone quiet, perhaps in another tab. Anyone on the support team
+  can use it (tripsitters, Helpers and members with Manage Threads). TripBot records when it was pressed and posts
+  "*Name* is checking in: are you still there?" in the thread, so the guest sees it in their conversation. If their
+  page is open it plays a short chime and, if they're in another tab or app, flashes its tab title and icon until
+  they come back; a page opened within two minutes alerts too. The reply says whether the page was connected. It
+  can be pressed once every 30 seconds per guest. Visitors can turn the chime off on the page.
+
+The other two are for tripsitters and anyone with Ban Members (not Helpers):
 
 - **Ban from webchat** asks why in a form, then does what `/webchat ban` does: bans the network, revokes the session
   and closes the conversation. The reason is kept with the ban and posted, with the ban ID and who banned, where the

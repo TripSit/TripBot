@@ -27,6 +27,10 @@ const ENDED = new Set(['CLOSED', 'ARCHIVED', 'DELETED']);
 export const TEAM_RESOLVED_MESSAGE = 'It looks like you’re doing better! This conversation stays open if you want to keep talking: just reply here. '
   + 'When you’re ready, press “I’m good now!” to end it.';
 const TTL = 6 * 24 * 60 * 60 * 1000;
+// A volunteer's "Get their attention" alerts the guest's page for this long, so it still works if they come
+// back to the tab a little later. A second press within the cooldown is refused, so the guest isn't startled twice.
+const ATTENTION_WINDOW = 2 * 60 * 1000;
+const ATTENTION_COOLDOWN = 30 * 1000;
 export class WebchatError extends Error {
   constructor(public status: number, message: string, public code?: string) { super(message); }
 }
@@ -338,6 +342,30 @@ export async function noteToStaff(guildId: string, ticket: user_tickets, content
   }
 }
 
+/**
+ * A volunteer's "Get their attention", for a guest who has gone quiet: the guest's page plays a sound and flashes
+ * its tab until they come back to it, and a note in the thread, which they see in the conversation, asks if
+ * they're still there. Returns how many seconds to wait instead when someone asked moments ago.
+ */
+export async function requestGuestAttention(session: GuestSession, actorName: string): Promise<number | null> {
+  return withGuestLock(session.id, async () => {
+    const { session: current } = await guestTicket(session, true);
+    const since = current.attention_at ? Date.now() - current.attention_at.getTime() : Infinity;
+    if (since < ATTENTION_COOLDOWN) return Math.ceil((ATTENTION_COOLDOWN - since) / 1000);
+    const thread = await guestThread(current, true);
+    // Recorded first, so the page's next update already carries it when the note's message event arrives.
+    await db.webchat_sessions.update({ where: { id: current.id }, data: { attention_at: new Date() } });
+    notifyGuestChange(thread.id);
+    await thread.send({ content: `🔔 ${actorName} is checking in: are you still there? Reply here when you can.`, allowedMentions: { parse: [] } });
+    return null;
+  });
+}
+
+/** When a volunteer last asked for the guest's attention, while it should still alert their page. */
+function recentAttention(at: Date | null): string | null {
+  return at && Date.now() - at.getTime() < ATTENTION_WINDOW ? at.toISOString() : null;
+}
+
 /** Ends the conversation: the guest's "I'm good now!", or the team's Block guest with `revoke`. */
 export async function resolveGuest(session: GuestSession, revoke = false): Promise<void> {
   await withGuestLock(session.id, async () => {
@@ -606,7 +634,7 @@ export async function guestState(session: GuestSession) {
   const status = ticket.archived_at <= new Date() && !ENDED.has(ticket.status) ? 'ARCHIVED' : ticket.status;
   // Said outright, so the website needn't know which statuses accept messages (a resolved one does).
   return {
-    status, writable: !ENDED.has(status), displayName: current.display_name, messages, intake,
+    status, writable: !ENDED.has(status), displayName: current.display_name, messages, intake, attentionAt: recentAttention(current.attention_at),
   };
 }
 

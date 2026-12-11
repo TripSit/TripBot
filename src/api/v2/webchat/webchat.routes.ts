@@ -205,6 +205,8 @@ router.get('/privacy', wrap(async (_req, res) => {
     displayName: session.display_name,
     startedAt: session.started_at,
     expiresAt: session.expires_at,
+    // When a volunteer last used "Get their attention", which made this page play a sound and flash its tab.
+    attentionRequestedAt: session.attention_at,
     conversation: await guestState(session),
     note: 'The conversation view contains the latest 100 Discord messages. No support transcript is stored in the TripBot database. '
       + 'If you delete your conversation, the support team keeps its own notes about it, and this session\'s network record, '
