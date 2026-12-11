@@ -340,7 +340,12 @@ export async function teamResolveGuest(session: GuestSession): Promise<void> {
     const { ticket } = await guestTicket(session, true);
     if (ticket.status === 'RESOLVED') return;
     const thread = await guestThread(session, true);
-    await db.user_tickets.update({ where: { id: ticket.id }, data: { status: 'RESOLVED' } });
+    // As for a Discord member, resolving restarts the archive clock, so the guest has time to reply.
+    const expiry = ticketExpiryDates();
+    await db.user_tickets.update({
+      where: { id: ticket.id }, data: { status: 'RESOLVED', archived_at: expiry.archivedAt, deleted_at: expiry.deletedAt },
+    });
+    await db.webchat_sessions.update({ where: { id: session.id }, data: { expires_at: expiry.deletedAt } });
     notifyGuestChange(thread.id);
     await thread.send({ content: TEAM_RESOLVED_MESSAGE, allowedMentions: { parse: [] } });
     await setTicketChannelName(thread, retagTicketChannelName(thread.name, 'resolved'));

@@ -108,8 +108,9 @@ session; anonymous access and session creation have IP limits.
 The existing helper buttons dispatch a guest variant using `web:<session UUID>`:
 ownership, separate private staff discussion, backup, and team resolution are
 supported, plus Block guest. Actor membership/roles are fetched fresh. As for
-Discord members, team resolution marks the ticket resolved, tells the guest they
-can keep talking or press “I’m good now!”, and leaves the thread open: only the
+Discord members, team resolution marks the ticket resolved, restarts its archive
+and deletion clock (and the session's expiry with it), tells the guest they can
+keep talking or press “I’m good now!”, and leaves the thread open: only the
 guest ending the chat, Block guest, or the archive schedule ends it. Blocking
 revokes the session before Discord work and does not wait on thread renaming.
 Guest webhook messages bypass message commands and public chat bridges. Staff

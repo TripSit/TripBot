@@ -8,6 +8,7 @@ import {
   supportReady, withGuestLock, discardFailedRequest, teamResolveGuest, TEAM_RESOLVED_MESSAGE,
 } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
+import { ticketExpiryDates } from '../global/utils/tickets';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const requestId = '22222222-2222-4222-8222-222222222222';
@@ -446,10 +447,21 @@ it('lets the visitor retry a failed request, deleting its partial thread first',
 });
 
 it('keeps a team-resolved conversation open for the guest, as for Discord members', async () => {
-  dbMock.user_tickets.update.mockImplementation((async (args: { data: { status: string } }) => { ticket.status = args.data.status; return ticket; }) as never);
+  dbMock.user_tickets.update.mockImplementation((async (args: { data: Partial<typeof ticket> }) => {
+    Object.assign(ticket, args.data); return ticket;
+  }) as never);
   thread.client = { channels: { fetch: vi.fn(async () => null) } };
+  // Opened a while ago: without a fresh clock it would archive a minute after being resolved.
+  ticket.archived_at = new Date(Date.now() + 60000);
   await teamResolveGuest(current);
-  expect(dbMock.user_tickets.update).toHaveBeenCalledWith({ where: { id: 'ticket' }, data: { status: 'RESOLVED' } });
+  const expiry = ticketExpiryDates();
+  expect(dbMock.user_tickets.update).toHaveBeenCalledWith({
+    where: { id: 'ticket' }, data: { status: 'RESOLVED', archived_at: expect.any(Date), deleted_at: expect.any(Date) },
+  });
+  expect(Math.abs(ticket.archived_at.getTime() - expiry.archivedAt.getTime())).toBeLessThan(5000);
+  expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith({ where: { id }, data: { expires_at: expect.any(Date) } });
+  const sessionExpiry = (dbMock.webchat_sessions.update.mock.calls.at(-1)?.[0] as { data: { expires_at: Date } }).data.expires_at;
+  expect(Math.abs(sessionExpiry.getTime() - expiry.deletedAt.getTime())).toBeLessThan(5000);
   expect(thread.send).toHaveBeenCalledWith({ content: TEAM_RESOLVED_MESSAGE, allowedMentions: { parse: [] } });
   expect(thread.edit).not.toHaveBeenCalled();
   expect(await guestState(current)).toMatchObject({ status: 'RESOLVED', writable: true });
