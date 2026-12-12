@@ -1,9 +1,10 @@
-import express, { RequestHandler } from 'express';
+import express, { Request, RequestHandler, Response } from 'express';
 import RateLimit from 'express-rate-limit';
 import type { GuestBrowserContext } from '../../../discord/utils/tripsitme';
 import {
-  GuestSession, WebchatError, guestState, newGuestSession, sessionFromSecret,
-  startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession,
+  GuestSession, UNAVAILABLE, WebchatError, guestState, newGuestSession, sessionFromSecret,
+  startGuestRequest, sendGuestMessage, resolveGuest, deleteGuestData, canRestartGuestSession, supportReady, discardFailedRequest,
+  reopenGuestTicket, guestMedia,
 } from './webchat.service';
 
 import { networkKey, guestAccess, bindGuestNetwork } from './webchat.moderation';
@@ -19,10 +20,28 @@ function browserContext(value: unknown): GuestBrowserContext | undefined {
   return { requestNumber, utcOffsetMinutes };
 }
 
+/**
+ * A visitor about to write a request is told when no conversation could be opened now (the bot is offline,
+ * or the support channels, roles or permissions are wrong), so the website can offer its backup chat first.
+ * An open conversation keeps working.
+ */
+async function withAvailability<T extends { status: string }>(state: T): Promise<T> {
+  if (state.status !== 'NEW' || await supportReady()) return state;
+  return { ...state, status: 'UNAVAILABLE' };
+}
+
 const router = express.Router();
 const production = () => process.env.NODE_ENV === 'production';
 const secureCookie = () => production() || process.env.WEBCHAT_ORIGIN?.startsWith('https:') === true;
 const cookieName = () => (secureCookie() ? '__Host-tripsit-webchat' : 'tripsit-webchat');
+/** A new guest identity, bound to the visitor's network and handed to the browser as an HttpOnly cookie. */
+async function issueSession(res: Response): Promise<GuestSession> {
+  const created = await newGuestSession(res.locals.networkKey);
+  res.cookie(cookieName(), created.secret, {
+    httpOnly: true, secure: secureCookie(), sameSite: 'strict', path: '/', maxAge: 6 * 24 * 60 * 60 * 1000,
+  });
+  return created.session;
+}
 const limit = (max: number, windowMs = 60000, session = false) => RateLimit({
   max,
   windowMs,
@@ -34,6 +53,8 @@ const limit = (max: number, windowMs = 60000, session = false) => RateLimit({
 const createLimit = limit(10, 60 * 60 * 1000);
 const writeLimit = limit(20, 60000, true);
 const readLimit = limit(40, 60000, true);
+// Pictures in a conversation load together, and the browser keeps them, so they have their own budget.
+const mediaLimit = limit(120, 60000, true);
 const preAuthLimit = limit(120);
 const wrap = (handler: RequestHandler): RequestHandler => async (req, res, next) => {
   try { await handler(req, res, next); } catch (error) {
@@ -75,7 +96,8 @@ router.use(wrap(async (req, res, next) => {
 router.use((req, res, next) => {
   if (!res.locals.guest) { preAuthLimit(req, res, next); return; }
   // Apply budgets before restricted-state responses too, so a paused/blocked cookie cannot flood database reads.
-  if (req.method === 'GET') readLimit(req, res, next);
+  if (req.method === 'GET' && req.path.startsWith('/media/')) mediaLimit(req, res, next);
+  else if (req.method === 'GET') readLimit(req, res, next);
   else writeLimit(req, res, next);
 });
 router.use(wrap(async (req, res, next) => {
@@ -95,31 +117,59 @@ router.use(wrap(async (req, res, next) => {
   throw new WebchatError(access.status === 'BLOCKED' ? 403 : 503, access.notice, access.status);
 }));
 router.post('/session', createLimit, wrap(async (req, res) => {
-  let session = res.locals.guest as GuestSession | null;
+  const previous = res.locals.guest as GuestSession | null;
+  let session = previous;
   const previousCookie = sessionCookie(req);
+  // Asking for help again after a conversation ended picks the same support thread back up while it still exists.
+  if (session?.started_at && req.body?.restart === true && await reopenGuestTicket(session)) {
+    res.json(await guestState(session)); return;
+  }
   if (session?.started_at && req.body?.restart === true && previousCookie && await canRestartGuestSession(previousCookie)) session = null;
   if (!session) {
     if (previousCookie && (req.body?.restart !== true || !await canRestartGuestSession(previousCookie))) {
       throw new WebchatError(401, 'This chat session has expired.');
     }
-    const created = await newGuestSession(res.locals.networkKey);
-    session = created.session;
-    res.cookie(cookieName(), created.secret, {
-      httpOnly: true, secure: secureCookie(), sameSite: 'strict', path: '/', maxAge: 6 * 24 * 60 * 60 * 1000,
-    });
+    // A request that never finished opening is closed, and its partial thread deleted, before a new one starts.
+    if (previous) await discardFailedRequest(previous);
+    session = await issueSession(res);
   }
-  res.json(await guestState(session));
+  res.json(await withAvailability(await guestState(session)));
 }));
+// Opening the page creates nothing. A visitor without a cookie gets a session with their first request
+// (or POST /session), so page views neither fill the database nor use up a shared network's session budget.
+const firstRequest = (req: Request, res: Response) => !res.locals.guest && !sessionCookie(req)
+  && req.method === 'POST' && req.path === '/request';
+router.get('/session', wrap(async (req, res, next) => {
+  if (res.locals.guest || sessionCookie(req)) { next(); return; }
+  res.json(await withAvailability({ status: 'NEW', displayName: null, messages: [] }));
+}));
+router.post('/request', (req, res, next) => {
+  if (firstRequest(req, res)) createLimit(req, res, next);
+  else next();
+});
 router.use(wrap(async (req, res, next) => {
   const session = res.locals.guest as GuestSession | null;
-  if (!session) throw new WebchatError(401, 'This chat session has expired.');
+  if (!session && !firstRequest(req, res)) throw new WebchatError(401, 'This chat session has expired.');
   next();
 }));
 router.get('/events', wrap(async (req, res) => {
   await openGuestStream(res, res.locals.guest, sessionCookie(req) as string, res.locals.networkKey);
 }));
 router.get('/session', wrap(async (_req, res) => {
-  res.json(await guestState(res.locals.guest));
+  res.json(await withAvailability(await guestState(res.locals.guest)));
+}));
+router.get('/media/:messageId/:index', wrap(async (req, res) => {
+  const { messageId, index } = req.params;
+  const media = await guestMedia(res.locals.guest, String(messageId), /^\d$/.test(String(index)) ? Number(index) : -1);
+  res.set({
+    'Content-Type': media.type,
+    'Cache-Control': 'private, max-age=3600',
+    'Content-Disposition': 'inline',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  });
+  res.send(media.body);
 }));
 router.post('/request', wrap(async (req, res) => {
   const { displayName, triage, intro } = req.body ?? {};
@@ -130,8 +180,11 @@ router.post('/request', wrap(async (req, res) => {
     throw new WebchatError(400, 'Enter a name (1–32 characters), substance details (up to 120), and your situation (1–1,100).');
   }
   const context = browserContext(req.body?.browserContext);
-  await startGuestRequest(res.locals.guest, displayName.trim(), triage.trim(), intro.trim(), context);
-  res.json(await guestState(res.locals.guest));
+  // Checked again before anything is written, in case support stopped being available.
+  if (!(res.locals.guest as GuestSession | null)?.started_at && !await supportReady()) throw new WebchatError(503, UNAVAILABLE, 'UNAVAILABLE');
+  const session = (res.locals.guest as GuestSession | null) ?? await issueSession(res);
+  await startGuestRequest(session, displayName.trim(), triage.trim(), intro.trim(), context);
+  res.json(await guestState(session));
 }));
 router.post('/messages', wrap(async (req, res) => {
   const { requestId, text } = req.body ?? {};
@@ -153,7 +206,9 @@ router.get('/privacy', wrap(async (_req, res) => {
     startedAt: session.started_at,
     expiresAt: session.expires_at,
     conversation: await guestState(session),
-    note: 'The conversation view contains the latest 100 Discord messages. No support transcript is stored in the TripBot database.',
+    note: 'The conversation view contains the latest 100 Discord messages. No support transcript is stored in the TripBot database. '
+      + 'If you delete your conversation, the support team keeps its own notes about it, and this session\'s network record, '
+      + 'for moderation until the ticket is removed on its normal schedule.',
   });
 }));
 router.delete('/session', wrap(async (_req, res) => {

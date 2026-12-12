@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import {
-  networkKey, guestAccess, bindGuestNetwork, banGuestNetwork, setWebchatMode, webchatMode,
+  networkKey, guestAccess, bindGuestNetwork, banGuestNetwork, banGuestSession, setWebchatMode, webchatMode, webchatControl,
+  alertModerators, describePause,
 } from './v2/webchat/webchat.moderation';
 import { GuestSession } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
@@ -65,8 +66,71 @@ it('defaults to open and persists controls with moderator attribution', async ()
   await setWebchatMode('ALL_PAUSED', 'mod');
   expect(dbMock.webchat_controls.upsert).toHaveBeenCalledWith({
     where: { guild_id: 'guild' },
-    create: { guild_id: 'guild', mode: 'ALL_PAUSED', updated_by: 'mod' },
-    update: { mode: 'ALL_PAUSED', updated_by: 'mod' },
+    create: {
+      guild_id: 'guild', mode: 'ALL_PAUSED', paused_until: null, updated_by: 'mod',
+    },
+    update: { mode: 'ALL_PAUSED', paused_until: null, updated_by: 'mod' },
+  });
+});
+describe('a timed pause', () => {
+  const hour = 60 * 60 * 1000;
+  it('records when it ends, and resuming clears it', async () => {
+    const until = new Date(Date.now() + hour);
+    await setWebchatMode('NEW_REQUESTS_PAUSED', 'tripsitter', until);
+    expect(dbMock.webchat_controls.upsert).toHaveBeenLastCalledWith(expect.objectContaining({
+      update: { mode: 'NEW_REQUESTS_PAUSED', paused_until: until, updated_by: 'tripsitter' },
+    }));
+    await setWebchatMode('OPEN', 'mod', until);
+    expect(dbMock.webchat_controls.upsert).toHaveBeenLastCalledWith(expect.objectContaining({
+      update: { mode: 'OPEN', paused_until: null, updated_by: 'mod' },
+    }));
+  });
+  it('is in force until its time, then webchat is open again by itself', async () => {
+    const until = new Date(Date.now() + hour);
+    dbMock.webchat_controls.findUnique.mockResolvedValue({ mode: 'ALL_PAUSED', paused_until: until } as never);
+    expect(await webchatControl()).toEqual({ mode: 'ALL_PAUSED', until });
+    expect((await guestAccess('current', session))?.status).toBe('PAUSED');
+    dbMock.webchat_controls.findUnique.mockResolvedValue({ mode: 'ALL_PAUSED', paused_until: new Date(Date.now() - 1) } as never);
+    expect(await webchatControl()).toEqual({ mode: 'OPEN', until: null });
+    expect(await guestAccess('current', session, true)).toBeNull();
+  });
+  it('says what stopped and when it ends', () => {
+    const until = new Date('2026-12-11T13:00:00Z');
+    const at = until.getTime() / 1000;
+    expect(describePause('NEW_REQUESTS_PAUSED', until, '1 hour'))
+      .toBe(`paused new webchat requests (open conversations continue) for 1 hour, until <t:${at}:t> (<t:${at}:R>)`);
+    expect(describePause('ALL_PAUSED', null)).toBe('paused all of webchat, including open conversations until someone resumes it');
+  });
+});
+describe('alerting moderators', () => {
+  const alert = 'Guest banned';
+  const send = vi.fn();
+  const fetchChannel = vi.fn();
+  const room = (guildId = 'guild') => ({
+    isDMBased: () => false, isSendable: () => true, guildId, send,
+  });
+  beforeEach(() => {
+    send.mockReset(); fetchChannel.mockReset();
+    fetchChannel.mockImplementation(async (id: string) => room(id === 'elsewhere' ? 'other' : 'guild'));
+    vi.stubGlobal('discordClient', { channels: { fetch: fetchChannel } });
+    dbMock.discord_guilds.upsert.mockResolvedValue({ channel_moderators: 'mods', channel_mod_log: 'modlog', role_moderator: 'moderator' } as never);
+  });
+  it('pings moderators in their room and records it in the mod log', async () => {
+    await alertModerators('guild', alert);
+    expect(fetchChannel).toHaveBeenCalledWith('mods');
+    expect(fetchChannel).toHaveBeenCalledWith('modlog');
+    expect(send).toHaveBeenCalledWith({ content: `<@&moderator> ${alert}`, allowedMentions: { parse: [], roles: ['moderator'] } });
+    expect(send).toHaveBeenCalledWith({ content: alert, allowedMentions: { parse: [], roles: [] } });
+  });
+  it('skips rooms that are not set up or not in this server', async () => {
+    dbMock.discord_guilds.upsert.mockResolvedValue({ channel_moderators: 'elsewhere', channel_mod_log: null, role_moderator: null } as never);
+    await alertModerators('guild', alert);
+    expect(fetchChannel).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('never fails the action it reports', async () => {
+    fetchChannel.mockRejectedValue(new Error('Missing Access'));
+    await expect(alertModerators('guild', alert)).resolves.toBeUndefined();
   });
 });
 it('binds legacy sessions once without overwriting a concurrent binding', async () => {
@@ -87,9 +151,22 @@ it('creates an idempotent ban from a scoped support or staff thread without reta
   });
   expect(dbMock.webchat_bans.upsert).toHaveBeenCalledWith({
     where: { guild_id_network_key: { guild_id: 'guild', network_key: 'original' } },
-    create: { guild_id: 'guild', network_key: 'original', created_by: 'mod' },
+    create: {
+      guild_id: 'guild', network_key: 'original', created_by: 'mod', reason: null,
+    },
     update: {},
   });
+});
+it('keeps the reason given for a ban, trimmed', async () => {
+  dbMock.webchat_bans.upsert.mockResolvedValue({ id: 'ban' } as never);
+  await banGuestSession(session as never, 'tripsitter', '  Spamming the form  ');
+  expect(dbMock.webchat_bans.upsert).toHaveBeenCalledWith(expect.objectContaining({
+    create: {
+      guild_id: 'guild', network_key: 'original', created_by: 'tripsitter', reason: 'Spamming the form',
+    },
+    // A network that's already banned keeps its first reason.
+    update: {},
+  }));
 });
 it.each([null, { ...session, network_key: null }])('does not invent a network ban for a missing or legacy target', async value => {
   dbMock.webchat_sessions.findFirst.mockResolvedValue(value);

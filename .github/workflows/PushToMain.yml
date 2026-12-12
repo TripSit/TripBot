@@ -37,7 +37,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Use Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: ".nvmrc"
           cache: "npm"
@@ -92,7 +92,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: ".nvmrc"
           cache: "npm"
@@ -108,10 +108,40 @@ jobs:
           path: coverage
       - name: Verify coverage report
         run: test -s coverage/lcov.info
-      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+      - name: SonarQube scan
+        id: sonar_scan
+        # Sonar rejects an analysis older than one another job already submitted for this project
+        # (#1638). The next steps retry once in that case only, and the last step fails the job otherwise.
+        continue-on-error: true
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      - name: Check whether a concurrent scan superseded this one
+        id: sonar_race
+        if: ${{ steps.sonar_scan.outcome == 'failure' }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: bash .github/scripts/sonar-analysis-race.sh
+      - name: Retry SonarQube scan with a fresh analysis date
+        id: sonar_retry
+        if: ${{ steps.sonar_race.outputs.retry == 'true' }}
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      - name: Report exact Sonar quality-gate failure
+        if: ${{ !cancelled() && steps.sonar_scan.outcome == 'failure' && steps.sonar_retry.outcome != 'success' }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: bash .github/scripts/report-sonar-gate.sh
+      - name: Fail when the Sonar scan did not pass
+        if: ${{ !cancelled() && steps.sonar_scan.outcome == 'failure' && steps.sonar_retry.outcome != 'success' }}
+        run: |
+          echo "::error::SonarScan failed; see the scan and report steps above."
+          exit 1
   release-policy-tests:
     name: Release policy tests
     runs-on: ubuntu-latest
@@ -120,7 +150,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
       - run: node --test .github/scripts/release-policy.test.mjs

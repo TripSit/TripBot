@@ -11,6 +11,8 @@ const h = vi.hoisted(() => {
   return {
     context: vi.fn(),
     guestControl: vi.fn(),
+    guestBan: vi.fn(),
+    guestPause: vi.fn(),
     applicationApprove: vi.fn(),
     tripsitmeButton: vi.fn(),
     tripsitmeOwned: vi.fn(),
@@ -43,7 +45,7 @@ const h = vi.hoisted(() => {
   };
 });
 
-vi.mock('../../utils/webchatControls', () => ({ default: h.guestControl }));
+vi.mock('../../utils/webchatControls', () => ({ default: h.guestControl, guestBanButton: h.guestBan, guestPauseButton: h.guestPause }));
 vi.mock('../../utils/context', () => ({ default: h.context }));
 vi.mock('../../utils/application', () => ({ applicationApprove: h.applicationApprove, applicationStart: vi.fn(), applicationReject: vi.fn() }));
 vi.mock('../../utils/tripsitme', () => ({
@@ -295,4 +297,17 @@ it('routes guest helper controls through the guest authorization handler', async
   const interaction = click('tripsitmeOwned~web:11111111-1111-4111-8111-111111111111');
   await buttonClick(interaction as never, {} as never);
   expect(h.guestControl).toHaveBeenCalledWith(interaction);
+});
+it('opens the ban form for a guest straight away, without deferring first', async () => {
+  const interaction = click('webchatBan~web:11111111-1111-4111-8111-111111111111');
+  await buttonClick(interaction as never, {} as never);
+  expect(h.guestBan).toHaveBeenCalledWith(interaction);
+  expect(h.guestControl).not.toHaveBeenCalled();
+});
+it('opens the pause form straight away too', async () => {
+  const interaction = click('webchatPause~web:11111111-1111-4111-8111-111111111111');
+  await buttonClick(interaction as never, {} as never);
+  expect(h.guestPause).toHaveBeenCalledWith(interaction);
+  expect(h.guestBan).not.toHaveBeenCalled();
+  expect(h.guestControl).not.toHaveBeenCalled();
 });

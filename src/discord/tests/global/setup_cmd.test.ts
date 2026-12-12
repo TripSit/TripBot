@@ -132,6 +132,37 @@ describe('setup command', () => {
       await flushPromises();
       expect(foreign.deferReply).not.toHaveBeenCalled();
     });
+
+    it('adds the TripBot issue button only in the TripSit guild', async () => {
+      const postPanel = async (guildId: string) => {
+        const channel = textChannel();
+        const submit = {
+          customId: 'helpdeskModal~int1', guild: {}, channel, deferReply: vi.fn(), editReply: vi.fn(), fields: { getTextInputValue: vi.fn(() => 'v') },
+        };
+        db.discord_guilds.update = vi.fn().mockResolvedValue({ channel_tripsit: null }) as never;
+        const stub = slashStub({
+          subcommand: 'techhelp', channel, guild: { id: guildId, name: 'Guild' }, options: { roletechreviewer: { id: 'rev' } },
+        });
+        stub.awaitModalSubmit.mockImplementationOnce(resolvingModal(submit));
+        await setup.execute(stub as never);
+        await flushPromises();
+        return { intro: JSON.stringify(stub.showModal.mock.calls[0][0]), panel: JSON.stringify(vi.mocked(channel.send).mock.calls[0][0]) };
+      };
+      const previous = e.DISCORD_GUILD_ID;
+      e.DISCORD_GUILD_ID = 'tripsit';
+      try {
+        const tripsit = await postPanel('tripsit');
+        expect(tripsit.panel).toContain('techHelpClick~tripbot');
+        expect(tripsit.panel.indexOf('techHelpClick~tripbot')).toBeLessThan(tripsit.panel.indexOf('techHelpClick~other'));
+        expect(tripsit.intro).toContain('green🟩button');
+        const other = await postPanel('elsewhere');
+        expect(other.panel).toContain('techHelpClick~other');
+        expect(other.panel).not.toContain('techHelpClick~tripbot');
+        expect(other.intro).not.toContain('green🟩button');
+      } finally {
+        e.DISCORD_GUILD_ID = previous;
+      }
+    });
   });
 
   describe('tripsit', () => {

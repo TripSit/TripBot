@@ -3,7 +3,7 @@ import {
   ButtonInteraction,
   Client,
 } from 'discord.js';
-import guestHelperButton from '../utils/webchatControls';
+import guestHelperButton, { guestBanButton, guestPauseButton } from '../utils/webchatControls';
 import commandContext from '../utils/context';
 import { applicationApprove } from '../utils/application';
 import {
@@ -143,6 +143,15 @@ const buttonRoutes: [string, (interaction: ButtonInteraction) => Promise<unknown
 export async function buttonClick(interaction:ButtonInteraction, discordClient:Client) {
   log.info(F, await commandContext(interaction));
   const buttonID = interaction.customId;
+  // These open a form, so they must answer before anything defers the interaction.
+  if (buttonID.startsWith('webchatBan~web:')) {
+    await guestBanButton(interaction);
+    return;
+  }
+  if (buttonID.startsWith('webchatPause~web:')) {
+    await guestPauseButton(interaction);
+    return;
+  }
   if (/^(tripsitmeOwned|tripsitmeMeta|tripsitmeBackup|tripsitmeTeamClose|webchatBlock)~web:/.test(buttonID)) {
     await guestHelperButton(interaction);
     return;

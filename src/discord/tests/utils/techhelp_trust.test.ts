@@ -92,6 +92,24 @@ describe('techHelpClick', () => {
     await flushPromises();
   });
 
+  it('sends TripBot issues to the developers instead of the tech help role', async () => {
+    guildRow(null);
+    const {
+      interaction, raw, submit, thread,
+    } = setup({ issue: 'tripbot', role: { toString: (): string => '<@&dev>' } });
+    await techHelpClick(interaction);
+    expect(raw.guild?.roles.fetch).toHaveBeenCalledWith(env.ROLE_DEVELOPER);
+    const modal = JSON.stringify(raw.showModal.mock.calls[0][0]);
+    expect(modal).toContain('TripBot Issue');
+    expect(modal).toContain('When I used /<command>, TripBot');
+    await flushPromises();
+    const [created] = submit.channel.threads.create.mock.calls[0] as unknown as [{ name: string }];
+    expect(created.name).toContain("Ally's tripbot issue!");
+    const [{ content, components }] = thread.send.mock.calls[0] as unknown as [{ content: string; components: unknown[] }];
+    expect(content).toContain('Hey <@&dev>!');
+    expect(JSON.stringify(components)).toContain('techHelpOwn~tripbot~a1');
+  });
+
   it('opens a private ticket thread, mentioning the team and scrubbing user mentions', async () => {
     guildRow('role1');
     const { interaction, submit, thread } = setup();

@@ -45,31 +45,77 @@ production migration were not performed as part of implementation.
 
 ## Flow and access
 
+- Opening the page creates nothing: `GET /api/v2/webchat/session` without a
+  cookie answers `NEW` (or `UNAVAILABLE`, or the pause/ban answer) without
+  storing anything. The visitor's first `POST /request` creates the session
+  and cookie (counted against the session-creation limit), so page views
+  neither fill the database nor use up a shared network's ten-per-hour session
+  budget. An unknown or expired cookie still gets 401.
 - `POST /api/v2/webchat/session` bootstraps a guest cookie. A present but invalid or
   revoked cookie is rejected instead of silently replacing the identity. An explicit
-  `{ "restart": true }` can replace a missing/expired cookie record or an archived, closed, or resolved request.
-  Ended requests get a new session and must submit a fresh intake; the previous
-  ticket remains on its original deletion schedule. Network bans and new-request
-  pause mode still apply. Active sessions
+  `{ "restart": true }` can replace a missing/expired cookie record, an archived or ended request,
+  or a request that never finished opening.
+  A conversation that ended (the guest pressed “I’m good now!”, or the schedule
+  archived it) is picked back up while its support thread still exists, as for
+  Discord members who ask for help again: the same thread is unarchived and
+  unlocked, the ticket reopens with a fresh archive and deletion clock (and the
+  session's expiry with it), TripBot greets the guest in the thread, and the team
+  is told where it coordinates, with a ping if the guest was away more than five
+  minutes. The answer is then the open conversation, not `NEW`. Only when there's
+  no thread left (or the reopen can't be done) does an ended request get a new
+  session and a fresh intake; the previous ticket remains on its original
+  deletion schedule. Network bans and new-request pause mode still apply. Active sessions
   are resumed and support-team revocations cannot be bypassed with this option.
 - `GET /api/v2/webchat/session` resumes the current ticket and returns a bounded
   snapshot of its latest 100 messages, excluding TripBot’s setup/welcome messages.
-  The `intake` summary is read from the existing welcome (or its pin when it leaves
+  `writable` says whether the guest can send messages (a team-resolved
+  conversation can). The `intake` summary is read from the existing welcome (or its pin when it leaves
   recent history); no intake database fields are added. Browser polling is five seconds apart,
   with backoff on failure and hidden tabs. Gateway events invalidate the display
   cache; periodic fresh Discord reads recover missed events and edits/deletes.
+- Before a visitor writes a request, `GET` and `POST /session` answer `UNAVAILABLE`
+  instead of `NEW` if no conversation could be opened now: the bot is offline,
+  or the support channels, roles or permissions are wrong. The website then
+  shows its backup chat. The check is cached for a minute (15 seconds after a
+  failure). An open conversation is not affected.
 - `POST /api/v2/webchat/request` accepts `displayName` (1–32 characters), `triage`
-  (up to 120; optional for non-substance requests), and `intro` (1–1,100).
+  (up to 120; optional for non-substance requests), and `intro` (1–1,100). It
+  checks the support setup again before anything is written, answering 503 with
+  `code: "UNAVAILABLE"` if it fails.
 - `POST /api/v2/webchat/messages` accepts `text` (1–2,000) and a UUID v4
   `requestId`. Discord delivery is via a dedicated parent-channel incoming
-  webhook, targeting only the stored thread. Mentions are disabled.
-- `POST /api/v2/webchat/resolve` closes the ticket and blocks guest sending before
-  archiving/locking in Discord. A failed Discord operation can be retried.
+  webhook, targeting only the stored thread. Mentions and link previews are
+  disabled, so a guest's links never unfurl images in front of volunteers.
+  Guests can only send text: the webhook never sends files or embeds, and the
+  conversation never shows pictures on a guest's message.
+- `GET /api/v2/webchat/media/<message ID>/<index>` serves a picture a volunteer
+  shared: an image attachment (PNG, JPEG, GIF or WebP; never SVG), or the
+  picture or GIF Discord previews for a posted image link, whose link is then
+  left out of the message text. Messages list these as `media` (kind, name and
+  size only). TripBot reads the message from the guest's own thread again and
+  fetches the file itself, only from Discord's CDN and media proxy, without
+  following redirects and up to 8 MB, so the guest's browser never connects to
+  Discord and Discord's expiring links don't matter. Files are served inert
+  (`nosniff`, a sandboxing CSP) and cached privately for an hour, with their own
+  per-session limit of 120 a minute.
+- `POST /api/v2/webchat/resolve` is the guest's “I’m good now!”. It closes the
+  ticket and blocks guest sending before archiving/locking in Discord. As for a
+  Discord member, TripBot posts “<name> (web guest) has indicated that they no
+  longer need help!” in the thread and where the team coordinates. A failed
+  Discord operation can be retried.
 - `GET /api/v2/webchat/privacy` returns guest-visible session data and the latest
   conversation snapshot without access secrets or internal routing IDs.
-- `DELETE /api/v2/webchat/session` deletes support/staff-discussion threads,
-  the staff announcement, the ticket, guest user, session, and delivery metadata.
-  Discord cleanup precedes database removal; errors preserve retryability.
+- `DELETE /api/v2/webchat/session` deletes the guest's support thread, delivery
+  records, and chosen name, and replaces the session's secret so the browser's
+  cookie no longer opens anything. The staff discussion thread, coordination
+  announcement and the session's network record are kept for dealing with abuse
+  (moderators can still ban the network), with a note to staff that the guest
+  deleted the conversation. The ticket row stays, closed, so the normal
+  retention schedule deletes those staff records and then the guest's remaining
+  rows. A session that never asked for help is removed at once. Deletion while
+  the conversation is still opening is refused (409), as thread creation runs
+  outside the guest lock. Discord cleanup precedes database changes; errors
+  preserve retryability.
 
 All routes derive authorization from a hashed opaque secret in an HttpOnly,
 SameSite=Strict, host-only cookie (Secure on HTTPS; `__Host-` on HTTPS).
@@ -82,7 +128,11 @@ session; anonymous access and session creation have IP limits.
 
 The existing helper buttons dispatch a guest variant using `web:<session UUID>`:
 ownership, separate private staff discussion, backup, and team resolution are
-supported, plus Block guest. Actor membership/roles are fetched fresh. Blocking
+supported, plus Block guest. Actor membership/roles are fetched fresh. As for
+Discord members, team resolution marks the ticket resolved, restarts its archive
+and deletion clock (and the session's expiry with it), tells the guest they can
+keep talking or press “I’m good now!”, and leaves the thread open: only the
+guest ending the chat, Block guest, or the archive schedule ends it. Blocking
 revokes the session before Discord work and does not wait on thread renaming.
 Guest webhook messages bypass message commands and public chat bridges. Staff
 notes belong in the meta thread; all ordinary support-thread replies are visible
@@ -93,15 +143,24 @@ and the thread link, keeping intake inside the support thread.
 
 Session creation is reserved in PostgreSQL before Discord work. Refresh/retry
 cannot create a second ticket for the same session. Completed creation can recover
-from a restart before the readiness write. Partial creation older than two minutes
-is reported as failed; inspect the saved ticket instead of creating duplicates.
-Guests can delete the partial request from webchat and seek support if necessary.
+from a restart before the readiness write, even after it was reported as failed.
+Partial creation older than two minutes is reported as failed. The visitor can
+then try again with `POST /session` and `{ "restart": true }`: the failed
+request is closed and its partial support thread deleted first, so nobody
+answers into a thread the visitor can no longer see. The website also offers
+its backup chat.
 
 PostgreSQL advisory locks serialize guest sends, resolution, and helper controls.
-A delivery ID is reserved before posting. If Discord accepts a message but the
-response/database write is lost, the same request returns an honest uncertain
-state instead of blindly sending again. The UI offers a delivery check using the
-same request ID and a way to continue without resending.
+A delivery ID is reserved before posting. If Discord rejects the message (a 4xx
+answer), nothing was posted: the reservation is removed and the API answers 502
+with `code: "NOT_SENT"`, so the website keeps the text for the visitor to send
+again. If there was no answer, or a Discord server error, the message may have
+been posted, so the request is reported uncertain (202) and never resent
+automatically. The website's delivery check repeats the same request ID: the
+server then looks in the thread for a message from the guest webhook with the
+same text, posted since 15 seconds before the reservation. If found, its ID is
+recorded and the message counts as sent. If it is not there and 15 seconds have
+passed, the reservation is removed and `NOT_SENT` returned.
 
 The existing five-minute unanswered-request reminder supports guest tickets without
 mentioning a nonexistent Discord user or directing them to inaccessible rooms.
@@ -114,8 +173,9 @@ or intake content goes to database fields, application logs, analytics, or AI.
 Privacy disclosure is included in `/privacy`, README, and the webchat interface.
 Confirm published privacy-policy text matches before public rollout.
 
-The first version is plain text, with a placeholder for Discord attachments.
-No attachments, reactions, DMs, voice, cross-device recovery, or other channels.
+Volunteers' images and GIFs are shown (see `/media` above); other attachments
+show a placeholder. Guests send text only. No reactions, DMs, voice,
+cross-device recovery, or other channels.
 Clearing cookies loses access. Discord account bans do not identify anonymous
 visitors; session revocation and IP/session limits are the available controls.
 Rate-limit/cache state is process-local: use a single API/bot process for this
@@ -135,7 +195,8 @@ Verified on 2026-12-09 in the existing development guild with synthetic messages
   conversation isolation pass.
 - Existing ownership, staff discussion, backup, and resolution controls work for
   guests; staff notes stay out of webchat. Closing blocks guest sends. Explicit
-  deletion removes threads, announcements, sessions, tickets, and guest users.
+  deletion removes the support thread, the guest's name, delivery IDs and browser
+  access, and keeps the staff discussion for retention.
 - The test script removes its temporary channels, helper role, and database.
 
 To repeat the opt-in integration check inside the development container:
@@ -165,15 +226,34 @@ Guest intake is one pinned embed with “What they've taken” and “Their issu
 Run `/webchat` in the configured support guild with **Ban Members** permission. Membership and permissions are fetched
 fresh for each action. Replies are private unless `ephemeral:False` is explicitly selected.
 
-- `/webchat status` shows the current mode and active ban count.
+The pinned request at the top of each guest support thread, the team's announcement of it in the coordination
+channel and the staff discussion thread have two buttons for tripsitters and anyone with Ban Members (not Helpers):
+
+- **Ban from webchat** asks why in a form, then does what `/webchat ban` does: bans the network, revokes the session
+  and closes the conversation. The reason is kept with the ban and posted, with the ban ID and who banned, where the
+  team coordinates. A guest session with no network on record is revoked instead (that browser only).
+- **Pause webchat** is for someone banned coming straight back from another network. It asks for how long (15
+  minutes, 1 hour, 6 hours or 24 hours), what to stop (new requests, the default, so people already talking to the
+  team can carry on; or everything) and, optionally, why. Webchat opens again by itself at that time. It won't
+  change a pause already in force; a moderator can, with `/webchat pause` or `/webchat resume`.
+
+Every ban and pause, from a button or a command, alerts moderators: a message in the moderators' room that pings the
+moderator role, and the same record in the mod log (`channel_moderators`, `role_moderator` and `channel_mod_log` in
+the guild settings; any that isn't set is skipped). Ban alerts include the reason, the ban ID, the thread and the
+`/webchat unban` command. Requests opened before these buttons existed don't have them; use the commands there.
+
+- `/webchat status` shows the current mode, when a timed pause ends, and the active ban count.
 - `/webchat pause mode:NEW_REQUESTS_PAUSED` stops new intakes and sessions while existing conversations continue.
 - `/webchat pause mode:ALL_PAUSED` stops guest reads and messaging as well as new requests.
-- `/webchat resume` reopens webchat. Pause mode survives bot restarts.
-- `/webchat ban confirm:True thread:<private support or staff thread>` blocks the network captured by that guest
+- `for:` (15 minutes, 1 hour, 6 hours or 24 hours) makes either pause end by itself. Without it, a pause lasts until
+  `/webchat resume`.
+- `/webchat resume` reopens webchat. Pauses, and when a timed one ends (`webchat_controls.paused_until`), survive bot
+  restarts.
+- `/webchat ban confirm:True thread:<private support or staff thread> reason:<why>` blocks the network captured by that guest
   session and closes the conversation. Omit `thread` when running inside that guest's support/staff thread. The
   confirmation acknowledges that other people sharing the network can also be blocked. A failed Discord closure
   does not roll back a committed network ban. Existing **Block guest** buttons only revoke that browser session.
-- `/webchat bans` lists the latest ten active ban IDs and creation dates, never IPs or network hashes.
+- `/webchat bans` lists the latest ten active ban IDs, creation dates and reasons, never IPs or network hashes.
 - `/webchat unban id:<ban UUID>` deletes that ban. Closed conversations remain closed; a visitor may delete their
   old conversation and start again after an unban. Use the saved ID from the ban response for older bans.
 
@@ -188,8 +268,10 @@ public access to the backend. Verify the real client address and forged-header r
 Node's [SocketAddress parser](https://nodejs.org/docs/latest-v22.x/api/net.html#socketaddressparseinput) canonicalizes
 validated IP addresses; IPv4-mapped IPv6 matches IPv4, and IPv6 interface addresses share a /64 ban.
 
-The moderation database stores only a keyed, guild-scoped network hash, actor Discord ID and creation time for active
-bans. Session network bindings follow normal guest deletion/retention. Bans are separate, pseudonymous moderation
+The moderation database stores only a keyed, guild-scoped network hash, actor Discord ID, the staff-written reason
+and creation time for active bans (`20261211180000_webchat_ban_reason` adds the reason).
+Reasons are for staff: write why, not what the guest said. Session network bindings follow normal ticket retention; a guest deleting their conversation does not remove
+the binding, so moderators can still ban an abusive network afterwards. Bans are separate, pseudonymous moderation
 records, retained until removed; browser storage clearing and conversation deletion do not lift them. Privacy access,
 conversation deletion and ending a conversation remain available while restricted. The browser shows support resources
 and an explanation during pauses/blocks. Network bans can affect shared networks and can be evaded with a different
