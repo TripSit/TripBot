@@ -17,10 +17,13 @@ const title = (s: ReturnType<typeof slashStub>) => (lastReply(s).embeds as Array
 type Overwrite = { allow: { has: (p: bigint) => boolean }; deny: { has: (p: bigint) => boolean } };
 const overwrite = (allow: bigint[] = [], deny: bigint[] = []): Overwrite => ({ allow: { has: p => allow.includes(p) }, deny: { has: p => deny.includes(p) } });
 
+let tentCount = 0;
 const tent = (over: Record<string, unknown> = {}) => {
   const overwrites = new Map<string, Overwrite>();
   const roles = new Map<string, unknown>([['r5', { id: 'r5' }], ['r10', { id: 'r10' }]]);
+  tentCount += 1;
   return {
+    id: `tent${tentCount}`,
     name: '⛺│tent',
     permissionOverwrites: {
       cache: overwrites, edit: vi.fn(), delete: vi.fn(), create: vi.fn(),
@@ -100,6 +103,23 @@ describe('tent target channel', () => {
     expect(title(stub)).toBe('Error');
     expect(chosen.permissionOverwrites.edit).not.toHaveBeenCalled();
     expect(mine.permissionOverwrites.edit).not.toHaveBeenCalled();
+  });
+
+  it('lets a host who is not a moderator name the Tent they are in', async () => {
+    const mine = tent();
+    mocks.bigBrother.mockResolvedValueOnce('clean');
+    const { result, stub } = await run('name', mine, { name: 'Cozy', tent: { ...mine } });
+    expect(result).toBe(true);
+    expect(mine.setName).toHaveBeenCalledWith('⛺│Cozy');
+    expect(title(stub)).toBe('Tent renamed');
+  });
+
+  it('still refuses a host who names a Tent while not in any voice channel', async () => {
+    const chosen = tent();
+    const { result, stub } = await run('lock', null, { tent: chosen });
+    expect(result).toBe(false);
+    expect(title(stub)).toBe('Error');
+    expect(chosen.permissionOverwrites.edit).not.toHaveBeenCalled();
   });
 
   it('offers the optional tent option on every subcommand', () => {
