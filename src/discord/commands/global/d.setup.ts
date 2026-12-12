@@ -293,12 +293,18 @@ async function techhelp(
     return;
   }
 
+  // Only TripSit's own guild has the TripBot developers to answer TripBot issues.
+  const hasTripbotButton = guild.id === env.DISCORD_GUILD_ID;
+  const tripbotText = hasTripbotButton
+    ? '\n\n**Problems with TripBot** (a command that broke, odd replies, a bug) go straight to the developers via the **green🟩button**.'
+    : '';
+
   const titleText = `**Welcome to ${guild.name}'s technical help channel!**`;
   const footerText = '🛑 Please do not message anyone directly! 🛑';
   let modalText = stripIndents`
       This channel can be used to get in contact with the ${guild.name}'s team for **technical** assistance/feedback!
 
-      **Discord-specific issues, feedback or questions** can be discussed with the team via the **blue🟦button**.
+      **Discord-specific issues, feedback or questions** can be discussed with the team via the **blue🟦button**.${tripbotText}
 
       **Other issues, questions, feedback** can be privately discussed with the team with the **grey button**.
       
@@ -356,17 +362,23 @@ async function techhelp(
       const footerMessage = i.fields.getTextInputValue('footerMessage');
 
       // Create a new button embed
-      const row = new ActionRowBuilder<ButtonBuilder>()
-        .addComponents(
-          new ButtonBuilder()
-            .setCustomId('techHelpClick~discord')
-            .setLabel('Discord issue!')
-            .setStyle(ButtonStyle.Primary),
-          new ButtonBuilder()
-            .setCustomId('techHelpClick~other')
-            .setLabel('I have something else!')
-            .setStyle(ButtonStyle.Secondary),
-        );
+      const buttons = [
+        new ButtonBuilder()
+          .setCustomId('techHelpClick~discord')
+          .setLabel('Discord issue!')
+          .setStyle(ButtonStyle.Primary),
+      ];
+      if (hasTripbotButton) {
+        buttons.push(new ButtonBuilder()
+          .setCustomId('techHelpClick~tripbot')
+          .setLabel('TripBot issue!')
+          .setStyle(ButtonStyle.Success));
+      }
+      buttons.push(new ButtonBuilder()
+        .setCustomId('techHelpClick~other')
+        .setLabel('I have something else!')
+        .setStyle(ButtonStyle.Secondary));
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
 
       const embed = new EmbedBuilder()
         .setTitle(titleMessage)
