@@ -33,6 +33,7 @@ import { profile } from '../../../global/commands/g.learn';
 import tripsitInfo from '../../../global/commands/g.about';
 import { getOrCreateGuild, getOrCreateUser } from '../../../global/utils/dbRecords';
 import { awaitModal } from '../../utils/awaitModal';
+import { techHelpButtonRows, tripsitIssueTypes } from '../../utils/techHelp';
 
 const F = f(__filename);
 
@@ -293,10 +294,11 @@ async function techhelp(
     return;
   }
 
-  // Only TripSit's own guild has the TripBot developers to answer TripBot issues.
-  const hasTripbotButton = guild.id === env.DISCORD_GUILD_ID;
-  const tripbotText = hasTripbotButton
-    ? '\n\n**Problems with TripBot** (a command that broke, odd replies, a bug) go straight to the developers via the **green🟩button**.'
+  // Only TripSit's own guild has the teams behind its own issue buttons.
+  const hasTripsitButtons = guild.id === env.DISCORD_GUILD_ID;
+  const tripsitLines = Object.values(tripsitIssueTypes).map(issue => `• **${issue.name}**: ${issue.blurb}`);
+  const tripsitText = hasTripsitButtons
+    ? `\n\n**These buttons go straight to the team that handles them:**\n${tripsitLines.join('\n')}`
     : '';
 
   const titleText = `**Welcome to ${guild.name}'s technical help channel!**`;
@@ -304,9 +306,9 @@ async function techhelp(
   let modalText = stripIndents`
       This channel can be used to get in contact with the ${guild.name}'s team for **technical** assistance/feedback!
 
-      **Discord-specific issues, feedback or questions** can be discussed with the team via the **blue🟦button**.${tripbotText}
+      **Discord-specific issues, feedback or questions** can be discussed with the team via the **Discord issue!** button.${tripsitText}
 
-      **Other issues, questions, feedback** can be privately discussed with the team with the **grey button**.
+      **Other issues, questions, feedback** can be privately discussed with the team with the **I have something else!** button.
       
       We value your input, no matter how small. Please let us know if you have any questions or feedback!
       
@@ -361,25 +363,6 @@ async function techhelp(
       const titleMessage = i.fields.getTextInputValue('titleMessage');
       const footerMessage = i.fields.getTextInputValue('footerMessage');
 
-      // Create a new button embed
-      const buttons = [
-        new ButtonBuilder()
-          .setCustomId('techHelpClick~discord')
-          .setLabel('Discord issue!')
-          .setStyle(ButtonStyle.Primary),
-      ];
-      if (hasTripbotButton) {
-        buttons.push(new ButtonBuilder()
-          .setCustomId('techHelpClick~tripbot')
-          .setLabel('TripBot issue!')
-          .setStyle(ButtonStyle.Success));
-      }
-      buttons.push(new ButtonBuilder()
-        .setCustomId('techHelpClick~other')
-        .setLabel('I have something else!')
-        .setStyle(ButtonStyle.Secondary));
-      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
-
       const embed = new EmbedBuilder()
         .setTitle(titleMessage)
         .setFooter({ text: footerMessage })
@@ -387,7 +370,7 @@ async function techhelp(
         .setColor(Colors.Blue);
 
       // We need to send the message, otherwise it has the "user used /setup tripsit" at the top
-      await (i.channel as TextChannel).send({ embeds: [embed], components: [row] });
+      await (i.channel as TextChannel).send({ embeds: [embed], components: techHelpButtonRows(hasTripsitButtons) });
       await i.editReply({ content: 'Setup complete!' });
     });
 }

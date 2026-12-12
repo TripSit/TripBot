@@ -26,8 +26,131 @@ import { getOrCreateGuild } from '../../global/utils/dbRecords';
 import { replyGuildOnly } from './guildOnly';
 import { modTicketIcons, retagModTicketChannelName, setModTicketChannelName } from './ticketIcons';
 import { awaitModal } from './awaitModal';
+import type envConfig from '../../global/utils/env.config';
 
 const F = f(__filename);
+
+interface TripsitIssue {
+  name: string; // Button label (with a "!"), form title, ticket thread name and panel list entry
+  blurb: string; // What the button is for, in the panel text
+  role: Extract<keyof typeof envConfig, `ROLE_${string}`>; // Who the ticket pings
+  style: ButtonStyle;
+  placeholder: string;
+  note?: string; // Added to the ticket message
+}
+
+// Issue types only TripSit's own guild offers, since only it has these teams. They ping the team that handles them
+// instead of the guild's tech help role. Order is panel order.
+export const tripsitIssueTypes: Record<string, TripsitIssue> = {
+  moderation: {
+    name: 'Moderation issue',
+    blurb: 'questions or concerns about a moderation action',
+    role: 'ROLE_MODERATOR',
+    style: ButtonStyle.Primary,
+    placeholder: 'I was <warned/timed out/banned> for <reason> and I want to ask about it.',
+  },
+  tripsitting: {
+    name: 'Tripsitting feedback',
+    blurb: 'feedback about a tripsit session or a tripsitter, good or bad',
+    role: 'ROLE_TEAMCOORDINATOR',
+    style: ButtonStyle.Primary,
+    placeholder: 'My session with <tripsitter> on <date> went <well/badly> because...',
+  },
+  irc: {
+    name: 'IRC issue',
+    blurb: 'problems with TripSit\'s IRC network or the chat bridge',
+    role: 'ROLE_IRCADMIN',
+    style: ButtonStyle.Primary,
+    placeholder: 'In <#channel> on IRC, when I <did this>, <this happened>.',
+  },
+  tripbot: {
+    name: 'TripBot issue',
+    blurb: 'a TripBot command that broke, replied oddly or has a bug',
+    role: 'ROLE_DEVELOPER',
+    style: ButtonStyle.Success,
+    placeholder: 'When I used /<command>, TripBot <did this>, but I expected it to <do that>.',
+  },
+  website: {
+    name: 'Website issue',
+    blurb: 'problems with the TripSit website',
+    role: 'ROLE_DEVELOPER',
+    style: ButtonStyle.Success,
+    placeholder: 'On <page link>, when I <did this>, the website <did that>.',
+  },
+  app: {
+    name: 'Mobile app issue',
+    blurb: 'problems with the TripSit mobile app',
+    role: 'ROLE_DEVELOPER',
+    style: ButtonStyle.Success,
+    placeholder: 'On my <iPhone/Android>, when I <did this>, the app <did that>.',
+  },
+  druginfo: {
+    name: 'Drug info issue',
+    blurb: 'wrong or outdated doses, combos or drug facts',
+    role: 'ROLE_RESEARCHER',
+    style: ButtonStyle.Success,
+    placeholder: 'The info for <drug or combo> says <this>, but <source link> says <that>.',
+  },
+  security: {
+    name: 'Security issue',
+    blurb: 'a vulnerability or security problem in anything TripSit runs',
+    role: 'ROLE_LEADDEV',
+    style: ButtonStyle.Danger,
+    placeholder: 'What is affected and how to reproduce it. Please do not paste passwords or tokens.',
+    note: 'Please keep the details of this issue private until the team has fixed it.',
+  },
+  privacy: {
+    name: 'Privacy request',
+    blurb: 'questions about the data TripSit keeps about you',
+    role: 'ROLE_DIRECTOR',
+    style: ButtonStyle.Secondary,
+    placeholder: 'I have a question about the data TripSit keeps about me: <question>',
+    note: 'You can also see the data stored about you with `/privacy get`, and delete it with `/privacy delete`.',
+  },
+  partnership: {
+    name: 'Partnership request',
+    blurb: 'collaboration, media, press or outreach requests',
+    role: 'ROLE_DIRECTOR',
+    style: ButtonStyle.Secondary,
+    placeholder: 'I am with <organization> and would like to <collaborate/interview/...>.',
+  },
+};
+
+function getTripsitIssue(issueType: string): TripsitIssue | undefined {
+  return Object.hasOwn(tripsitIssueTypes, issueType) ? tripsitIssueTypes[issueType] : undefined;
+}
+
+function ticketName(issueType: string): string {
+  return getTripsitIssue(issueType)?.name ?? `${issueType} issue`;
+}
+
+// Discord allows five buttons per row; four keeps the TripSit panel's three rows even.
+const BUTTONS_PER_ROW = 4;
+
+export function techHelpButtonRows(includeTripsitIssues: boolean): ActionRowBuilder<ButtonBuilder>[] {
+  const tripsitButtons = includeTripsitIssues
+    ? Object.entries(tripsitIssueTypes).map(([issueType, issue]) => new ButtonBuilder()
+      .setCustomId(`techHelpClick~${issueType}`)
+      .setLabel(`${issue.name}!`)
+      .setStyle(issue.style))
+    : [];
+  const buttons = [
+    new ButtonBuilder()
+      .setCustomId('techHelpClick~discord')
+      .setLabel('Discord issue!')
+      .setStyle(ButtonStyle.Primary),
+    ...tripsitButtons,
+    new ButtonBuilder()
+      .setCustomId('techHelpClick~other')
+      .setLabel('I have something else!')
+      .setStyle(ButtonStyle.Secondary),
+  ];
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+  for (let start = 0; start < buttons.length; start += BUTTONS_PER_ROW) {
+    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(start, start + BUTTONS_PER_ROW)));
+  }
+  return rows;
+}
 
 async function stripUserMentions(input: string, guild: Guild): Promise<string> {
   const matches = [...input.matchAll(/<@([!&]?)(\d+)>/g)];
@@ -49,12 +172,11 @@ export async function techHelpClick(interaction:ButtonInteraction) {
   }
 
   const issueType = interaction.customId.split('~')[1];
+  const tripsitIssue = getTripsitIssue(issueType);
 
   const guildData = await getOrCreateGuild(interaction.guild?.id);
 
-  // TripBot issues go straight to the developers instead of the guild's tech help role.
-  const isTripbotIssue = issueType === 'tripbot';
-  const reviewRoleId = isTripbotIssue ? env.ROLE_DEVELOPER : guildData.role_techhelp;
+  const reviewRoleId: string | null = tripsitIssue ? env[tripsitIssue.role] : guildData.role_techhelp;
 
   if (!reviewRoleId) {
     log.error(F, `- techHelpClick] techhelp role not found: ${interaction.guild.id}`);
@@ -70,18 +192,16 @@ export async function techHelpClick(interaction:ButtonInteraction) {
     return;
   }
 
-  let placeholder = '';
+  let placeholder = tripsitIssue?.placeholder ?? '';
   if (issueType === 'discord') {
     placeholder = `I have an issue with ${interaction.guild.name}'s discord, can you please help?`;
-  } else if (isTripbotIssue) {
-    placeholder = 'When I used /<command>, TripBot <did this>, but I expected it to <do that>.';
   } else if (issueType === 'other') {
     placeholder = `I just wanted to say that ${interaction.guild.name} is super cool and I love it!`;
   }
 
   await interaction.showModal(new ModalBuilder()
     .setCustomId(`techHelpSubmit~${interaction.id}`)
-    .setTitle(isTripbotIssue ? 'TripBot Issue' : `${interaction.guild.name} Feedback`)
+    .setTitle(tripsitIssue?.name ?? `${interaction.guild.name} Feedback`)
     .addLabelComponents(new LabelBuilder().setLabel('What is your issue? Be super detailed!').setTextInputComponent(new TextInputBuilder()
 
       .setStyle(TextInputStyle.Paragraph)
@@ -114,19 +234,20 @@ export async function techHelpClick(interaction:ButtonInteraction) {
 
       // Create a new thread in channel
       const ticketThread = await (i.channel as TextChannel).threads.create({
-        name: `${modTicketIcons.new}│${targetName}'s ${issueType} issue!`,
+        name: `${modTicketIcons.new}│${targetName}'s ${ticketName(issueType)}!`,
         autoArchiveDuration: 1440,
         type: ChannelType.PrivateThread as AllowedThreadTypeForTextChannel,
         reason: `${targetName} submitted a(n) ${issueType} issue`,
         invitable: false,
       });
 
+      const note = tripsitIssue?.note ? `\n\n${tripsitIssue.note}` : '';
       const message = stripIndents`
         Hey ${roleTechReview}! ${actor} has submitted a new issue:
-    
+
         > ${modalInput}
-    
-        Please look into it and respond to them in this thread!`;
+
+        Please look into it and respond to them in this thread!${note}`;
 
       const techHelpButtons = new ActionRowBuilder<ButtonBuilder>()
         .addComponents(
@@ -176,7 +297,7 @@ export async function techHelpOwn(interaction:ButtonInteraction) {
   const target = await interaction.guild.members.fetch(targetId);
 
   const thread = interaction.channel as ThreadChannel;
-  setModTicketChannelName(thread, `${modTicketIcons.inProgress}│${target.displayName}'s ${issueType} issue!`);
+  setModTicketChannelName(thread, `${modTicketIcons.inProgress}│${target.displayName}'s ${ticketName(issueType)}!`);
 
   await interaction.editReply({
     embeds: [

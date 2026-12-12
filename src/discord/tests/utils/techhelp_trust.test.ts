@@ -1,7 +1,9 @@
 import { Collection, EmbedBuilder } from 'discord.js';
 import { resolvingModal } from '../../../vitest/utils/commandStubs';
 /* eslint-disable sonarjs/no-duplicate-string */
-import { techHelpClick, techHelpClose, techHelpOwn } from '../../utils/techHelp';
+import {
+  techHelpButtonRows, techHelpClick, techHelpClose, techHelpOwn, tripsitIssueTypes,
+} from '../../utils/techHelp';
 import trust, { addedVerified } from '../../utils/trust';
 import { dbMock } from '../../../vitest/utils/mockDb';
 import { collectionOf, flushPromises } from '../../../vitest/utils/discordStubs';
@@ -92,22 +94,54 @@ describe('techHelpClick', () => {
     await flushPromises();
   });
 
-  it('sends TripBot issues to the developers instead of the tech help role', async () => {
+  it.each([
+    ['moderation', 'ROLE_MODERATOR'],
+    ['tripsitting', 'ROLE_TEAMCOORDINATOR'],
+    ['irc', 'ROLE_IRCADMIN'],
+    ['tripbot', 'ROLE_DEVELOPER'],
+    ['website', 'ROLE_DEVELOPER'],
+    ['app', 'ROLE_DEVELOPER'],
+    ['druginfo', 'ROLE_RESEARCHER'],
+    ['security', 'ROLE_LEADDEV'],
+    ['privacy', 'ROLE_DIRECTOR'],
+    ['partnership', 'ROLE_DIRECTOR'],
+  ])('sends %s issues to %s instead of the tech help role', async (issue, roleKey) => {
     guildRow(null);
     const {
       interaction, raw, submit, thread,
-    } = setup({ issue: 'tripbot', role: { toString: (): string => '<@&dev>' } });
+    } = setup({ issue, role: { toString: (): string => '<@&team>' } });
+    const { name, placeholder } = tripsitIssueTypes[issue];
     await techHelpClick(interaction);
-    expect(raw.guild?.roles.fetch).toHaveBeenCalledWith(env.ROLE_DEVELOPER);
+    expect(raw.guild?.roles.fetch).toHaveBeenCalledWith((env as Record<string, string>)[roleKey]);
     const modal = JSON.stringify(raw.showModal.mock.calls[0][0]);
-    expect(modal).toContain('TripBot Issue');
-    expect(modal).toContain('When I used /<command>, TripBot');
+    expect(modal).toContain(name);
+    expect(modal).toContain(JSON.stringify(placeholder).slice(1, -1));
     await flushPromises();
     const [created] = submit.channel.threads.create.mock.calls[0] as unknown as [{ name: string }];
-    expect(created.name).toContain("Ally's tripbot issue!");
+    expect(created.name).toContain(`Ally's ${name}!`);
     const [{ content, components }] = thread.send.mock.calls[0] as unknown as [{ content: string; components: unknown[] }];
-    expect(content).toContain('Hey <@&dev>!');
-    expect(JSON.stringify(components)).toContain('techHelpOwn~tripbot~a1');
+    expect(content).toContain('Hey <@&team>!');
+    expect(JSON.stringify(components)).toContain(`techHelpOwn~${issue}~a1`);
+  });
+
+  it.each([
+    ['security', 'keep the details of this issue private'],
+    ['privacy', '`/privacy get`'],
+  ])('adds the %s note to the ticket', async (issue, phrase) => {
+    guildRow(null);
+    const { interaction, thread } = setup({ issue });
+    await techHelpClick(interaction);
+    await flushPromises();
+    expect((thread.send.mock.calls[0] as unknown as [{ content: string }])[0].content).toContain(phrase);
+  });
+
+  it('adds no note to other tickets', async () => {
+    guildRow('role1');
+    const { interaction, thread } = setup({ issue: 'tripbot' });
+    await techHelpClick(interaction);
+    await flushPromises();
+    const [{ content }] = thread.send.mock.calls[0] as unknown as [{ content: string }];
+    expect(content.endsWith('respond to them in this thread!')).toBe(true);
   });
 
   it('opens a private ticket thread, mentioning the team and scrubbing user mentions', async () => {
@@ -150,6 +184,25 @@ describe('techHelpClick', () => {
   });
 });
 
+describe('techHelpButtonRows', () => {
+  const customIds = (rows: ReturnType<typeof techHelpButtonRows>) => rows
+    .map(row => row.components.map(button => (button.toJSON() as { custom_id: string }).custom_id));
+
+  it('gives other guilds only the Discord and something-else buttons', () => {
+    expect(customIds(techHelpButtonRows(false))).toEqual([['techHelpClick~discord', 'techHelpClick~other']]);
+  });
+
+  it('lays the TripSit buttons out in rows of four, Discord first and something-else last', () => {
+    const rows = customIds(techHelpButtonRows(true));
+    expect(rows.map(row => row.length)).toEqual([4, 4, 4]);
+    expect(rows.flat()).toEqual([
+      'techHelpClick~discord',
+      ...Object.keys(tripsitIssueTypes).map(issue => `techHelpClick~${issue}`),
+      'techHelpClick~other',
+    ]);
+  });
+});
+
 describe('techHelpOwn / techHelpClose', () => {
   const target = { displayName: 'Ally' };
   const interaction = (over: Record<string, unknown> = {}) => ({
@@ -176,6 +229,12 @@ describe('techHelpOwn / techHelpClose', () => {
     await techHelpOwn(claim as never);
     expect(mocks.setModName).toHaveBeenCalledWith(claim.channel, expect.stringContaining("Ally's discord issue!"));
     expect(JSON.stringify(claim.editReply.mock.calls[0][0])).toContain('Mod has claimed this');
+  });
+
+  it('own: keeps the TripSit issue name when renaming the thread', async () => {
+    const claim = interaction({ customId: 'techHelpOwn~druginfo~111' });
+    await techHelpOwn(claim as never);
+    expect(mocks.setModName).toHaveBeenCalledWith(claim.channel, expect.stringContaining("Ally's Drug info issue!"));
   });
 
   it('own: acknowledges the click before fetching the member so slow lookups cannot time out', async () => {
