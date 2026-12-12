@@ -52,13 +52,17 @@ export async function techHelpClick(interaction:ButtonInteraction) {
 
   const guildData = await getOrCreateGuild(interaction.guild?.id);
 
-  if (!guildData.role_techhelp) {
+  // TripBot issues go straight to the developers instead of the guild's tech help role.
+  const isTripbotIssue = issueType === 'tripbot';
+  const reviewRoleId = isTripbotIssue ? env.ROLE_DEVELOPER : guildData.role_techhelp;
+
+  if (!reviewRoleId) {
     log.error(F, `- techHelpClick] techhelp role not found: ${interaction.guild.id}`);
     await interaction.reply({ content: 'The role provided could not be found!' });
     return;
   }
 
-  const roleTechReview = await interaction.guild.roles.fetch(guildData.role_techhelp);
+  const roleTechReview = await interaction.guild.roles.fetch(reviewRoleId);
 
   if (!roleTechReview) {
     log.error(F, `- techHelpClick] roleTechReview not found: ${interaction.guild.id}`);
@@ -69,13 +73,15 @@ export async function techHelpClick(interaction:ButtonInteraction) {
   let placeholder = '';
   if (issueType === 'discord') {
     placeholder = `I have an issue with ${interaction.guild.name}'s discord, can you please help?`;
+  } else if (isTripbotIssue) {
+    placeholder = 'When I used /<command>, TripBot <did this>, but I expected it to <do that>.';
   } else if (issueType === 'other') {
     placeholder = `I just wanted to say that ${interaction.guild.name} is super cool and I love it!`;
   }
 
   await interaction.showModal(new ModalBuilder()
     .setCustomId(`techHelpSubmit~${interaction.id}`)
-    .setTitle(`${interaction.guild.name} Feedback`)
+    .setTitle(isTripbotIssue ? 'TripBot Issue' : `${interaction.guild.name} Feedback`)
     .addLabelComponents(new LabelBuilder().setLabel('What is your issue? Be super detailed!').setTextInputComponent(new TextInputBuilder()
 
       .setStyle(TextInputStyle.Paragraph)
