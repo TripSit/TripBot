@@ -26,6 +26,7 @@ import { acknowledgeButton, modModal, refusalButton } from '../utils/modUtils';
 import { modHistoryButton } from '../utils/modHistory';
 import { feedbackReportModal } from '../commands/global/d.feedback';
 import { purgeButton } from '../commands/guild/d.purge';
+import { TEAM_ACCEPT_PREFIX, teamAcceptButton } from '../commands/guild/d.team';
 import { mushroomPageEmbed } from '../utils/hrUtils';
 
 const F = f(__filename);
@@ -120,6 +121,7 @@ async function handleMushroomButton(interaction: ButtonInteraction): Promise<boo
 const buttonRoutes: [string, (interaction: ButtonInteraction) => Promise<unknown>][] = [
   ['feedbackReport', feedbackReportModal],
   ['purge', purgeButton],
+  [TEAM_ACCEPT_PREFIX, teamAcceptButton],
   ['modHistory', modHistoryButton],
   ['moderate', modModal],
   ['acknowledgeButton', acknowledgeButton],

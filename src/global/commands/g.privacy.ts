@@ -47,6 +47,7 @@ type UserRecord = Awaited<ReturnType<typeof getOrCreateUser>>;
 type TransactionClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
 type RecordCounts = {
   doses: number; experience: number; reminders: number; tickets: number; appeals: number; bestOf: number;
+  teamDocuments: number;
 };
 /** Returns the Discord IDs currently banned from a guild, or null when the complete list cannot be read. */
 export type FetchGuildBanIds = (guildId: string) => Promise<Set<string> | null>;
@@ -148,6 +149,7 @@ async function deleteUserRecords(tx: TransactionClient, userData: UserRecord, di
     await tx.webchat_controls.updateMany({ where: { updated_by: discordId }, data: { updated_by: null } });
     await tx.best_of.deleteMany({ where: { user_id: discordId } });
     await tx.claimed_bounties.deleteMany({ where: { user_id: discordId } });
+    await tx.team_document_acceptances.deleteMany({ where: { discord_id: discordId } });
     await tx.members.deleteMany({ where: { id: discordId } });
   }
   await tx.users.delete({ where: { id: userData.id } });
@@ -167,6 +169,7 @@ function describeStoredData(userData: UserRecord, counts: RecordCounts): string 
   if (counts.tickets > 0) response += `\n\nYou have ${counts.tickets} support ticket lifecycle records and any remaining Discord threads.`;
   if (counts.appeals > 0) response += `\n\nYou have ${counts.appeals} moderation appeal records.`;
   if (counts.bestOf > 0) response += `\n\nYou have ${counts.bestOf} saved messages in the Best Of archive.`;
+  if (counts.teamDocuments > 0) response += `\n\nYou have ${counts.teamDocuments} team document acceptance records from /team agreement and /team terms.`;
   return response;
 }
 
@@ -184,6 +187,7 @@ function describeDeletedData(counts: RecordCounts): string {
   if (counts.tickets > 0) response += `\n\nI deleted ${counts.tickets} support ticket records and Discord threads.`;
   if (counts.appeals > 0) response += `\n\nI deleted ${counts.appeals} moderation appeal records.`;
   if (counts.bestOf > 0) response += `\n\nI removed ${counts.bestOf} saved messages from the Best Of archive.`;
+  if (counts.teamDocuments > 0) response += `\n\nI deleted ${counts.teamDocuments} team document acceptance records.`;
   response += '\n\nI also deleted your quotes, game scores, RPG character, linked accounts, tickets, appeals, moderation history, and their Discord threads. Your moderator identity and notes on other moderation records were anonymized. TripBot kept no Discord-account ban records about you: if you had a temporary Discord ban, its timer was deleted too, so that ban stays in place until a moderator lifts it. Command usage is retained only as aggregate totals and the most recent use time per command, without user, guild, channel, or option data. Discord-managed bans are not changed by this command. Copies already relayed to IRC and data in service logs or backups may remain as described in our privacy policy.';
   return response;
 }
@@ -225,6 +229,9 @@ export async function privacy(
     where: { user_id: userData.discord_id },
     select: { message_id: true },
   }) : [];
+  const teamDocuments = userData.discord_id ? await db.team_document_acceptances.count({
+    where: { discord_id: userData.discord_id },
+  }) : 0;
   const counts = {
     doses: userDrugDoses.length,
     experience: userExperience.length,
@@ -232,6 +239,7 @@ export async function privacy(
     tickets: userTickets.length,
     appeals: userAppeals.length,
     bestOf: userBestOf.length,
+    teamDocuments,
   };
 
   if (command === 'get') {
