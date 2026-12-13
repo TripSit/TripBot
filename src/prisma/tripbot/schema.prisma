@@ -707,3 +707,21 @@ model webchat_bans {
   @@unique([guild_id, network_key])
   @@index([guild_id, created_at])
 }
+
+/// One row per team member per version of a team document they accepted (/team agreement, /team terms).
+/// Rows are only ever inserted: accepting a new version adds a row and keeps the earlier ones, and a repeat
+/// acceptance of the same version leaves the original accepted_at untouched.
+model team_document_acceptances {
+  id               String             @id @default(uuid()) @db.Uuid
+  discord_id       String
+  document_type    team_document_type
+  document_version String
+  accepted_at      DateTime           @default(now()) @db.Timestamptz(6)
+
+  @@unique([discord_id, document_type, document_version])
+}
+
+enum team_document_type {
+  AGREEMENT
+  TERMS
+}
