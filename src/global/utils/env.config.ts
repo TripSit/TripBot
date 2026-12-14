@@ -67,6 +67,22 @@ export const env = {
 
   DRONE_TOKEN: process.env.DRONE_TOKEN,
 
+  // Team mediation (docs/mediation.md). People's and channels' IDs come from .env, never from the code. The primary
+  // mediator receives new cases; MEDIATION_MEDIATOR_IDS lists the other people who may be assigned to cases.
+  MEDIATION_PRIMARY_MEDIATOR_ID: process.env.MEDIATION_PRIMARY_MEDIATOR_ID ?? '',
+  MEDIATION_MEDIATOR_IDS: (process.env.MEDIATION_MEDIATOR_IDS ?? '')
+    .split(',')
+    .map(id => id.trim())
+    .filter(id => id.length > 0),
+  // The category private mediation channels are created in; empty creates them at the top level
+  CATEGORY_MEDIATION: process.env.MEDIATION_CATEGORY_ID ?? '',
+  // A mediator-only channel for case alerts and follow-up reminders (case numbers only, never case content)
+  CHANNEL_MEDIATION: process.env.MEDIATION_CHANNEL_ID ?? '',
+  // A leadership-only channel told when a case is redirected to leadership review (case numbers only)
+  CHANNEL_MEDIATION_LEADERSHIP: process.env.MEDIATION_LEADERSHIP_CHANNEL_ID ?? '',
+  // Days after closure before a case's content and channels are deleted; 0 keeps them
+  MEDIATION_RETENTION_DAYS: Number(process.env.MEDIATION_RETENTION_DAYS ?? 365),
+
   TELEGRAM_TOKEN: process.env.TELEGRAM_TOKEN,
 
   VUE_APP_PASSWORD: process.env.VUE_APP_PASSWORD,

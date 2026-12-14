@@ -1,7 +1,7 @@
 // Pagination and dependent deletions must finish in order so failures leave cleanup retryable.
 /* eslint-disable no-await-in-loop */
 import {
-  DiscordAPIError, RESTJSONErrorCodes, SnowflakeUtil, TextChannel,
+  ChannelType, DiscordAPIError, RESTJSONErrorCodes, SnowflakeUtil, TextChannel,
 } from 'discord.js';
 import type { Channel, Message } from 'discord.js';
 
@@ -101,6 +101,23 @@ async function deleteThreads(channelIds: string[]): Promise<void> {
   }
 }
 
+/** Deletes the person's own private team mediation channels, which hold their statements and evidence. */
+async function deleteMediationChannels(channelIds: string[]): Promise<void> {
+  for (const channelId of channelIds) { // eslint-disable-line no-restricted-syntax
+    try {
+      const channel = await discordClient.channels.fetch(channelId);
+      if (!channel) continue; // eslint-disable-line no-continue
+      if (channel.type !== ChannelType.GuildText || !channel.name.startsWith('mediation-')) {
+        throw new Error(`Privacy cleanup target ${channelId} is not a mediation channel`);
+      }
+      await channel.delete(DELETION_REASON);
+    } catch (error) {
+      if (isDiscordError(error, MISSING_CHANNEL_CODES)) continue; // eslint-disable-line no-continue
+      throw error;
+    }
+  }
+}
+
 /**
  * Deletes a moderator thread whose last activity is before `cutoff`. Returns true when the thread is gone (deleted
  * now or already missing) and false when it is still active.
@@ -146,6 +163,7 @@ export async function deleteDiscordPrivacyData(
   channelIds: string[],
   bestOfMessageIds: string[],
   moderationLogChannelIds: string[] = [],
+  mediationChannelIds: string[] = [],
 ): Promise<void> {
   const logChannelIds = new Set([
     env.CHANNEL_BOTERRORS, env.CHANNEL_BOTLOG, env.CHANNEL_MODLOG, env.CHANNEL_QUOTE_LOG, ...moderationLogChannelIds,
@@ -155,6 +173,7 @@ export async function deleteDiscordPrivacyData(
   }
   await deleteBestOfMessages(bestOfMessageIds);
   await deleteThreads(channelIds);
+  await deleteMediationChannels(mediationChannelIds);
   await revokeIrcBridgeRole(discordId);
 }
 

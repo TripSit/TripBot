@@ -91,6 +91,26 @@ variables `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPI
 `ANTHROPIC_WORKSPACE_ID` with the corresponding values from the Claude Console. Restrict the federation rule to this
 repository and the workflow's trusted execution context. No Claude token secret is required.
 
+## Team mediation
+
+`/team mediation` (see [mediation.md](mediation.md)) stores team members' statements, evidence and mediation records.
+It was checked against the list above:
+
+- **Content:** what participants write is stored only to run the case, is shown only to the people in it and their
+  mediators, is in `/privacy get` and `/privacy delete`, and is deleted with its channels after the configured
+  retention. Nothing is logged; alerts to the mediators' and leadership channels carry no names or content.
+- **Third parties:** none. No AI, analysis or classification. Message links are stored, never fetched; uploaded files
+  are only re-posted from Discord's own file servers into the participant's private channel.
+- **DMs:** none. Notices go to the case's private channels.
+- **Roles and accounts:** none are changed. Access is per-channel permission overwrites.
+- **Scores or flags:** none. Outcomes are recorded by a mediator and are not findings of misconduct; nothing uses
+  activity or bans from other servers.
+- **Sensitive data:** every command reply is private, and the subcommands deliberately have no `ephemeral` option.
+- **Intents:** no new intent; members are looked up by ID.
+
+Someone named in a request is not told, and it is not in their `/privacy get`, until a mediator invites them, so a
+request stays confidential while it is reviewed. `/privacy delete` still removes them from it.
+
 ## Developer Portal items (outside the code)
 
 Keep these in sync whenever the bot's behavior changes; a code change cannot verify them:
