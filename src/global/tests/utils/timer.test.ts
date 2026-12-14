@@ -958,6 +958,38 @@ describe('moodle', () => {
     expect(member.roles.add).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'Unknown course', 'Intro to Tripsitting [Moodle backend check 123]', '__proto__', 'constructor',
+  ])('does not fetch or assign roles for unmapped course %s', async course => {
+    mocks.profile.mockResolvedValue({ completedCourses: [course] });
+    const { guild, member } = setup();
+    // Discord.js returns every guild role when fetch is called without an ID.
+    guild.roles.fetch.mockResolvedValue(new Collection([['admin', { id: 'admin' }]]));
+    const { run } = await start();
+    await run('moodle');
+    expect(mocks.profile).toHaveBeenCalledWith(moodleUser.discord_id);
+    expect(guild.roles.fetch).not.toHaveBeenCalled();
+    expect(member.roles.add).not.toHaveBeenCalled();
+    expect(member.user.send).not.toHaveBeenCalled();
+  });
+
+  it('skips a mapped course when its role ID is unconfigured', async () => {
+    const originalRole = e.ROLE_TS100;
+    e.ROLE_TS100 = '';
+    try {
+      mocks.profile.mockResolvedValue({ completedCourses: [COURSE] });
+      const { guild, member } = setup();
+      const { run } = await start();
+      await run('moodle');
+      expect(mocks.profile).toHaveBeenCalledWith(moodleUser.discord_id);
+      expect(guild.roles.fetch).not.toHaveBeenCalled();
+      expect(member.roles.add).not.toHaveBeenCalled();
+      expect(member.user.send).not.toHaveBeenCalled();
+    } finally {
+      e.ROLE_TS100 = originalRole;
+    }
+  });
+
   it('survives role failures, missing members and profile errors', async () => {
     mocks.profile.mockResolvedValue({ completedCourses: [COURSE] });
     const failing = setup();
