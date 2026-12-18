@@ -256,7 +256,7 @@ export const dLeaderboard: SlashCommand = {
       }
 
       const equipped = equippedByDiscordId.get(user.discord_id);
-      let userFont = 'futura';
+      let userFont = 'jost';
       if (equipped?.font) {
         try {
           await getAsset(equipped.font);
@@ -288,7 +288,7 @@ export const dLeaderboard: SlashCommand = {
       ctx.fillStyle = COLORS.rank;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'right';
-      ctx.font = `${rankFontSize}px futura`;
+      ctx.font = `${rankFontSize}px jost`;
       ctx.fillText(`#${rank}`, rankRight, rowCenterY);
 
       ctx.save();
@@ -312,7 +312,7 @@ export const dLeaderboard: SlashCommand = {
 
       const userLevel = await getTotalLevel(user.total_points, frozenLevels.get(user.discord_id));
       const levelText = `LV ${userLevel.level}`;
-      ctx.font = '14px futura';
+      ctx.font = '14px jost';
       ctx.fillStyle = isFocused ? COLORS.levelFocus : COLORS.level;
       ctx.textAlign = 'right';
       ctx.fillText(levelText, levelX, rowCenterY);
@@ -366,7 +366,7 @@ export const dLeaderboard: SlashCommand = {
         canvasObj,
         titleText,
         18,
-        'futura',
+        'jost',
         CANVAS_W - 2 * PAD - 160,
       );
       ctx.fillText(titleText, CANVAS_W / 2, 22);
@@ -380,7 +380,7 @@ export const dLeaderboard: SlashCommand = {
       if (totalPages > 1) {
         ctx.fillStyle = COLORS.pageInfo;
         ctx.textAlign = 'right';
-        ctx.font = '12px futura';
+        ctx.font = '12px jost';
         ctx.fillText(`${pageIndex + 1} / ${totalPages}`, CANVAS_W - PAD, 22);
       }
 
