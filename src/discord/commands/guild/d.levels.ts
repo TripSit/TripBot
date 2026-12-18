@@ -26,7 +26,7 @@ import {
 
 const F = f(__filename);
 
-const fontSizeFamily = '25px futura';
+const fontSizeFamily = '25px jost';
 
 const levelCalculatorUrl = 'https://tripsit.me/levels';
 
@@ -148,7 +148,7 @@ function drawProgressBars(
 }
 
 function drawLevelText(context: Ctx, levelData: LevelData, xpBars: XpBar[]): void {
-  context.font = '40px futura';
+  context.font = '40px jost';
   context.fillStyle = '#ffffff';
   context.textBaseline = 'middle';
   context.textAlign = 'right';
@@ -166,7 +166,7 @@ function applyRank(canvas: Canvas.Canvas, text: string, startingFontSize: number
   let fontSize = startingFontSize;
   do {
     fontSize -= 1;
-    rankContext.font = `${fontSize}px futura`;
+    rankContext.font = `${fontSize}px jost`;
   } while (rankContext.measureText(text).width > 114);
   // Set the color of the rank text based on the rank
   const rankColors: Record<string, string> = { '#1': '#d4af37', '#2': '#a8a9ad', '#3': '#aa7042' };
