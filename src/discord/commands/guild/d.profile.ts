@@ -185,7 +185,7 @@ export const dProfile: SlashCommand = {
     // WIP: Purchased Background
 
     // log.debug(F, `personaData home (Change) ${JSON.stringify(personaData, null, 2)}`);
-    let userFont = 'futura';
+    let userFont = 'jost';
     let userFlair = '';
     if (personaData) {
       // Get the existing inventory data
@@ -335,7 +335,7 @@ export const dProfile: SlashCommand = {
       usernameHeight = 78;
       fontSize = 30;
       context.textBaseline = 'top';
-      context.font = resizeText(canvasObj, userFlair, fontSize, 'futura', maxLength);
+      context.font = resizeText(canvasObj, userFlair, fontSize, 'jost', maxLength);
       context.fillText(`${userFlair}`, 146, 100);
       context.textBaseline = 'bottom';
     }
@@ -346,7 +346,7 @@ export const dProfile: SlashCommand = {
     context.textBaseline = 'middle';
 
     // User Timezone
-    context.font = '25px futura';
+    context.font = '25px jost';
     context.textAlign = 'right';
     context.fillStyle = '#ffffff';
     if (profileData.timezone) {
@@ -473,7 +473,7 @@ export const dProfile: SlashCommand = {
     // Birthday Mode
     if (itIsYourBirthday) {
       // log.debug(F, 'Birthday Match!');
-      context.font = '40px futura';
+      context.font = '40px jost';
       context.textAlign = 'left';
       context.fillStyle = textColor;
       context.fillText('HAPPY BIRTHDAY!', 146, 34);
@@ -600,7 +600,7 @@ export async function getProfilePreview(target: GuildMember, option: string, ima
 
   // WIP: Check to see if a user has bought a title in the shop
   // If so, move Username Text up so the title can fit underneath
-  let userFont = 'futura';
+  let userFont = 'jost';
   if (option === 'font' && fontName) {
     await getAsset(fontName);
     userFont = fontName;
@@ -625,7 +625,7 @@ export async function getProfilePreview(target: GuildMember, option: string, ima
     usernameHeight = 78;
     fontSize = 30;
     context.textBaseline = 'top';
-    context.font = resizeText(canvasObj, userFlair, fontSize, 'futura', maxLength);
+    context.font = resizeText(canvasObj, userFlair, fontSize, 'jost', maxLength);
     context.fillText(`${userFlair}`, 146, 100);
     context.textBaseline = 'bottom';
   }
@@ -636,7 +636,7 @@ export async function getProfilePreview(target: GuildMember, option: string, ima
   context.textBaseline = 'middle';
 
   /* User Timezone
-    context.font = '25px futura';
+    context.font = '25px jost';
     context.textAlign = 'right';
     context.fillStyle = '#ffffff';
     if (profileData.timezone) {
@@ -762,7 +762,7 @@ export async function getProfilePreview(target: GuildMember, option: string, ima
   /* Birthday Mode
     if (itIsYourBirthday) {
       // log.debug(F, 'Birthday Match!');
-      context.font = '40px futura';
+      context.font = '40px jost';
       context.textAlign = 'left';
       context.fillStyle = textColor;
       context.fillText('HAPPY BIRTHDAY!', 146, 34);

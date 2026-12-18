@@ -22,7 +22,7 @@ import { resizeText, deFuckifyText, colorDefs } from '../../utils/canvasUtils';
 
 const F = f(__filename);
 
-const fontSizeFamily = '25px futura';
+const fontSizeFamily = '25px jost';
 
 type LevelData = {
   ALL: {
@@ -354,7 +354,7 @@ export const dLevels: SlashCommand = {
     // Purchased Background
     // Check get fresh persona data
     // log.debug(F, `personaData home (Change) ${JSON.stringify(personaData, null, 2)}`);
-    let userFont = 'futura';
+    let userFont = 'jost';
     let userFlair = '';
     if (personaData) {
       // Get the existing inventory data
@@ -503,7 +503,7 @@ export const dLevels: SlashCommand = {
       usernameHeight = 78;
       fontSize = 30;
       context.textBaseline = 'top';
-      context.font = resizeText(canvasObj, userFlair, fontSize, 'futura', maxLength);
+      context.font = resizeText(canvasObj, userFlair, fontSize, 'jost', maxLength);
       context.fillText(`${userFlair}`, 146, 100);
       context.textBaseline = 'bottom';
     }
@@ -543,7 +543,7 @@ export const dLevels: SlashCommand = {
     context.restore();
 
     // Level Text
-    context.font = '40px futura';
+    context.font = '40px jost';
     context.fillStyle = '#ffffff';
     context.textBaseline = 'middle';
     context.textAlign = 'right';
@@ -570,7 +570,7 @@ export const dLevels: SlashCommand = {
       fontSize = startingFontSize;
       do {
         fontSize -= 1;
-        rankContext.font = `${fontSize}px futura`;
+        rankContext.font = `${fontSize}px jost`;
       } while (rankContext.measureText(text).width > 114);
       // Set the color of the rank text based on the rank
       if (text === '#1') {

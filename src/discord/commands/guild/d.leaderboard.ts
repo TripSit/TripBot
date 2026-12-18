@@ -104,12 +104,12 @@ export const dLeaderboard: SlashCommand = {
     // const categoryValue = interaction.options.getString('category') ?? 'TOTAL';
     const categoryName = categoryChoices.find(choice => choice.value === categoryChoice)?.name || 'Total';
 
-    context.font = resizeText(canvasObj, `${categoryName.toUpperCase()}`, 40, 'futura', 498);
+    context.font = resizeText(canvasObj, `${categoryName.toUpperCase()}`, 40, 'jost', 498);
     context.fillText(`${categoryName.toUpperCase()}`, 276, 54);
 
     // UPDATE THIS WHEN TIME PERIOD IS ADDED
     const timePeriod = 'ALL TIME';
-    context.font = resizeText(canvasObj, `TOP OF ${timePeriod}`, 40, 'futura', 498);
+    context.font = resizeText(canvasObj, `TOP OF ${timePeriod}`, 40, 'jost', 498);
     context.fillText(`TOP OF ${timePeriod}`, 276, 128);
 
     // const chatIcon = await Canvas.loadImage('https://i.gyazo.com/0f0a85e9fb0332d42e6e36e316886d98.png');
@@ -194,7 +194,7 @@ export const dLeaderboard: SlashCommand = {
               context.roundRect(bar.x + avatarOffset, bar.y, bar.width - avatarOffset, bar.height, [0, 19, 19, 0]);
               context.fill();
 
-              let userFont = 'futura';
+              let userFont = 'jost';
               let levelTextWidth = 0;
               if (personaData) {
               // Get the existing inventory data
@@ -230,7 +230,7 @@ export const dLeaderboard: SlashCommand = {
                 }
               }
               // Calculate the width of the level text to determine the username's font size later
-              context.font = `${userFontSize}px futura`;
+              context.font = `${userFontSize}px jost`;
               levelTextWidth = context.measureText(`${userLevel.level}`).width;
 
               // Draw the rank number
@@ -246,9 +246,9 @@ export const dLeaderboard: SlashCommand = {
               }
               context.textBaseline = 'middle';
               context.textAlign = 'left';
-              context.font = `${rankFontSize}px futura`;
+              context.font = `${rankFontSize}px jost`;
               context.fillText(`#${count + 1}`, bar.x - 9, bar.y + bar.height / 2);
-              context.font = `${userFontSize}px futura`;
+              context.font = `${userFontSize}px jost`;
               // Draw the level number
               context.fillStyle = '#ffffff';
               context.globalAlpha = 0.60;
@@ -289,7 +289,7 @@ export const dLeaderboard: SlashCommand = {
           //   context.fillStyle = '#ffffff';
           //   context.textBaseline = 'middle';
           //   context.textAlign = 'left';
-          //   context.font = `${rankFontSize}px futura`;
+          //   context.font = `${rankFontSize}px jost`;
           //   if (count === 0) {
           //     context.fillStyle = '#d4af37';
           //   } else if (count === 1) {
