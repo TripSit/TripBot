@@ -162,7 +162,7 @@ function drawRowBackground(ctx: Ctx, colX: number, rowY: number, rank: number, i
 
 /** Draws the user's equipped background (if it loads) and returns the font to use for their name. */
 async function drawEquippedStyle(ctx: Ctx, equipped: Equipped | undefined, colX: number, rowY: number): Promise<string> {
-  let userFont = 'futura';
+  let userFont = 'jost';
   if (equipped?.font) {
     try {
       await getAsset(equipped.font);
@@ -208,7 +208,7 @@ function drawRankAndAvatar(
   ctx.fillStyle = COLORS.rank;
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'right';
-  ctx.font = `${rankFontSize}px futura`;
+  ctx.font = `${rankFontSize}px jost`;
   ctx.fillText(`#${rank}`, rankRight, rowCenterY);
 
   ctx.save();
@@ -246,7 +246,7 @@ async function drawNameAndLevel(
 
   const userLevel = await getTotalLevel(user.total_points, style.frozenLevel);
   const levelText = `LV ${userLevel.level}`;
-  ctx.font = '14px futura';
+  ctx.font = '14px jost';
   ctx.fillStyle = isFocused ? COLORS.levelFocus : COLORS.level;
   ctx.textAlign = 'right';
   ctx.fillText(levelText, levelX, rowCenterY);
@@ -306,7 +306,7 @@ function drawBoardHeader(ctx: Ctx, canvasObj: Canvas.Canvas, board: BoardContext
     canvasObj,
     board.titleText,
     18,
-    'futura',
+    'jost',
     CANVAS_W - 2 * PAD - 160,
   );
   ctx.fillText(board.titleText, CANVAS_W / 2, 22);
@@ -320,7 +320,7 @@ function drawBoardHeader(ctx: Ctx, canvasObj: Canvas.Canvas, board: BoardContext
   if (board.totalPages > 1) {
     ctx.fillStyle = COLORS.pageInfo;
     ctx.textAlign = 'right';
-    ctx.font = '12px futura';
+    ctx.font = '12px jost';
     ctx.fillText(`${pageIndex + 1} / ${board.totalPages}`, CANVAS_W - PAD, 22);
   }
 }

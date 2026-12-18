@@ -13,7 +13,7 @@ vi.mock('../../../global/commands/g.levelFreeze', () => ({ getLevelFreezes: mock
 vi.mock('../../../global/utils/experience', () => ({ getTotalLevel: mocks.total }));
 vi.mock('../../utils/getAsset', () => ({ default: mocks.asset }));
 vi.mock('../../utils/pager', () => ({ runPager: mocks.pager }));
-vi.mock('../../utils/canvasUtils', () => ({ deFuckifyText: (t: string) => t, resizeText: () => '14px futura' }));
+vi.mock('../../utils/canvasUtils', () => ({ deFuckifyText: (t: string) => t, resizeText: () => '14px jost' }));
 vi.mock('@napi-rs/canvas', () => {
   const ctx = new Proxy({ measureText: () => ({ width: 10 }) } as Record<string, unknown>, {
     get: (target, key: string) => (key in target ? target[key] : vi.fn()),
