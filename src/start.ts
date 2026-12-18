@@ -28,9 +28,11 @@ sourceMap.install();
 
 global.bootTime = new Date();
 
+// The profile, levels and leaderboard cards draw their text in Jost Bold. It's under the
+// SIL Open Font License (assets/font/Jost-OFL.txt), so it can ship in this public repo.
 Canvas.GlobalFonts.registerFromPath(
-  path.resolve(__dirname, '../assets/font/Futura.otf'),
-  'futura',
+  path.resolve(__dirname, '../assets/font/Jost-Bold.otf'),
+  'jost',
 );
 
 const F = f(__filename);
