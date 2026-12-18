@@ -5,8 +5,9 @@ import {
 import type { discord_guilds, webchat_mode } from '@db/tripbot';
 import { getOrCreateGuild } from '../../global/utils/dbRecords';
 import {
-  GuestSession, guestLabel, guestThread, guestTicket, noteToStaff, resolveGuest, teamResolveGuest, withGuestLock, WebchatError,
+  GuestSession, guestLabel, guestThread, guestTicket, noteToStaff, requestGuestAttention, resolveGuest, teamResolveGuest, withGuestLock, WebchatError,
 } from '../../api/v2/webchat/webchat.service';
+import { guestPageOpen } from '../../api/v2/webchat/webchat.stream';
 import {
   alertModerators, banGuestSession, describePause, PAUSE_LENGTHS, setWebchatMode, webchatControl,
 } from '../../api/v2/webchat/webchat.moderation';
@@ -21,27 +22,75 @@ const PAUSE_LENGTH = 'webchatPauseLength';
 const PAUSE_MODE = 'webchatPauseMode';
 const PAUSE_REASON = 'webchatPauseReason';
 
-type GuestModerator = { session: GuestSession; config: discord_guilds; actor: GuildMember };
+type GuestControl = { session: GuestSession; config: discord_guilds; actor: GuildMember };
+type Allowed = (actor: GuildMember, config: discord_guilds) => boolean;
 
 /**
- * The guest a moderation button is for, and the member who pressed it, when they may use it: tripsitters and members
- * with Ban Members. Otherwise answers the submitted form and returns null.
+ * The guest a webchat button is for, and the member who pressed it, when `allowed` lets them use it. Otherwise
+ * answers through `reply` (the deferred button, or the form it opened) with `refusal` and returns null.
  */
-async function guestModerator(interaction: ButtonInteraction, submit: ModalSubmitInteraction): Promise<GuestModerator | null> {
+async function guestControl(
+  interaction: ButtonInteraction,
+  reply: ButtonInteraction | ModalSubmitInteraction,
+  allowed: Allowed,
+  refusal: string,
+): Promise<GuestControl | null> {
   const [, target] = interaction.customId.split('~');
   const sessionId = target?.slice(4);
   const session = target?.startsWith('web:') && /^[0-9a-f-]{36}$/i.test(sessionId)
     ? await db.webchat_sessions.findUnique({ where: { id: sessionId } })
     : null;
   if (!session || !interaction.guild || session.guild_id !== interaction.guildId || interaction.guildId !== env.DISCORD_GUILD_ID) {
-    await submit.editReply(UNAVAILABLE); return null;
+    await reply.editReply(UNAVAILABLE); return null;
   }
   const config = await getOrCreateGuild(interaction.guild.id);
   const actor = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
-  if (!actor.permissions.has(PermissionFlagsBits.BanMembers) && !(config.role_tripsitter && actor.roles.cache.has(config.role_tripsitter))) {
-    await submit.editReply('Only tripsitters and moderators can use webchat moderation.'); return null;
+  if (!allowed(actor, config)) {
+    await reply.editReply(refusal); return null;
   }
   return { session, config, actor };
+}
+
+const hasRole = (actor: GuildMember, id: string | null) => Boolean(id && actor.roles.cache.has(id));
+// Banning and pausing: tripsitters and members with Ban Members.
+const moderates: Allowed = (actor, config) => actor.permissions.has(PermissionFlagsBits.BanMembers) || hasRole(actor, config.role_tripsitter);
+// Getting a guest's attention: anyone on the support team, as for the team's other buttons.
+const supports: Allowed = (actor, config) => actor.permissions.has(PermissionFlagsBits.ManageThreads)
+  || hasRole(actor, config.role_tripsitter) || hasRole(actor, config.role_helper);
+
+const guestModerator = (interaction: ButtonInteraction, submit: ModalSubmitInteraction) => guestControl(
+  interaction,
+  submit,
+  moderates,
+  'Only tripsitters and moderators can use webchat moderation.',
+);
+
+/**
+ * "Get their attention", beside Ban from webchat: for a guest who has gone quiet, perhaps in another tab. Their page
+ * plays a sound and flashes its tab until they come back, and a note in the thread asks if they're still there.
+ */
+export async function guestAttentionButton(interaction: ButtonInteraction): Promise<void> {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    const allowed = await guestControl(interaction, interaction, supports, 'Only the support team can use this control.');
+    if (!allowed) return;
+    const { session, config } = allowed;
+    const { ticket } = await guestTicket(session);
+    if (![ticket.thread_id, ticket.meta_thread_id, config.channel_tripsitmeta].includes(interaction.channelId)) {
+      await interaction.editReply('Use this control in the guest’s support thread.'); return;
+    }
+    const wait = await requestGuestAttention(session, allowed.actor.displayName);
+    if (wait !== null) {
+      await interaction.editReply(`Someone asked for their attention moments ago. Try again in ${wait} seconds.`); return;
+    }
+    await interaction.editReply(guestPageOpen(session.id)
+      ? 'Done: their page is open, so it’s playing a sound and flashing its tab until they look. A note in the thread asks if they’re still there.'
+      : 'Done, but their page isn’t connected right now, so they may have closed it. If they come back within two minutes it will still alert them, and the note in the thread asks if they’re still there.');
+  } catch (error) {
+    await interaction.editReply(error instanceof WebchatError
+      ? 'This conversation has ended, so their page can’t be alerted.'
+      : 'Their attention could not be requested. Try again in a moment.');
+  }
 }
 
 /**
