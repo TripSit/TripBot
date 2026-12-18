@@ -12,7 +12,7 @@ vi.mock('../../../global/commands/g.profile', () => ({ profile: mocks.profile })
 vi.mock('../../../global/commands/g.rpg', () => ({ getPersonaInfo: mocks.persona }));
 vi.mock('../../utils/getAsset', () => ({ default: mocks.asset }));
 vi.mock('../../utils/canvasUtils', () => ({
-  deFuckifyText: (t: string) => (t.startsWith('★') ? '' : t), generateColors: () => '#000000', resizeText: () => '14px futura',
+  deFuckifyText: (t: string) => (t.startsWith('★') ? '' : t), generateColors: () => '#000000', resizeText: () => '14px jost',
 }));
 vi.mock('@napi-rs/canvas', () => {
   const ctx = new Proxy({ measureText: () => ({ width: 10 }) } as Record<string, unknown>, {
