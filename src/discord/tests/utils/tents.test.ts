@@ -388,6 +388,17 @@ describe('logTent', () => {
     expect(c.permissionOverwrites.create).toHaveBeenCalled();
   });
 
+  it('does not crash when the tent is deleted while announcing that the host left', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { logTent } = await load();
+    const c = tent({ members: [{ id: 'friend', displayName: 'Friend' }], overwrites: { host: { allow: [Flags.MoveMembers] } } });
+    let deleted = false;
+    c.send.mockImplementation(async () => { deleted = true; });
+    // Like discord.js, the state's channel getter returns null once the channel is gone
+    const oldState = { member: user('host'), get channel() { return deleted ? null : c; } };
+    await expect(logTent(oldState as never, { channel: null } as never)).resolves.toBeUndefined();
+  });
+
   it('stays quiet when the host joins with no transfer pending', async () => {
     const { logTent } = await load();
     const c = tent({ overwrites: { host: { allow: [Flags.MoveMembers] } } });
