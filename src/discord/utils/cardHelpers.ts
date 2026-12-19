@@ -44,7 +44,7 @@ export async function drawPurchasedExtras(
   personaData: PersonaData,
   backgroundRects: [number, number, number, number][],
 ): Promise<{ userFont: string; userFlair: string }> {
-  let userFont = 'futura';
+  let userFont = 'jost';
   let userFlair = '';
   if (!personaData) return { userFont, userFlair };
 
@@ -122,7 +122,7 @@ export function drawUsername(
   if (style.userFlair) {
     usernameHeight = 78;
     context.textBaseline = 'top';
-    context.font = resizeText(canvasObj, style.userFlair, 30, 'futura', maxLength);
+    context.font = resizeText(canvasObj, style.userFlair, 30, 'jost', maxLength);
     context.fillText(`${style.userFlair}`, 146, 100);
     context.textBaseline = 'bottom';
   }
