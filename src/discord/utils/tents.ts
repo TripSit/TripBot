@@ -457,22 +457,23 @@ export async function logTent(
   }
 
   // If the user left a tent and wasn't the last one
-  if (Old.channel?.name.includes('⛺') && Old.member && Old.channel.members.size >= 1) {
-    log.debug(F, `Old.channel: ${Old.channel}`);
+  // Capture these once: the state's channel getter returns null if the tent is deleted while we await a send
+  const oldChannel = Old.channel;
+  const oldMember = Old.member;
+  if (oldChannel?.name.includes('⛺') && oldMember && oldChannel.members.size >= 1) {
+    log.debug(F, `Old.channel: ${oldChannel}`);
     // Check if the user that left was the host by checking explicit permissions
-    if (hasExplicitPermission(Old.channel, Old.member, PermissionsBitField.Flags.MoveMembers)) {
+    if (hasExplicitPermission(oldChannel, oldMember, PermissionsBitField.Flags.MoveMembers)) {
       embed = new EmbedBuilder()
         .setColor(Colors.Red)
-        .setDescription(`The host, ${Old.member} left!
+        .setDescription(`The host, ${oldMember} left!
         Host will transfer <t:${Math.floor(Date.now() / 1000) + 300}:R> if they don't return`);
-      await Old.channel.send({ embeds: [embed] });
+      await oldChannel.send({ embeds: [embed] });
 
       // Set a timeout to transfer host after 5 minutes
-      hostTimeouts[Old.channel.id] = setTimeout(async () => {
+      hostTimeouts[oldChannel.id] = setTimeout(async () => {
         try {
-          if (Old.channel) {
-            await transferTent(Old.channel, Old.member as GuildMember);
-          }
+          await transferTent(oldChannel, oldMember as GuildMember);
         } catch (err) {
           log.error(F, `Failed to transfer a tent to a new host: ${err}`);
         }
@@ -480,9 +481,9 @@ export async function logTent(
     } else {
       embed = new EmbedBuilder()
         .setColor(Colors.Red)
-        .setDescription(`${Old.member} left the tent.
+        .setDescription(`${oldMember} left the tent.
           *${randomItem(leaveMessages)}*`);
-      await Old.channel.send({ embeds: [embed] });
+      await oldChannel.send({ embeds: [embed] });
     }
   }
 
