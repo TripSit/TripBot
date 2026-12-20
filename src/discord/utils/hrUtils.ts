@@ -5,9 +5,9 @@ import { embedTemplate } from './embedTemplate';
 import getAsset from './getAsset';
 
 export async function mushroomPageEmbed(page: number) {
-  // eslint-disable-next-line max-len
+  // eslint-disable-next-line @stylistic/max-len
   const source = 'https://www.oaklandhyphae510.com/post/preliminary-tryptamine-potency-analysis-from-dried-homogenized-fruit-bodies-of-psilocybe-mushrooms';
-  // eslint-disable-next-line max-len
+  // eslint-disable-next-line @stylistic/max-len
   const disclaimer = 'The following data is based on preliminary research and development methods, does not represent final data and requires further peer review before being taken more seriously than \'interesting\'. However, this does represent meaningful, comparable data to the cultivators, to the consumers, and to the public.';
   const article = 'https://tripsitter.com/magic-mushrooms/average-potency/';
   if (page === 1) {

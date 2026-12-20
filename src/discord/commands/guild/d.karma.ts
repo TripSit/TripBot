@@ -30,7 +30,7 @@ export const dKarma: SlashCommand = {
 
     const userData = await getOrCreateUser(member.id);
 
-    const message = `${member.displayName} has received ${userData.karma_received} karma and given ${userData.karma_given} karma`; // eslint-disable-line max-len
+    const message = `${member.displayName} has received ${userData.karma_received} karma and given ${userData.karma_given} karma`; // eslint-disable-line @stylistic/max-len
 
     const embed = embedTemplate()
       .setTitle(message);

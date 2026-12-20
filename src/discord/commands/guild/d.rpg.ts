@@ -1,6 +1,6 @@
 /* eslint-disable no-await-in-loop */
 /* eslint-disable no-restricted-syntax */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import {
   Colors,
   SlashCommandBuilder,
@@ -1411,12 +1411,12 @@ export async function rpgBounties(
 export async function rpgMarketInventory(
   interaction:MessageComponentInteraction | ChatInputCommandInteraction,
 ):Promise<{
-    marketInventory:SelectMenuComponentOptionData[];
-    personaTokens:number;
-    personaInventory:string;
-    personaDiscounts:string;
-    personaDiscount:number;
-  }> {
+  marketInventory: SelectMenuComponentOptionData[];
+  personaTokens: number;
+  personaInventory: string;
+  personaDiscounts: string;
+  personaDiscount: number;
+}> {
   // Check get fresh persona data
   const userData = await getOrCreateUser(interaction.user.id);
   const personaData = await getOrCreatePersona(userData.id);
@@ -1467,10 +1467,6 @@ export async function rpgMarketInventory(
       `
     : '';
 
-  interface MarketItem extends SelectMenuComponentOptionData {
-    category: string;
-  }
-
   // Go through items.general and items.backgrounds and create a new object of items that the user doesn't have yet
   const marketInventory: MarketItem[] = [];
 
@@ -1517,10 +1513,6 @@ export async function rpgMarket(
 
   // Everyone gets the town button, but only people with purchased items get the items select menu
   const componentList = [rowMarket] as ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[];
-
-  interface MarketItem extends SelectMenuComponentOptionData {
-    category: string;
-  }
 
   // Group marketInventory items by their category property
   const groups = (marketInventory as MarketItem[]).reduce((groupData: Record<string, MarketItem[]>, item) => {
@@ -2014,10 +2006,10 @@ export async function rpgMarketAccept(
 export async function rpgHomeInventory(
   interaction:MessageComponentInteraction | ChatInputCommandInteraction,
 ):Promise<{
-    homeInventory:SelectMenuComponentOptionData[];
-    personaTokens:number;
-    personaInventory:string;
-  }> {
+  homeInventory: SelectMenuComponentOptionData[];
+  personaTokens: number;
+  personaInventory: string;
+}> {
   // Check get fresh persona data
   const userData = await getOrCreateUser(interaction.user.id);
   const personaData = await getOrCreatePersona(userData.id);

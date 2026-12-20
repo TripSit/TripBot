@@ -10,8 +10,7 @@
  * and say nothing useful about opioid tolerance.
  */
 
-export type Roa =
-  | 'oral'
+export type Roa = 'oral'
   | 'parenteral'
   | 'intranasal'
   | 'sublingual'
@@ -776,25 +775,23 @@ export interface RouteDose {
 
 export type OpioidCalcFailure = 'invalid_dose' | 'unknown_from' | 'unknown_to' | 'no_potency_data';
 
-export type OpioidCalcResult =
-  | {
-    ok: true;
-    from: Opioid;
-    to: Opioid;
-    fromRoute: Roa;
-    toRoute: Roa;
-    dose: number;
-    /** The intermediate step: the dose expressed as oral morphine. */
-    morphineEquivalent: Range;
-    /** The straight table conversion, before any safety reduction. */
-    equianalgesic: Range;
-    /** A conservative starting range, or null when both sides are the same drug. */
-    cautiousStart: Range | null;
-    /** The same effect delivered by other routes, where the source has data for them. */
-    otherRoutes: RouteDose[];
-    sameDrug: boolean;
-  }
-  | { ok: false; reason: OpioidCalcFailure; message: string };
+export type OpioidCalcResult = {
+  ok: true;
+  from: Opioid;
+  to: Opioid;
+  fromRoute: Roa;
+  toRoute: Roa;
+  dose: number;
+  /** The intermediate step: the dose expressed as oral morphine. */
+  morphineEquivalent: Range;
+  /** The straight table conversion, before any safety reduction. */
+  equianalgesic: Range;
+  /** A conservative starting range, or null when both sides are the same drug. */
+  cautiousStart: Range | null;
+  /** The same effect delivered by other routes, where the source has data for them. */
+  otherRoutes: RouteDose[];
+  sameDrug: boolean;
+} | { ok: false; reason: OpioidCalcFailure; message: string };
 
 /** Case-insensitive, alias-aware lookup. */
 export function findOpioid(input: string): Opioid | undefined {

@@ -65,7 +65,7 @@ export const guildMemberRemove: GuildMemberRemoveEvent = {
 
     if (joinedTimestamp) {
       const duration = describeDuration(Math.abs(Date.now() - joinedTimestamp));
-      // eslint-disable-next-line max-len
+      // eslint-disable-next-line @stylistic/max-len
       embed.setDescription(`${member} (${orDefault(member.displayName, member.user?.tag)}) has left the guild after ${duration}`);
     } else {
       embed.setDescription(`${member} (${orDefault(member.displayName, member.user?.tag)}) has left the guild`);

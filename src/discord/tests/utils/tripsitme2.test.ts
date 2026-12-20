@@ -128,9 +128,24 @@ describe('tripsitmeTeamClose', () => {
 
 describe('tripsitmeUserClose', () => {
   type Opts = {
-    guild?: boolean; member?: boolean; channel?: boolean; cooldown?: boolean; targetId?: string; actorId?: string; override?: boolean; ticket?: boolean;
-    roles?: string | null; needshelp?: 'ok' | 'above' | 'fail' | 'unset'; metaChannelFetch?: 'ok' | 'fail'; threadFetch?: 'ok' | 'fail'; archived?: boolean;
-    guildId?: string; metaTicket?: boolean; editReplyFails?: boolean; confirmed?: boolean; createdAt?: Date;
+    guild?: boolean;
+    member?: boolean;
+    channel?: boolean;
+    cooldown?: boolean;
+    targetId?: string;
+    actorId?: string;
+    override?: boolean;
+    ticket?: boolean;
+    roles?: string | null;
+    needshelp?: 'ok' | 'above' | 'fail' | 'unset';
+    metaChannelFetch?: 'ok' | 'fail';
+    threadFetch?: 'ok' | 'fail';
+    archived?: boolean;
+    guildId?: string;
+    metaTicket?: boolean;
+    editReplyFails?: boolean;
+    confirmed?: boolean;
+    createdAt?: Date;
   };
 
   function setup(opts: Opts = {}) {

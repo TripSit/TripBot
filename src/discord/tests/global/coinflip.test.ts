@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { dCoinflip } from '../../commands/global/d.coinflip';
 import { executeCommandAndSpyEditReply, getParsedCommand } from '../../../vitest/utils/testutils';
 

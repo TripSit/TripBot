@@ -816,8 +816,14 @@ describe('rss', () => {
 
 describe('voice experience', () => {
   type VoiceOpts = Partial<{
-    bot: boolean; selfDeaf: boolean; serverDeaf: boolean; selfMute: boolean; serverMute: boolean; suppress: boolean;
-    stage: boolean; needsHelp: boolean;
+    bot: boolean;
+    selfDeaf: boolean;
+    serverDeaf: boolean;
+    selfMute: boolean;
+    serverMute: boolean;
+    suppress: boolean;
+    stage: boolean;
+    needsHelp: boolean;
   }>;
   const voiceMember = (id: string, o: VoiceOpts = {}) => ({
     id,

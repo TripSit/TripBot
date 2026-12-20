@@ -1,6 +1,6 @@
 /* eslint-disable sonarjs/cognitive-complexity */
 /* eslint-disable sonarjs/no-duplicate-string */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { user_action_type, user_actions, users } from '@db/tripbot';
 import { stripIndents } from 'common-tags';
 import {
@@ -1791,8 +1791,8 @@ export async function moderate(
         **Do not message a moderator to talk about this or argue about the rules in public channels!**
       `;
 
-      const appealString = '\nYou can appeal this ban at https://tripsit.me/appeal. Evasion bans are permanent, and underban bans are permanent until you turn 18.'; // eslint-disable-line max-len
-      const evasionString = '\nEvasion bans are permanent, you can appeal the ban on your main account by creating an appeal at https://tripsit.me/appeal, but evading will extend the ban'; // eslint-disable-line max-len
+      const appealString = '\nYou can appeal this ban at https://tripsit.me/appeal. Evasion bans are permanent, and underban bans are permanent until you turn 18.'; // eslint-disable-line @stylistic/max-len
+      const evasionString = '\nEvasion bans are permanent, you can appeal the ban on your main account by creating an appeal at https://tripsit.me/appeal, but evading will extend the ban'; // eslint-disable-line @stylistic/max-len
 
       if (isBan(command)) {
         body = stripIndents`${body}\n\n${appealString}`;
@@ -1806,7 +1806,7 @@ export async function moderate(
               targetUser ?? targetMember?.user as User,
               guild,
             );
-            const extraMessage = `${targetName}'s last ${response.messageCount} (out of ${response.totalMessages}) messages before being banned :\n${response.messageList}`; // eslint-disable-line max-len
+            const extraMessage = `${targetName}'s last ${response.messageCount} (out of ${response.totalMessages}) messages before being banned :\n${response.messageList}`; // eslint-disable-line @stylistic/max-len
             body = stripIndents`${body}\n\n${extraMessage}`;
           } catch (err) {
             log.error(F, `Could not collect the message history for the ban message: ${err}`);
@@ -1816,13 +1816,13 @@ export async function moderate(
 
       if (isDiscussable(command) && guildData.channel_helpdesk) {
         const channel = await discordClient.channels.fetch(guildData.channel_helpdesk);
-        const discussString = `\nYou can discuss this with the mods in ${channel}.`; // eslint-disable-line max-len
+        const discussString = `\nYou can discuss this with the mods in ${channel}.`; // eslint-disable-line @stylistic/max-len
         body = stripIndents`${body}\n\n${discussString}`;
       }
 
       if (isTimeout(command) && guildData.channel_helpdesk) {
         const channel = await discordClient.channels.fetch(guildData.channel_helpdesk);
-        const timeoutDiscussString = `\nYou can discuss this with the mods in ${channel} once the timeout expires.`; // eslint-disable-line max-len
+        const timeoutDiscussString = `\nYou can discuss this with the mods in ${channel} once the timeout expires.`; // eslint-disable-line @stylistic/max-len
         body = stripIndents`${body}\n\n${timeoutDiscussString}`;
       }
 

@@ -8,8 +8,14 @@ import { CbSubstance } from '../../../global/@types/combined';
 type Choice = { name: string; value: string };
 
 function interaction(over: {
-  commandName: string; focused?: string; focusedName?: string; subcommand?: string; data?: unknown[]; user?: string | null;
-  respond?: ReturnType<typeof vi.fn>; values?: Record<string, unknown>;
+  commandName: string;
+  focused?: string;
+  focusedName?: string;
+  subcommand?: string;
+  data?: unknown[];
+  user?: string | null;
+  respond?: ReturnType<typeof vi.fn>;
+  values?: Record<string, unknown>;
 }) {
   const respond = over.respond ?? vi.fn();
   return {

@@ -184,8 +184,17 @@ describe('acknowledgeReportButton', () => {
   const REPORTER = '222222222222222222';
 
   function setup(opts: {
-    guild?: boolean; modThread?: string | null; threadFetch?: 'ok' | 'fail'; actor?: 'ok' | 'fail'; reportee?: 'member' | 'user' | 'none';
-    reporter?: 'ok' | 'left'; dmFails?: boolean | 'closed'; modLog?: string | null; modLogFetchFails?: boolean; editFails?: boolean; ackRow?: boolean;
+    guild?: boolean;
+    modThread?: string | null;
+    threadFetch?: 'ok' | 'fail';
+    actor?: 'ok' | 'fail';
+    reportee?: 'member' | 'user' | 'none';
+    reporter?: 'ok' | 'left';
+    dmFails?: boolean | 'closed';
+    modLog?: string | null;
+    modLogFetchFails?: boolean;
+    editFails?: boolean;
+    ackRow?: boolean;
   } = {}) {
     const targetChan = { name: 'thread-name', send: vi.fn() };
     const modLog = { send: vi.fn() };

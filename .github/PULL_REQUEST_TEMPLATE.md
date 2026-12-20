@@ -13,7 +13,7 @@
 ## Checklist
 
 - [ ] Branch is up to date with `uat` (this PR targets `uat`, not `main`)
-- [ ] Lint passes for changed files (`npx eslint --ext .ts,.js path/to/file.ts`)
+- [ ] Lint passes for changed files (`npx eslint path/to/file.ts`)
 - [ ] Type-check passes (`npx tsc --noEmit --pretty false`)
 - [ ] Relevant tests pass (`npm run tripbot:test -- --runInBand`)
 - [ ] No secrets, `.env` values, database dumps, or user data included

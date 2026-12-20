@@ -3,7 +3,7 @@
 /* eslint-disable no-console */
 /* eslint-disable no-unused-vars */
 /* eslint-disable camelcase */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 
 import fs from 'fs/promises';
 import axios from 'axios';

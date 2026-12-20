@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 
 import timezones from '../../../assets/data/timezones.json';
 import { getOrCreateUser } from '../utils/dbRecords';

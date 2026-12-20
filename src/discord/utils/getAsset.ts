@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import fs from 'fs';
 import path from 'path';
 import axios from 'axios';
@@ -109,8 +109,7 @@ const assetDef = {
   ProtestRevolution: { filePath: `${assetsDirectory}/font/ProtestRevolution.woff2`, url: 'https://fonts.gstatic.com/s/protestrevolution/v2/11hcGofZ0kXBbxQXFB7MJsjtqnVw6Z2c9_gy.woff2' },
 } as {
   [key: string]: { filePath: string;
-    url: string;
-  };
+    url: string; };
 };
 
 const MAX_DOWNLOAD_ATTEMPTS = 3;

@@ -11,8 +11,12 @@ const dose = (id: string, at: string, extra: object = {}) => ({
   id, drug_id: `d-${id}`, route: 'ORAL', dose: 10, units: 'MG', created_at: new Date(at), ...extra,
 });
 const call = (command: 'get' | 'set' | 'delete', over: Partial<{
-  record: number | null; substance: string | null; volume: number | null; units: string | null;
-  roa: string | null; date: Date | null;
+  record: number | null;
+  substance: string | null;
+  volume: number | null;
+  units: string | null;
+  roa: string | null;
+  date: Date | null;
 }> = {}) => idose(
   command,
   over.record ?? null,

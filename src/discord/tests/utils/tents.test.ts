@@ -13,7 +13,11 @@ async function load() {
 const perm = (...flags: bigint[]) => new PermissionsBitField(flags);
 
 type ChannelOpts = {
-  id?: string; name?: string; open?: boolean; deniedRoles?: string[]; members?: Array<{ id: string; bot?: boolean; displayName?: string }>;
+  id?: string;
+  name?: string;
+  open?: boolean;
+  deniedRoles?: string[];
+  members?: Array<{ id: string; bot?: boolean; displayName?: string }>;
   overwrites?: Record<string, { allow?: bigint[]; deny?: bigint[] }>;
 };
 

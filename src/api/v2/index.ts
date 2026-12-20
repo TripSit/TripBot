@@ -13,7 +13,7 @@ const router = express.Router();
 router.get('/', (req, res) => {
   res.json({
     welcome: 'Welcome to TripSit\'s new API',
-    description: 'This is the new API for TripSit\'s database. It is currently in development and is not yet ready for production use.', // eslint-disable-line max-len
+    description: 'This is the new API for TripSit\'s database. It is currently in development and is not yet ready for production use.', // eslint-disable-line @stylistic/max-len
     publicEndpoints: [
       '/drugs',
     ],

@@ -26,7 +26,7 @@ jobs:
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
       - name: Linting
-        run: npx eslint --ext .ts,.js .
+        run: npx eslint .
       - name: Lint delivery controls
         env:
           ESLINT_USE_FLAT_CONFIG: "true"

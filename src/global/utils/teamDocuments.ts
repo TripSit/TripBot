@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import type { team_document_type } from '@db/tripbot';
 import { stripIndents } from 'common-tags';
 

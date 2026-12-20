@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { dHR } from '../../commands/global/d.hr';
 import { slashStub } from '../../../vitest/utils/commandStubs';
 
