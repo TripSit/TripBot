@@ -32,6 +32,11 @@ Want to help out?
 Contributing to TripBot is super appreciated, and it's easy to get involved: [Join our Discord guild](https://discord.gg/tripsit) and check out the Development sections to get started.
 
 ### Features
+
+Administrators can use `/team roster create` to publish a roster that updates when configured roles change.
+The bot checks current server roles and stores the linked message and role IDs without keeping a separate member list.
+See [team roster setup](docs/team-roster.md) for the role order and channel requirements.
+
 Fully Typescript
 Postgres Relational Database
 Prisma ORM and Client
@@ -267,7 +272,6 @@ cover one address; IPv6 bans cover a /64. Shared networks may affect other visit
 bypass a network ban. For that, a guest thread's **Pause webchat** button lets tripsitters pause new requests (or all
 of webchat) for up to 24 hours, ending by itself, and moderator `/webchat` commands pause either way, timed or until
 resumed. Every pause also alerts moderators.
-
 
 ## Website team access
 

@@ -125,6 +125,12 @@ Images and GIFs that volunteers post in a guest's support thread are shown in th
 each one from Discord's CDN or media proxy when the guest's browser asks for it, and passes it on without storing
 it; the guest's browser never connects to Discord. Guests can only send text.
 
+## Team rosters
+
+An administrator can link a roster in a server text channel. TripBot fetches current server members and their roles
+to update mentions in that channel after relevant role changes or departures. It stores the guild, channel, message
+and role IDs for the link, and does not store a separate member list. The bot suppresses notifications when editing
+the roster. No DMs or third-party services are involved. The existing Server Members intent is required.
 
 ## Website team access
 
