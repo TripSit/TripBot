@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+
+# Check the checked-out branch before it is pushed and a PR is opened.
+check_current=false
+current=$(git symbolic-ref --quiet HEAD || true)
+while read -r local_ref local_oid remote_ref remote_oid; do
+  case "$local_oid" in 000000*) continue ;; esac
+  case "$local_ref" in refs/heads/*) ;; *) continue ;; esac
+  if [ "$local_ref" = "$current" ]; then
+    check_current=true
+  else
+    echo "Sonar precheck will run in CI for $local_ref (not checked out)." >&2
+  fi
+done
+
+if [ "$check_current" = true ]; then
+  npm run sonar:precheck
+fi
