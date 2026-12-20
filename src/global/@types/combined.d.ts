@@ -9,7 +9,7 @@ export interface CbSubstance {
   summary?: string;
   reagents?: string;
   classes?: Classes;
-  toxicity?: string[] ;
+  toxicity?: string[];
   addictionPotential?: string;
   tolerance?: Tolerance;
   crossTolerances?: string[];

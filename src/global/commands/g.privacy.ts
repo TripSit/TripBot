@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import type { user_action_type } from '@db/tripbot';
 import { stripIndents } from 'common-tags';
 import { getOrCreateUser } from '../utils/dbRecords';
@@ -46,7 +46,12 @@ const FIELD_NOTES: Record<string, string> = {
 type UserRecord = Awaited<ReturnType<typeof getOrCreateUser>>;
 type TransactionClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
 type RecordCounts = {
-  doses: number; experience: number; reminders: number; tickets: number; appeals: number; bestOf: number;
+  doses: number;
+  experience: number;
+  reminders: number;
+  tickets: number;
+  appeals: number;
+  bestOf: number;
   teamDocuments: number;
 };
 /** Returns the Discord IDs currently banned from a guild, or null when the complete list cannot be read. */

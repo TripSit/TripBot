@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import { dSearch } from '../../commands/guild/d.search';
 import { lastReply, slashStub } from '../../../vitest/utils/commandStubs';
 

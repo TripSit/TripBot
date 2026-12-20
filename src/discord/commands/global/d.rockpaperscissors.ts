@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 /* eslint-disable sonarjs/no-nested-template-literals */
 import {
   SlashCommandBuilder,

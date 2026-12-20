@@ -1,6 +1,6 @@
 import { EmbedBuilder } from 'discord.js';
 import { resolvingModal, lastReply, slashStub } from '../../../vitest/utils/commandStubs';
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import {
   cooperativeApplyButton, cooperativeLeaveButton, dCooperative, sendCooperativeMessage,
 } from '../../commands/guild/d.cooperative';

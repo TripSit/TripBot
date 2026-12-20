@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import { PermissionsBitField, TextChannel } from 'discord.js';
 import { dVoice, TENT_NAME_MAX_LENGTH, TENT_RENAME_WAIT_MS } from '../../commands/guild/d.voice';
 import { lastReply, slashStub } from '../../../vitest/utils/commandStubs';

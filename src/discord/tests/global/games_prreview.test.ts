@@ -1,4 +1,4 @@
-/* eslint-disable sonarjs/no-duplicate-string, no-restricted-syntax, no-await-in-loop, @typescript-eslint/no-loop-func, no-promise-executor-return, max-len */
+/* eslint-disable sonarjs/no-duplicate-string, no-restricted-syntax, no-await-in-loop, @typescript-eslint/no-loop-func, no-promise-executor-return, @stylistic/max-len */
 import { EventEmitter } from 'events';
 import { dTicTacToe } from '../../commands/global/d.tictactoe';
 import { dTripTacGo } from '../../commands/global/d.triptacgo';

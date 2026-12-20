@@ -1,5 +1,5 @@
 /* eslint-disable no-param-reassign */
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import { tripsitmode } from '../../commands/global/d.tripsitmode';
 import {
   slashStub, SlashStub, resolvingModal, pendingModal,

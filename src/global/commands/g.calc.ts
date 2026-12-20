@@ -73,7 +73,7 @@ export async function calcBenzo(
   }
 
   const regex = /\d+(?:\.\d+)?/;
-  const convertedDoseA = regex.exec(drugDataA.properties['dose_to_diazepam' as keyof typeof drugDataA.properties]) as RegExpExecArray; // eslint-disable-line max-len
+  const convertedDoseA = regex.exec(drugDataA.properties['dose_to_diazepam' as keyof typeof drugDataA.properties]) as RegExpExecArray; // eslint-disable-line @stylistic/max-len
 
   const drugDataB = drugDataTripsit[drugB as keyof typeof drugDataTripsit];
 
@@ -89,7 +89,7 @@ export async function calcBenzo(
     return -1;
   }
 
-  const convertedDoseB = regex.exec(drugDataB.properties['dose_to_diazepam' as keyof typeof drugDataB.properties]) as RegExpExecArray; // eslint-disable-line max-len
+  const convertedDoseB = regex.exec(drugDataB.properties['dose_to_diazepam' as keyof typeof drugDataB.properties]) as RegExpExecArray; // eslint-disable-line @stylistic/max-len
 
   const result = (dosage / parseFloat(convertedDoseA.toString())) * parseFloat(convertedDoseB.toString());
   const rounded = Math.round(result * 100) / 100;

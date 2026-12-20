@@ -19,8 +19,15 @@ vi.mock('../../utils/appeal', () => ({ appealAccept: mocks.appealAccept, appealR
 const ID = '111111111111111111';
 
 type Opts = {
-  variant?: string; guild?: boolean; memberFetch?: 'ok' | 'fail'; userFetch?: 'ok' | 'fail'; fields?: Array<{ name: string; value: string }>;
-  ackRow?: boolean; submitId?: string; submitFails?: boolean | string; editFails?: boolean;
+  variant?: string;
+  guild?: boolean;
+  memberFetch?: 'ok' | 'fail';
+  userFetch?: 'ok' | 'fail';
+  fields?: Array<{ name: string; value: string }>;
+  ackRow?: boolean;
+  submitId?: string;
+  submitFails?: boolean | string;
+  editFails?: boolean;
 };
 
 function setup(command: string, opts: Opts = {}) {

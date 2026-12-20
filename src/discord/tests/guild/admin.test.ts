@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import axios from 'axios';
 import { ActivityType } from 'discord.js';
 import { dAdmin } from '../../commands/guild/d.admin';

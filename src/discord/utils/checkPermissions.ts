@@ -22,9 +22,9 @@ export async function checkGuildPermissions(
   guild: Guild,
   permissionList:PermissionResolvable[],
 ): Promise<{
-    hasPermission: boolean,
-    permission?: PermissionResolvable,
-  }> {
+  hasPermission: boolean,
+  permission?: PermissionResolvable,
+}> {
   const guildObj = await discordClient.guilds.fetch(guild.id);
   const member = await guildObj.members.fetch(discordClient.user?.id as string);
 
@@ -52,9 +52,9 @@ export async function checkChannelPermissions(
   channel: TextChannel | PublicThreadChannel | PrivateThreadChannel | NewsChannel | GuildBasedChannel,
   permissionList:PermissionResolvable[],
 ):Promise<{
-    hasPermission: boolean,
-    permission?: PermissionResolvable,
-  }> {
+  hasPermission: boolean,
+  permission?: PermissionResolvable,
+}> {
   const me = channel.guild?.members.me as GuildMember;
   const channelPerms = channel.permissionsFor(me);
 
@@ -72,8 +72,8 @@ export async function checkChannelPermissions(
   };
 }
 
-export type PermissionTarget =
-  Guild | TextChannel | PublicThreadChannel | PrivateThreadChannel | NewsChannel | GuildBasedChannel;
+export type PermissionTarget = Guild | TextChannel | PublicThreadChannel | PrivateThreadChannel
+  | NewsChannel | GuildBasedChannel;
 
 /** A readable name for a permission, which can be a flag name, a bit value or a list of them. */
 export function permissionName(permission: PermissionResolvable): string {

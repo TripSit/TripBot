@@ -139,7 +139,7 @@ async function generate(
   const embed = new EmbedBuilder()
     .setTitle('🖼️ AI Image Request')
     .setDescription(
-      // eslint-disable-next-line max-len
+      // eslint-disable-next-line @stylistic/max-len
       `**User:** ${guildMember.displayName}\n**Prompt:** '${description}'\n**Server:** ${interaction.guild?.name ?? 'Unknown'}`,
     )
     .setColor(Colors.Green)

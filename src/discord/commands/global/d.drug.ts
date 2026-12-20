@@ -110,7 +110,7 @@ async function addReagents(
   drugData: CbSubstance,
 ):Promise<EmbedBuilder> {
   if (drugData.reagents) {
-    embed.addFields({ name: '🔬Reagent Results', value: stripIndents`${drugData.reagents.toString()}`, inline: false }); // eslint-disable-line max-len
+    embed.addFields({ name: '🔬Reagent Results', value: stripIndents`${drugData.reagents.toString()}`, inline: false }); // eslint-disable-line @stylistic/max-len
   }
   return embed;
 }
@@ -157,7 +157,7 @@ async function addExperiences(
   drugData: CbSubstance,
 ):Promise<EmbedBuilder> {
   if (drugData.experiencesUrl) {
-    embed.addFields({ name: 'Links', value: stripIndents`[Erowid](${drugData.experiencesUrl.toString()})`, inline: false }); // eslint-disable-line max-len
+    embed.addFields({ name: 'Links', value: stripIndents`[Erowid](${drugData.experiencesUrl.toString()})`, inline: false }); // eslint-disable-line @stylistic/max-len
   }
   return embed;
 }
@@ -212,7 +212,7 @@ async function addDurations(
           name: `⏳ Duration (${roaName})`,
           value: stripIndents`${durationString}`,
           inline: true,
-        }); // eslint-disable-line max-len
+        }); // eslint-disable-line @stylistic/max-len
         columns += 1;
       }
     }

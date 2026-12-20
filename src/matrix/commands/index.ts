@@ -1,4 +1,4 @@
-/* eslint-disable import/no-cycle */
+/* eslint-disable import-x/no-cycle */
 /**
  * the exported name must always be lowercase
  */

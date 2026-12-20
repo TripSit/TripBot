@@ -19,7 +19,7 @@ const F = f(__filename);
 
 type ErrorInteraction = ChatInputCommandInteraction | MessageContextMenuCommandInteraction | UserContextMenuCommandInteraction;
 
-const error10062 = 'Error 10062: (Unknown Interaction Error)[https://github.com/discord/discord-api-docs/issues/5558] for details'; // eslint-disable-line max-len
+const error10062 = 'Error 10062: (Unknown Interaction Error)[https://github.com/discord/discord-api-docs/issues/5558] for details'; // eslint-disable-line @stylistic/max-len
 const reportLimiter = new ReportLimiter();
 const REPORT_TIMEOUT_MS = 10_000;
 // Embed descriptions are capped at 4096 characters; leave room for the code fence and command context

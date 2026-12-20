@@ -34,7 +34,7 @@ function createGameEmbed(
     } else if (game.winner !== 'tie') {
       const winnerName = game.winner === 'X' ? player1Name : player2Name;
       const winnerSymbol = game.winner === 'X' ? '❌' : '⭕';
-      // eslint-disable-next-line max-len
+      // eslint-disable-next-line @stylistic/max-len
       description += `\n🏆🎉${winnerSymbol} **${winnerName.toUpperCase()} WINS!** ${winnerSymbol}🎉🏆`;
       embed.setColor(Colors.Green);
     }

@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 /* eslint-disable sonarjs/no-duplicate-string */
 import express from 'express';
 import RateLimit from 'express-rate-limit';

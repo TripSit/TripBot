@@ -109,24 +109,24 @@ export async function combo(
   drugAInput: string,
   drugBInput: string,
 ): Promise<{
-    err: boolean;
-    msg: string;
-    options?: string[];
-  } | {
-    result: string;
-    definition: string;
-    thumbnail: string;
-    color: string;
-    emoji: string;
-    interactionCategoryA: string;
-    interactionCategoryB: string;
-    note?: string;
-    sources?: {
-      author: string;
-      title: string;
-      url: string;
-    }[];
-  }> {
+  err: boolean;
+  msg: string;
+  options?: string[];
+} | {
+  result: string;
+  definition: string;
+  thumbnail: string;
+  color: string;
+  emoji: string;
+  interactionCategoryA: string;
+  interactionCategoryB: string;
+  note?: string;
+  sources?: {
+    author: string;
+    title: string;
+    url: string;
+  }[];
+}> {
   let drugAName = drugAInput.toLowerCase();
   let drugBName = drugBInput.toLowerCase();
 

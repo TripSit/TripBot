@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import { EventEmitter } from 'events';
 import { dRockPaperScissors } from '../../commands/global/d.rockpaperscissors';
 import { slashStub } from '../../../vitest/utils/commandStubs';

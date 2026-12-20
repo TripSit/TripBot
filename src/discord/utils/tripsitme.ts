@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { discord_guilds, ticket_status, user_tickets } from '@db/tripbot';
 import { stripIndents } from 'common-tags';
 import {

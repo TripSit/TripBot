@@ -55,12 +55,12 @@ export function calculateSpamminess(messageCounts: number[]): number {
 async function calculateBusyness(
   channel: TextChannel,
 ): Promise<{
-    busynessScore: number;
-    messageCount: number;
-    userCount: number;
-    spamminess: number;
-    density: number;
-  }> {
+  busynessScore: number;
+  messageCount: number;
+  userCount: number;
+  spamminess: number;
+  density: number;
+}> {
   const now = Date.now();
   const oneMinuteAgo = now - 60 * 1000;
 

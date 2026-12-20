@@ -23,7 +23,7 @@ export interface MappingRow {
 }
 
 export type NewMappingRow = Pick<
-MappingRow,
+  MappingRow,
 'discord_channel_id' | 'irc_channel' | 'gateway_name' | 'matrix_room_id' | 'topic' | 'irc_registered'
 > & { source: MappingSource };
 

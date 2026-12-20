@@ -74,7 +74,7 @@ export const dIssue: SlashCommand = {
             )
             .setStyle(TextInputStyle.Paragraph)
             .setRequired(true)
-            // eslint-disable-next-line max-len
+            // eslint-disable-next-line @stylistic/max-len
             .setCustomId('issueBody')),
         ),
     );
