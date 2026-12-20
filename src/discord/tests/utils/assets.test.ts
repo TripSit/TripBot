@@ -138,4 +138,43 @@ describe('getAsset', () => {
     await expect(downloadAsset('http://x', TEST_PATH)).rejects.toThrow('404');
     expect(axios).toHaveBeenCalledTimes(1);
   });
+
+  it('retries network errors and rate limits', async () => {
+    vi.useFakeTimers();
+    try {
+      fsMock.existsSync.mockReturnValue(true);
+      vi.mocked(axios).mockReset();
+      stubDownload();
+      vi.mocked(axios)
+        .mockRejectedValueOnce(Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }))
+        .mockRejectedValueOnce(Object.assign(new Error('429'), { response: { status: 429 } }));
+      const promise = downloadAsset('http://x', TEST_PATH);
+      await vi.runAllTimersAsync();
+      await promise;
+      expect(axios).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops after three transient failures', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(axios).mockReset();
+      vi.mocked(axios).mockRejectedValue(Object.assign(new Error('503'), { response: { status: 503 } }));
+      const assertion = expect(downloadAsset('http://x', TEST_PATH)).rejects.toThrow('503');
+      await vi.runAllTimersAsync();
+      await assertion;
+      expect(axios).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry unclassified errors', async () => {
+    vi.mocked(axios).mockReset();
+    vi.mocked(axios).mockRejectedValue(new Error('unexpected'));
+    await expect(downloadAsset('http://x', TEST_PATH)).rejects.toThrow('unexpected');
+    expect(axios).toHaveBeenCalledTimes(1);
+  });
 });
