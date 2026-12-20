@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string, no-restricted-syntax, no-await-in-loop */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string, no-restricted-syntax, no-await-in-loop */
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { dDonate } from '../../commands/guild/d.donate';
 import { mQuote } from '../../commands/guild/m.quote';

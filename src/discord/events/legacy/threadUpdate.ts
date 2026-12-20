@@ -64,10 +64,10 @@ export const threadUpdate: ThreadUpdateEvent = {
 
     if (auditLog.executor) {
       response = `Thread **${newThread.toString()}** was updated by ${auditLog.executor.tag}:`;
-      response += `\n${changes.join('\n')}`; // eslint-disable-line max-len
+      response += `\n${changes.join('\n')}`; // eslint-disable-line @stylistic/max-len
     } else {
       response = `Thread ${newThread.toString()} was updated, but the audit log was inconclusive.`;
-      response += `\n${changes.join('\n')}`; // eslint-disable-line max-len
+      response += `\n${changes.join('\n')}`; // eslint-disable-line @stylistic/max-len
     }
 
     await channel.send(response);

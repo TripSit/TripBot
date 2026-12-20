@@ -186,7 +186,7 @@ export function getParsedCommand(
     // Check if the next option's identifier is included in the slash command used
     const nextOptionIdentifier = nextOptions.find(word => {
       const wordIdentifier = word.split(':')[0];
-      // eslint-disable-next-line sonarjs/no-nested-template-literals, max-len
+      // eslint-disable-next-line sonarjs/no-nested-template-literals, @stylistic/max-len
       // log.debug(F, `word: ${word} | wordIdentifier: ${wordIdentifier} | ${optionsNames.includes(`${wordIdentifier}:`)}`);
       return optionsNames.includes(`${wordIdentifier}:`);
     });

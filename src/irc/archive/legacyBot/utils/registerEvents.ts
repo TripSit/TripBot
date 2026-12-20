@@ -8,7 +8,7 @@ export default async function registerEvents(): Promise<void> {
     .filter(file => file.endsWith('.ts')
       && !file.endsWith('index.ts')
       && !file.endsWith('_i.template.ts'))
-    // eslint-disable-next-line global-require, import/no-dynamic-require
+    // eslint-disable-next-line n/global-require, import-x/no-dynamic-require
     .map(file => require(`../events/${file}`))
     .forEach(event => {
       event.execute();

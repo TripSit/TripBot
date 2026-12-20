@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import { dLeaderboard } from '../../commands/guild/d.leaderboard';
 import { slashStub } from '../../../vitest/utils/commandStubs';
 import { collectionOf } from '../../../vitest/utils/discordStubs';

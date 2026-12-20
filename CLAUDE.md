@@ -21,7 +21,7 @@ npx tsc --noEmit --pretty false
 npx tsc --noEmit --pretty false --project tsconfig.vitest.json
 
 # Lint a specific file (repo-wide lint may surface unrelated pre-existing failures)
-npx eslint --ext .ts,.js path/to/file.ts
+npx eslint path/to/file.ts
 
 # Run the active Vitest suite
 npm run tripbot:test

@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { stripIndents } from 'common-tags';
 
 export default class About {

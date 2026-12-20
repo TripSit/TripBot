@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import {
   ActivityType,
   CategoryChannel,
@@ -713,7 +713,7 @@ async function checkMoodle() { // eslint-disable-line
               log.info(F, `Skipped giving ${member.user.username} the ${role.name} because they have the Needs Help role`);
             }
 
-            // eslint-disable max-len
+            // eslint-disable @stylistic/max-len
             try {
               await member.user.send({
                 embeds: [

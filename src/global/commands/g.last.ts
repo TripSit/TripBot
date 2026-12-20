@@ -26,11 +26,11 @@ export async function last(
   target:User,
   guild: Guild,
 ):Promise<{
-    lastMessage: string;
-    messageList: string;
-    messageCount: number;
-    totalMessages: number;
-  }> {
+  lastMessage: string;
+  messageList: string;
+  messageCount: number;
+  totalMessages: number;
+}> {
   // This function will find all messages sent by the user in all channels
   // and return an array of messages
   let totalMessages = 0;

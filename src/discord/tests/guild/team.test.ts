@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { MessageFlags } from 'discord.js';

@@ -21,6 +21,7 @@ const FAIL = 'FAIL';
 const UNKNOWN_COMMAND = 'unknown command';
 
 let bridge: typeof import('../bridge');
+// eslint-disable-next-line sonarjs/no-duplicate-string -- `typeof import()` type queries need a literal module path
 let core: typeof import('../../global/bridge/bridge');
 let client: FakeClient;
 let discordSend: Mock;

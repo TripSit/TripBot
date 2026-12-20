@@ -1,4 +1,4 @@
-/* eslint-disable global-require */
+/* eslint-disable n/global-require */
 import start from './t.start';
 import drug from './t.drug';
 import topic from './t.topic';

@@ -1,4 +1,4 @@
-/* eslint-disable no-bitwise, no-restricted-syntax, max-len, sonarjs/no-duplicate-string, @typescript-eslint/no-explicit-any */
+/* eslint-disable no-bitwise, no-restricted-syntax, @stylistic/max-len, sonarjs/no-duplicate-string, @typescript-eslint/no-explicit-any */
 import { AuditLogEvent, PermissionFlagsBits } from 'discord.js';
 import {
   createActionDescription, formatChange, formatPermissionDiff, getActionEmoji, guildAuditLogEntryCreate, isAutoModAction,

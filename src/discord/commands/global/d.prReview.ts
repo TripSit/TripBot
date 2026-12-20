@@ -57,13 +57,13 @@ export async function prReviewButton(interaction: ButtonInteraction): Promise<vo
   const prNumber = Number(prNumberString);
   const checksPassed = checksPassedString === 'true';
 
-  log.debug(F, `PR review button: action=${action} prNumber=${prNumber} checksPassed=${checksPassed} by ${interaction.user.tag} (${interaction.user.id})`); // eslint-disable-line max-len
+  log.debug(F, `PR review button: action=${action} prNumber=${prNumber} checksPassed=${checksPassed} by ${interaction.user.tag} (${interaction.user.id})`); // eslint-disable-line @stylistic/max-len
 
   if (!interaction.guild || !interaction.member) return;
 
   const member = interaction.member as GuildMember;
   if (!member.roles.cache.has(env.ROLE_TRIPBOTDEV)) {
-    log.warn(F, `${interaction.user.tag} (${interaction.user.id}) tried to ${action} PR #${prNumber} without the TripBot dev role`); // eslint-disable-line max-len
+    log.warn(F, `${interaction.user.tag} (${interaction.user.id}) tried to ${action} PR #${prNumber} without the TripBot dev role`); // eslint-disable-line @stylistic/max-len
     await interaction.reply({
       content: 'You do not have permission to review PRs.',
       flags: MessageFlags.Ephemeral,
@@ -93,7 +93,7 @@ export async function prReviewButton(interaction: ButtonInteraction): Promise<vo
     }
 
     // Checks were failing: require a written justification before merging
-    log.info(F, `${member.displayName} clicked accept on PR #${prNumber} despite failing checks; prompting for justification`); // eslint-disable-line max-len
+    log.info(F, `${member.displayName} clicked accept on PR #${prNumber} despite failing checks; prompting for justification`); // eslint-disable-line @stylistic/max-len
     await interaction.showModal(new ModalBuilder()
       .setCustomId(`"ID":"PR","T":"ACCEPTOVERRIDE","N":"${prNumber}","II":"${interaction.id}"`)
       .setTitle(`Override failing checks on PR #${prNumber}`)
@@ -118,13 +118,13 @@ export async function prReviewButton(interaction: ButtonInteraction): Promise<vo
 
         const mergeError = await attemptMerge(prNumber, modalMember.displayName);
         if (mergeError) {
-          // eslint-disable-next-line max-len
+          // eslint-disable-next-line @stylistic/max-len
           await i.editReply({ content: `Failed to merge PR #${prNumber}: ${mergeError}. You may need to merge it manually on GitHub.` });
           return;
         }
 
         const [embed] = interaction.message.embeds;
-        // eslint-disable-next-line max-len
+        // eslint-disable-next-line @stylistic/max-len
         const overrideNote = `\n\n⚠️ **Merged despite failing checks**, accepted by ${modalMember.displayName}:\n> ${reason}`;
         await interaction.message.edit({
           embeds: embed ? [{ ...embed.data, color: Colors.Green }] : [],
@@ -170,7 +170,7 @@ export async function prReviewButton(interaction: ButtonInteraction): Promise<vo
         await postPrRejectionComment(Number(modalPrNumberString), modalMember.displayName, comment);
       } catch {
         // Detailed GitHub error (status + message) is logged by postPrRejectionComment itself
-        log.warn(F, `Rejection comment on PR #${modalPrNumberString} failed, reporting back to ${modalMember.displayName}`); // eslint-disable-line max-len
+        log.warn(F, `Rejection comment on PR #${modalPrNumberString} failed, reporting back to ${modalMember.displayName}`); // eslint-disable-line @stylistic/max-len
         await i.editReply({ content: 'Failed to post your comment to GitHub. Please try again or comment manually.' });
         return;
       }

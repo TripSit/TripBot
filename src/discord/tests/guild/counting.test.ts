@@ -1,4 +1,4 @@
-/* eslint-disable no-restricted-syntax, max-len, sonarjs/no-duplicate-string */
+/* eslint-disable no-restricted-syntax, @stylistic/max-len, sonarjs/no-duplicate-string */
 import { TextChannel } from 'discord.js';
 import {
   counting, countingReset, countingScores, countingSetup, countMessage, resetCountingMemory,

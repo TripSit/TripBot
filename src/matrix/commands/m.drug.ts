@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
 /* eslint-disable sonarjs/no-nested-template-literals */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { RichReply } from 'matrix-bot-sdk';
 import { stripIndents } from 'common-tags';
 import gDrug from '../../global/commands/g.drug';

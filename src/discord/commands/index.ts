@@ -27,7 +27,7 @@ export async function registerCommands(discordClient: Client): Promise<void> {
       .filter(entry => entry.isFile()
         && (entry.name.endsWith('.ts') || entry.name.endsWith('.js'))
         && !entry.name.startsWith('index'))
-      .map(entry => require(`${commandDir}/${commandType}/${entry.name}`)) // eslint-disable-line global-require, import/no-dynamic-require
+      .map(entry => require(`${commandDir}/${commandType}/${entry.name}`)) // eslint-disable-line n/global-require, import-x/no-dynamic-require
       .forEach(command => {
         const goodKey = Object.keys(command).find(key => command[key]?.data !== undefined) as string;
         if (goodKey) {

@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import { dCalc } from '../../commands/global/d.calc';
 import { slashStub } from '../../../vitest/utils/commandStubs';
 

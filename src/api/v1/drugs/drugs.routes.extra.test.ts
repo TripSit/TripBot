@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('./drugs.queries', () => ({ default: mocks.queries }));
 
-// eslint-disable-next-line import/first
+// eslint-disable-next-line import-x/first
 import router from './drugs.routes';
 
 const app = express();

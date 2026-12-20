@@ -82,7 +82,7 @@ export async function feedbackReportModal(
       const embed = embedTemplate()
         .setColor(Colors.Purple)
         .setTitle('Thank you!')
-        // eslint-disable-next-line max-len
+        // eslint-disable-next-line @stylistic/max-len
         .setDescription(stripIndents`
         Thank you! I\'ve submitted this feedback to Moonbear. 
         

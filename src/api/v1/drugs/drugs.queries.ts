@@ -85,19 +85,19 @@ export default {
     drugAInput:string,
     drugBInput:string,
   ):Promise<{
-      result: string;
-      interactionCategoryA: string;
-      interactionCategoryB: string;
-      definition: string;
-      thumbnail: string;
-      color: string;
-      note?: string;
-      // source?: string;
-    } | {
-      err: boolean;
-      msg: string;
-      options?: string[];
-    }> {
+    result: string;
+    interactionCategoryA: string;
+    interactionCategoryB: string;
+    definition: string;
+    thumbnail: string;
+    color: string;
+    note?: string;
+    // source?: string;
+  } | {
+    err: boolean;
+    msg: string;
+    options?: string[];
+  }> {
     log.debug(F, `getInteraction | drugA: ${drugAInput}, drugB: ${drugBInput}`);
     return combo(drugAInput, drugBInput);
   },

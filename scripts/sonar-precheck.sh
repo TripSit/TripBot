@@ -29,7 +29,7 @@ fi
 
 echo "sonar-precheck: linting $(echo "$FILES" | wc -l) changed file(s) against $BASE_REF"
 # shellcheck disable=SC2086
-npx eslint --no-eslintrc -c .eslintrc \
+npx eslint \
   --rule '{"sonarjs/cognitive-complexity":["error",15],"sonarjs/no-duplicate-string":["error",{"threshold":3}],"@typescript-eslint/no-non-null-assertion":"error","no-restricted-syntax":["error",{"selector":"ConditionalExpression ConditionalExpression","message":"Nested ternary (Sonar S3358): extract the inner one into its own statement."}]}' \
   --quiet $FILES
 STATUS=$?

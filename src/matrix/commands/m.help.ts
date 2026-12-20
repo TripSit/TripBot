@@ -1,4 +1,4 @@
-/* eslint-disable import/no-cycle */
+/* eslint-disable import-x/no-cycle */
 import { RichReply } from 'matrix-bot-sdk';
 import * as commands from './index';
 

@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-shadow */
 /* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable no-case-declarations */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { RichReply } from 'matrix-bot-sdk';
 import { TicketStatus, Users, UserTickets } from '../../global/@types/database';
 import {

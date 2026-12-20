@@ -1,4 +1,4 @@
-/* eslint-disable no-restricted-syntax, max-len, sonarjs/no-duplicate-string */
+/* eslint-disable no-restricted-syntax, @stylistic/max-len, sonarjs/no-duplicate-string */
 import { dQuote, quoteAdd } from '../../commands/guild/d.quote';
 import { lastReply, slashStub } from '../../../vitest/utils/commandStubs';
 import { collectionOf } from '../../../vitest/utils/discordStubs';

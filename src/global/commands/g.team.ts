@@ -1,8 +1,7 @@
 import type { team_document_acceptances, team_document_type } from '@db/tripbot';
 import { TEAM_DOCUMENTS } from '../utils/teamDocuments';
 
-export type TeamAcceptResult =
-  | { status: 'accepted'; acceptance: team_document_acceptances }
+export type TeamAcceptResult = { status: 'accepted'; acceptance: team_document_acceptances }
   | { status: 'outdated'; currentVersion: string };
 
 const acceptanceKey = (discordId: string, type: team_document_type, version: string) => ({

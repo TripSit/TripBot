@@ -14,7 +14,7 @@ export default wikiGuides;
 export async function wikiGuides():Promise<string[]> {
   const arr:string[] = [];
 
-  // eslint-disable-next-line max-len
+  // eslint-disable-next-line @stylistic/max-len
   const response = await axios.get('https://wiki.tripsit.me/api.php?action=query&list=categorymembers&cmtitle=Category:Guides&format=json&cmlimit=9999');
 
   const result = response.data.query.categorymembers;

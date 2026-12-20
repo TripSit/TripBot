@@ -69,7 +69,7 @@ export const dPrivacy: SlashCommand = {
         }
       } else {
         const userData = await privacy('get', interaction.user.id);
-        embed.setTitle('Are you sure?') /* eslint-disable max-len */
+        embed.setTitle('Are you sure?') /* eslint-disable @stylistic/max-len */
           .setDescription(stripIndents`This will delete all data we have on you, except:
           Your TripBot moderation history will be deleted. Your moderator identity and notes on other users’ moderation records will be anonymized.
           If you have a temporary Discord ban, this also deletes the timer that would lift it automatically, so the ban will stay in place until a moderator lifts it.
