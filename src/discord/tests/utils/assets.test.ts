@@ -61,6 +61,8 @@ describe('resizeText', () => {
   });
 });
 
+const TEST_PATH = '/tmp/dir/file.png';
+
 describe('getAsset', () => {
   const fsMock = vi.mocked(fs);
 
@@ -106,7 +108,34 @@ describe('getAsset', () => {
   it('skips mkdir when the directory exists and rejects on write errors', async () => {
     fsMock.existsSync.mockReturnValue(true);
     stubDownload(true);
-    await expect(downloadAsset('http://x', '/tmp/dir/file.png')).rejects.toThrow('disk full');
+    await expect(downloadAsset('http://x', TEST_PATH)).rejects.toThrow('disk full');
     expect(fsMock.mkdirSync).not.toHaveBeenCalled();
+  });
+
+  it('retries transient 5xx responses before giving up', async () => {
+    vi.useFakeTimers();
+    try {
+      fsMock.existsSync.mockReturnValue(true);
+      stubDownload();
+      const okResponse = await vi.mocked(axios)({} as never);
+      vi.mocked(axios).mockReset();
+      vi.mocked(axios)
+        .mockRejectedValueOnce(Object.assign(new Error('503'), { response: { status: 503 } }))
+        .mockResolvedValueOnce(okResponse as never);
+      const promise = downloadAsset('http://x', TEST_PATH);
+      await vi.runAllTimersAsync();
+      await promise;
+      expect(axios).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry 404 responses', async () => {
+    fsMock.existsSync.mockReturnValue(true);
+    vi.mocked(axios).mockReset();
+    vi.mocked(axios).mockRejectedValue(Object.assign(new Error('404'), { response: { status: 404 } }));
+    await expect(downloadAsset('http://x', TEST_PATH)).rejects.toThrow('404');
+    expect(axios).toHaveBeenCalledTimes(1);
   });
 });
