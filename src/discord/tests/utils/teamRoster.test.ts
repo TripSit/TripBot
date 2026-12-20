@@ -1,6 +1,6 @@
 import {
-  clearRosterRoles, hasRosterRole, makeRosterTemplate, refreshRoster, renderRoster, rosterContent, rosterPayload,
-  rosterRoleIds, scheduleRoster, setRosterRoles, sourceMessageId, withRosterQueue,
+  clearRosterRoles, fetchRosterSource, hasRosterRole, makeRosterTemplate, refreshRoster, renderRoster,
+  rosterContent, rosterPayload, rosterRoleIds, scheduleRoster, setRosterRoles, sourceMessageId, withRosterQueue,
 } from '../../utils/teamRoster';
 
 const ROLE_A = '123456789012345678';
@@ -16,6 +16,84 @@ it('replaces only selected roster lines and preserves descriptions and formattin
   expect(renderRoster(template, new Map([[ROLE_A, []], [ROLE_B, ['333']]])))
     .toContain('Current Team:** None\n  - Held By: <@333>');
   expect(makeRosterTemplate(SOURCE, [ROLE_A, '-'])).toContain('Held By: ???');
+});
+
+it('handles absent or invalid linked messages and embedded rosters', async () => {
+  const description = 'Current Team: None';
+  const message = {
+    author: { id: 'bot' },
+    content: '',
+    embeds: [{ description }],
+    edit: vi.fn(),
+  };
+  const channel = { isTextBased: () => true, messages: { fetch: async () => message } };
+  const guild = {
+    id: GUILD,
+    client: { user: { id: 'bot' } },
+    channels: { fetch: vi.fn().mockResolvedValue(channel) },
+    roles: { fetch: async () => new Map([[ROLE_A, {}]]) },
+    members: { fetch: async () => new Map([['111', { id: '111', roles: { cache: new Set([ROLE_A]) } }]]) },
+  };
+  const findUnique = vi.fn().mockResolvedValue(null);
+  vi.stubGlobal('db', { team_rosters: { findUnique } });
+  try {
+    await refreshRoster(guild as never);
+    findUnique.mockResolvedValue({ channel_id: ROLE_A, message_id: ROLE_B, role_ids: [ROLE_A] });
+    guild.channels.fetch.mockResolvedValueOnce(null);
+    await expect(refreshRoster(guild as never)).rejects.toThrow('channel is unavailable');
+    message.author.id = 'other';
+    await expect(refreshRoster(guild as never)).rejects.toThrow('not owned');
+    message.author.id = 'bot';
+    message.embeds = [];
+    await expect(refreshRoster(guild as never)).rejects.toThrow('no content');
+    message.embeds = [{ description }];
+    await refreshRoster(guild as never);
+    expect(message.edit).toHaveBeenCalledWith(expect.objectContaining({
+      content: '', embeds: [expect.any(Object)], allowedMentions: { parse: [] },
+    }));
+  } finally {
+    clearRosterRoles(GUILD);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('rejects non-text source channels and fetches a valid source', async () => {
+  const message = { content: SOURCE };
+  const fetch = vi.fn().mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ type: 1 })
+    .mockResolvedValueOnce({ type: 0, messages: { fetch: async () => message } });
+  const guild = { channels: { fetch } };
+  await expect(fetchRosterSource(guild as never, ROLE_A, ROLE_B)).rejects.toThrow('server text channel');
+  await expect(fetchRosterSource(guild as never, ROLE_A, ROLE_B)).rejects.toThrow('server text channel');
+  await expect(fetchRosterSource(guild as never, ROLE_A, ROLE_B)).resolves.toEqual({
+    channel: expect.any(Object), message,
+  });
+});
+
+it('ignores untracked events and logs failed scheduled refreshes', async () => {
+  vi.useFakeTimers();
+  const error = vi.fn();
+  vi.stubGlobal('log', { error });
+  vi.stubGlobal('db', { team_rosters: { findUnique: async () => { throw new Error('offline'); } } });
+  const guild = { id: GUILD };
+  try {
+    clearRosterRoles(GUILD);
+    scheduleRoster(guild as never);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(error).not.toHaveBeenCalled();
+    setRosterRoles(GUILD, [ROLE_A]);
+    scheduleRoster(guild as never);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(error).toHaveBeenCalledOnce();
+    scheduleRoster(guild as never);
+    clearRosterRoles(GUILD);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(error).toHaveBeenCalledOnce();
+  } finally {
+    clearRosterRoles(GUILD);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });
 
 it('rejects missing, extra and reserved slots', () => {

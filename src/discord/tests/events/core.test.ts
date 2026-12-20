@@ -99,6 +99,21 @@ const setClient = (extra: Record<string, unknown> = {}) => {
   };
 };
 
+it('logs a failed roster refresh during startup and continues to permission checks', async () => {
+  const error = vi.spyOn(log, 'error');
+  const guild = { id: e.DISCORD_GUILD_ID };
+  setClient({ guilds: { fetch: vi.fn(async () => guild) } });
+  vi.stubGlobal('db', { team_rosters: { findUnique: async () => { throw new Error('offline'); } } });
+  mocks.checkGuild.mockRejectedValueOnce(new Error('stop startup test'));
+  try {
+    await expect(ready.execute({} as never)).rejects.toThrow('stop startup test');
+    expect(error).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('roster startup refresh failed'));
+  } finally {
+    error.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 beforeEach(() => {
   setClient();
   (global as unknown as { commandContext: unknown }).commandContext = vi.fn(async () => 'ctx');
