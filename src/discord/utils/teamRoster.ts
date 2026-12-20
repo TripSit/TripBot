@@ -73,7 +73,9 @@ export async function rosterContent(guild: Guild, template: string, embedded: bo
       if (member.roles.cache.has(role)) entries.get(role)?.push(member.id);
     });
   });
-  entries.forEach((ids, role) => entries.set(role, ids.sort((a, b) => a.localeCompare(b))));
+  entries.forEach(ids => {
+    ids.sort((a, b) => a.localeCompare(b));
+  });
   const content = renderRoster(template, entries);
   if (content.length > (embedded ? 4096 : 2000)) throw new Error('The roster exceeds Discord’s message size limit.');
   return content;
