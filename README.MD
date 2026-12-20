@@ -267,3 +267,8 @@ cover one address; IPv6 bans cover a /64. Shared networks may affect other visit
 bypass a network ban. For that, a guest thread's **Pause webchat** button lets tripsitters pause new requests (or all
 of webchat) for up to 24 hours, ending by itself, and moderator `/webchat` commands pause either way, timed or until
 resumed. Every pause also alerts moderators.
+
+
+## Website team access
+
+Website sign-in: TripBot reads your linked Discord account's current TeamTripSit role in the TripSit server to direct team members to the website team area. Only a membership yes/no is returned to the signed-in browser; this check does not save a role history or share data with outside services.

@@ -124,3 +124,8 @@ clearable request counter. No new processor, Discord intent, or Developer Portal
 Images and GIFs that volunteers post in a guest's support thread are shown in that guest's webchat. TripBot fetches
 each one from Discord's CDN or media proxy when the guest's browser asks for it, and passes it on without storing
 it; the guest's browser never connects to Discord. Guests can only send text.
+
+
+## Website team access
+
+Website sign-in: TripBot reads your linked Discord account's current TeamTripSit role in the TripSit server to direct team members to the website team area. Only a membership yes/no is returned to the signed-in browser; this check does not save a role history or share data with outside services.
