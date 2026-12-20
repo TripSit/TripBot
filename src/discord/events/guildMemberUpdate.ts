@@ -5,6 +5,7 @@ import {
 } from '../@types/eventDef';
 import { getOrCreateGuild } from '../../global/utils/dbRecords';
 import { randomItem } from '../../global/utils/random';
+import { hasRosterRole, scheduleRoster } from '../utils/teamRoster';
 import {
   MINDSET_ROLES, TTS_MINDSET_ROLES, LEVEL_COLOR_ROLES, DONOR_COLOR_ROLES, vipRolesAtOrAbove,
   TtsMindsetName,
@@ -362,10 +363,11 @@ export const guildMemberUpdate: GuildMemberUpdateEvent = {
     if (oldRoles.toString() !== newRoles.toString()) {
       // Find the difference between the two arrays
       const rolesAdded = newRoles.filter(x => !oldRoles.includes(x));
+      const rolesRemoved = oldRoles.filter(x => !newRoles.includes(x));
+      if (hasRosterRole(newMember.guild.id, [...rolesAdded, ...rolesRemoved])) scheduleRoster(newMember.guild);
       if (rolesAdded.length > 0) {
         await roleAddProcess(newMember, oldMember, rolesAdded);
       }
-      const rolesRemoved = oldRoles.filter(x => !newRoles.includes(x));
       if (rolesRemoved.length > 0) {
         await roleRemProcess(newMember, rolesRemoved);
       }

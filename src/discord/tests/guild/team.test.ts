@@ -123,8 +123,9 @@ describe('/team definition', () => {
 
   it('has agreement and terms subcommands, each with an ephemeral option', () => {
     const subcommands = dTeam.data.toJSON().options as Array<{ name: string; options?: Array<{ name: string; required?: boolean }> }>;
-    expect(subcommands.map(sub => sub.name)).toEqual(['agreement', 'terms']);
-    subcommands.forEach(sub => expect(sub.options).toEqual([expect.objectContaining({ name: 'ephemeral', required: false })]));
+    const documents = subcommands.filter(sub => sub.name !== 'roster');
+    expect(documents.map(sub => sub.name)).toEqual(['agreement', 'terms']);
+    documents.forEach(sub => expect(sub.options).toEqual([expect.objectContaining({ name: 'ephemeral', required: false })]));
   });
 
   it('defines both documents with a title, content and a version that fits in a button id', () => {
