@@ -16,7 +16,7 @@ import { ReadyEvent } from '../@types/eventDef';
 import { checkGuildPermissions, ensurePermissions, permissionName } from '../utils/checkPermissions';
 import { emojiCache } from '../utils/emoji';
 import { populateBans } from '../utils/populateBotBans'; // eslint-disable-line
-// import { runLpm } from '../utils/lpm';
+import { refreshRoster, withRosterQueue } from '../utils/teamRoster';
 
 const F = f(__filename);
 
@@ -50,6 +50,8 @@ export const ready: ReadyEvent = {
   async execute(client) {
     await setTimeout(1000);
     const hostGuild = await discordClient.guilds.fetch(env.DISCORD_GUILD_ID);
+    await withRosterQueue(hostGuild.id, () => refreshRoster(hostGuild))
+      .catch(() => log.error(F, 'Team roster startup refresh failed. Run /team roster refresh to retry.'));
     await checkGuildPermissions(hostGuild, [
       // 'Administrator' as PermissionResolvable,
     ]).then(async result => {

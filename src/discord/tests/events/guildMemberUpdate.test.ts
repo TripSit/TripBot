@@ -1,5 +1,6 @@
 /* eslint-disable no-restricted-syntax */
 import { guildMemberUpdate } from '../../events/guildMemberUpdate';
+import * as teamRoster from '../../utils/teamRoster';
 import { dbMock } from '../../../vitest/utils/mockDb';
 import { collectionOf, flushPromises } from '../../../vitest/utils/discordStubs';
 import {
@@ -48,6 +49,20 @@ beforeEach(() => {
 });
 
 describe('guildMemberUpdate', () => {
+  it('schedules a roster refresh when a tracked role is added or removed', async () => {
+    teamRoster.setRosterRoles(e.DISCORD_GUILD_ID, ['tracked']);
+    const schedule = vi.spyOn(teamRoster, 'scheduleRoster').mockImplementation(() => undefined);
+    try {
+      await change([], ['tracked']);
+      await change(['tracked'], []);
+      await change([], ['unrelated']);
+      expect(schedule).toHaveBeenCalledTimes(2);
+    } finally {
+      schedule.mockRestore();
+      teamRoster.clearRosterRoles(e.DISCORD_GUILD_ID);
+    }
+  });
+
   it('ignores updates that do not change roles', async () => {
     await change(['a'], ['a']);
     expect(audit.send).not.toHaveBeenCalled();

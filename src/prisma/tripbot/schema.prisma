@@ -218,6 +218,13 @@ model members {
   @@unique([id, guild_id], map: "members_id_guildid_unique")
 }
 
+model team_rosters {
+  guild_id   String   @id
+  channel_id String
+  message_id String
+  role_ids   String[]
+}
+
 model discord_guilds {
   id                   String           @id
   is_banned            Boolean          @default(false)
