@@ -103,6 +103,12 @@ it('rejects missing, extra and reserved slots', () => {
   expect(() => makeRosterTemplate('{{team-role:123}}', [ROLE_A])).toThrow();
 });
 
+it('preserves CRLF and label formatting when replacing roster lines', () => {
+  const source = '# Team\r\n- **current team:** old\r\nOther text';
+  const template = makeRosterTemplate(source, [ROLE_A]);
+  expect(template).toBe(`# Team\r\n- **current team:** {{team-role:${ROLE_A}}}\r\nOther text`);
+});
+
 it('accepts only message links in the configured guild', () => {
   expect(sourceMessageId(`https://discord.com/channels/${GUILD}/${ROLE_A}/${ROLE_B}`, GUILD))
     .toEqual({ channelId: ROLE_A, messageId: ROLE_B });

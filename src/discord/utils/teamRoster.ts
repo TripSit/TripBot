@@ -3,7 +3,7 @@ import {
 } from 'discord.js';
 
 const SLOT = /\{\{team-role:(\d{17,20})\}\}/g;
-const ROSTER_LINE = /^([^\r\n]*?\b(?:Current Team|Held By):(?:\*\*|__)?)[^\r\n]*$/gim;
+const ROSTER_LABEL = /\b(?:Current Team|Held By):(?:\*\*|__)?/i;
 const tracked = new Map<string, Set<string>>();
 const pending = new Map<string, ReturnType<typeof setTimeout>>();
 const queues = new Map<string, Promise<unknown>>();
@@ -11,12 +11,15 @@ const queues = new Map<string, Promise<unknown>>();
 export function makeRosterTemplate(content: string, roles: string[]): string {
   if (content.includes('{{team-role:')) throw new Error('The source contains reserved roster markers.');
   let index = 0;
-  const template = content.replace(ROSTER_LINE, (line, prefix: string) => {
+  const template = content.split('\n').map(line => {
+    const match = ROSTER_LABEL.exec(line);
+    if (!match) return line;
     const role = roles[index];
     index += 1;
     if (!role || role === '-') return line;
-    return `${prefix} {{team-role:${role}}}`;
-  });
+    const prefix = line.slice(0, match.index + match[0].length);
+    return `${prefix} {{team-role:${role}}}${line.endsWith('\r') ? '\r' : ''}`;
+  }).join('\n');
   if (!index || index !== roles.length) throw new Error('Provide one role or - for each Current Team or Held By line.');
   if (!template.includes('{{team-role:')) throw new Error('Select at least one role to synchronize.');
   return template;
@@ -70,7 +73,7 @@ export async function rosterContent(guild: Guild, template: string, embedded: bo
       if (member.roles.cache.has(role)) entries.get(role)?.push(member.id);
     });
   });
-  entries.forEach(ids => ids.sort());
+  entries.forEach((ids, role) => entries.set(role, ids.sort((a, b) => a.localeCompare(b))));
   const content = renderRoster(template, entries);
   if (content.length > (embedded ? 4096 : 2000)) throw new Error('The roster exceeds Discord’s message size limit.');
   return content;

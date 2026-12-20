@@ -17,7 +17,6 @@ import { checkGuildPermissions, ensurePermissions, permissionName } from '../uti
 import { emojiCache } from '../utils/emoji';
 import { populateBans } from '../utils/populateBotBans'; // eslint-disable-line
 import { refreshRoster, withRosterQueue } from '../utils/teamRoster';
-// import { runLpm } from '../utils/lpm';
 
 const F = f(__filename);
 
