@@ -46,6 +46,8 @@ jobs:
         run: npm run sonar:precheck
       - name: Linting
         run: npx eslint .
+      - name: Check Sonar rules on changed files
+        run: npm run sonar:precheck
       - name: Lint delivery controls
         env:
           ESLINT_USE_FLAT_CONFIG: "true"
