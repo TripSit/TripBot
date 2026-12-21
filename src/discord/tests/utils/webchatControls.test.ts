@@ -1,5 +1,5 @@
 import { PermissionFlagsBits, TextChannel } from 'discord.js';
-import guestHelperButton, { guestBanButton, guestPauseButton } from '../../utils/webchatControls';
+import guestHelperButton, { guestAttentionButton, guestBanButton, guestPauseButton } from '../../utils/webchatControls';
 import { dbMock } from '../../../vitest/utils/mockDb';
 
 const mocks = vi.hoisted(() => ({
@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   alert: vi.fn(),
   setMode: vi.fn(),
   control: vi.fn(),
+  attention: vi.fn(),
+  pageOpen: vi.fn(),
 }));
 vi.mock('../../../api/v2/webchat/webchat.service', () => ({
   guestTicket: mocks.ticket,
@@ -25,6 +27,7 @@ vi.mock('../../../api/v2/webchat/webchat.service', () => ({
   withGuestLock: mocks.lock,
   guestLabel: (name: string) => name,
   noteToStaff: mocks.note,
+  requestGuestAttention: mocks.attention,
   WebchatError: class extends Error { constructor(public status: number, message: string) { super(message); } },
 }));
 vi.mock('../../../api/v2/webchat/webchat.moderation', async importOriginal => ({
@@ -35,6 +38,7 @@ vi.mock('../../../api/v2/webchat/webchat.moderation', async importOriginal => ({
   setWebchatMode: mocks.setMode,
   webchatControl: mocks.control,
 }));
+vi.mock('../../../api/v2/webchat/webchat.stream', () => ({ guestPageOpen: mocks.pageOpen }));
 vi.mock('../../utils/tripsitme', () => ({ tripsitterButtons: mocks.buttons, guestModerationButtons: mocks.modButtons }));
 vi.mock('../../utils/ticketIcons', async original => ({ ...await original<object>(), setTicketChannelName: mocks.rename }));
 const id = '11111111-1111-4111-8111-111111111111';
@@ -47,7 +51,9 @@ const fetchChannel = vi.fn();
 const fetchActor = vi.fn();
 const memberHas = vi.fn();
 const permission = vi.fn();
-const thread = { id: 'support', name: 'Support' };
+const SUPPORT = 'support';
+const STAFF_THREAD = 'staff-thread';
+const thread = { id: SUPPORT, name: 'Support' };
 let channel: { isSendable: () => boolean; send: typeof metaSend; threads: { create: typeof createMeta } };
 const setup = (action = 'tripsitmeOwned', changes: object = {}) => ({
   customId: `${action}~web:${id}`,
@@ -70,7 +76,7 @@ beforeEach(() => {
   permission.mockReturnValue(true); memberHas.mockReturnValue(false);
   fetchActor.mockResolvedValue({ displayName: 'Helper', permissions: { has: permission }, roles: { cache: { has: memberHas } } });
   metaSend.mockReset(); createMeta.mockReset();
-  createMeta.mockResolvedValue({ id: 'staff-thread', send: metaSend });
+  createMeta.mockResolvedValue({ id: STAFF_THREAD, send: metaSend });
   channel = { isSendable: () => true, send: metaSend, threads: { create: createMeta } };
   Object.setPrototypeOf(channel, TextChannel.prototype);
   fetchChannel.mockReset(); fetchChannel.mockResolvedValue(channel);
@@ -118,7 +124,7 @@ it('resolves without ending the guest\'s chat, and tells the team the guest can 
 it('creates and records a private staff discussion, and reuses existing discussions', async () => {
   const i = setup('tripsitmeMeta'); await guestHelperButton(i as never);
   expect(createMeta).toHaveBeenCalledWith(expect.objectContaining({ type: 12, invitable: false }));
-  expect(dbMock.user_tickets.update).toHaveBeenCalledWith({ where: { id: 'ticket' }, data: { meta_thread_id: 'staff-thread' } });
+  expect(dbMock.user_tickets.update).toHaveBeenCalledWith({ where: { id: 'ticket' }, data: { meta_thread_id: STAFF_THREAD } });
   expect(metaSend).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('not shown to the guest') }));
   // The team's controls, then Ban from webchat and Pause webchat.
   expect(metaSend.mock.calls[0][0].components).toEqual([{ row: 'team' }, { row: 'moderation' }]);
@@ -146,6 +152,63 @@ it('uses a safe fallback name and rejects unknown actions', async () => {
   expect(i.editReply).toHaveBeenCalledWith('This action could not be completed. Refresh the ticket state before trying again.');
 });
 
+describe('Get their attention', () => {
+  beforeEach(() => {
+    Object.assign(row, { thread_id: SUPPORT });
+    mocks.attention.mockReset(); mocks.attention.mockResolvedValue(null);
+    mocks.pageOpen.mockReset(); mocks.pageOpen.mockReturnValue(true);
+    // A helper: the whole support team may use it, not only tripsitters.
+    permission.mockReturnValue(false); memberHas.mockImplementation(roleId => roleId === 'helper');
+  });
+  const press = async (changes: object = {}) => {
+    const i = setup('webchatAttention', { channelId: SUPPORT, ...changes });
+    await guestAttentionButton(i as never);
+    return i;
+  };
+  it('alerts the guest’s open page, in their name', async () => {
+    const i = await press();
+    expect(i.deferReply).toHaveBeenCalledWith({ flags: expect.anything() });
+    expect(mocks.attention).toHaveBeenCalledWith(session, 'Helper');
+    expect(i.editReply).toHaveBeenCalledWith(expect.stringContaining('their page is open'));
+  });
+  it('says so when the guest’s page isn’t connected', async () => {
+    mocks.pageOpen.mockReturnValue(false);
+    const i = await press();
+    expect(i.editReply).toHaveBeenCalledWith(expect.stringContaining('isn’t connected right now'));
+  });
+  it('works from the staff discussion and coordination room too', async () => {
+    row.meta_thread_id = STAFF_THREAD;
+    await press({ channelId: STAFF_THREAD });
+    await press({ channelId: 'meta' });
+    expect(mocks.attention).toHaveBeenCalledTimes(2);
+  });
+  it('asks the team to wait when someone pressed it moments ago', async () => {
+    mocks.attention.mockResolvedValue(12);
+    const i = await press();
+    expect(i.editReply).toHaveBeenCalledWith('Someone asked for their attention moments ago. Try again in 12 seconds.');
+  });
+  it('is only for the support team', async () => {
+    memberHas.mockReturnValue(false);
+    const i = await press();
+    expect(i.editReply).toHaveBeenCalledWith('Only the support team can use this control.');
+    expect(mocks.attention).not.toHaveBeenCalled();
+  });
+  it('works only in that guest’s threads', async () => {
+    const i = await press({ channelId: 'another-guests-thread' });
+    expect(i.editReply).toHaveBeenCalledWith('Use this control in the guest’s support thread.');
+    expect(mocks.attention).not.toHaveBeenCalled();
+  });
+  it('refuses a session that is gone, or a conversation that has ended', async () => {
+    dbMock.webchat_sessions.findUnique.mockResolvedValueOnce(null);
+    expect((await press()).editReply).toHaveBeenCalledWith(UNAVAILABLE);
+    const { WebchatError } = await import('../../../api/v2/webchat/webchat.service');
+    mocks.attention.mockRejectedValue(new WebchatError(409, 'This conversation is closed.'));
+    expect((await press()).editReply).toHaveBeenCalledWith('This conversation has ended, so their page can’t be alerted.');
+    mocks.attention.mockRejectedValue(new Error('Discord unavailable'));
+    expect((await press()).editReply).toHaveBeenCalledWith('Their attention could not be requested. Try again in a moment.');
+  });
+});
+
 describe('Ban from webchat', () => {
   const submitReply = vi.fn();
   const banSetup = (changes: object = {}, reason = '  Spamming the form  ') => {
@@ -156,14 +219,14 @@ describe('Ban from webchat', () => {
     return {
       ...setup('webchatBan'),
       id: 'click',
-      channelId: 'support',
+      channelId: SUPPORT,
       showModal: vi.fn(),
       awaitModalSubmit: vi.fn(async ({ filter }: { filter: (value: typeof submit) => boolean }) => (filter(submit) ? submit : new Promise(() => {}))),
       ...changes,
     };
   };
   beforeEach(() => {
-    Object.assign(row, { thread_id: 'support' });
+    Object.assign(row, { thread_id: SUPPORT });
     mocks.ban.mockReset(); mocks.ban.mockResolvedValue({ ban: { id: 'ban-1' } });
     mocks.resolve.mockReset(); mocks.note.mockReset(); mocks.alert.mockReset();
     // A tripsitter without Ban Members.
@@ -252,7 +315,7 @@ describe('Pause webchat', () => {
   const now = new Date('2026-12-11T12:00:00Z');
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'], now });
-    Object.assign(row, { thread_id: 'support' });
+    Object.assign(row, { thread_id: SUPPORT });
     mocks.setMode.mockReset(); mocks.alert.mockReset(); mocks.note.mockReset();
     mocks.control.mockResolvedValue({ mode: 'OPEN', until: null });
     permission.mockReturnValue(false); memberHas.mockImplementation(roleId => roleId === 'team');
