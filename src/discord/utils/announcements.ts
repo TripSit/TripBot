@@ -7,8 +7,6 @@ import {
   TextChannel,
   MessageFlags,
   ContainerBuilder,
-  TextDisplayBuilder,
-  SeparatorBuilder,
   SeparatorSpacingSize,
 } from 'discord.js';
 import { fact } from '../../global/commands/g.fact';
@@ -144,7 +142,7 @@ export async function announcements(message:Message) {
   ];
 
   const tipAnnouncements = [
-    '**Tip:** You can report a user if they are breaking the rules or causing issues by using </report:966403343746490504> or by right-clicking their name or message > Apps > TripBot Report User.',
+    '**Tip:** You can report a user if they are breaking the rules or causing issues by using </report:966403343746490504> or by right-clicking their name > Apps > TripBot Report User. To report a message, right-click it > Apps > TripBot Report Message.',
     '**Tip:** Use </help:966477926763757629> to learn more about the bot and its commands.',
     '**Tip:** Our website, https://tripsit.me, has drug information, combos and more. Our wiki lives at https://wiki.tripsit.me, our courses at https://learn.tripsit.me, and you can chat from the browser at https://chat.tripsit.me!',
     '**Tip:** Check out the <id:guide> for more tips and server info!',
@@ -236,20 +234,18 @@ export async function announcements(message:Message) {
       if (bigFrequencyCounter > 2) bigFrequencyCounter = 0;
       const big = bigAnnouncementDict[bigFrequencyCounter as keyof typeof bigAnnouncementDict];
 
+      const bigContainer = new ContainerBuilder()
+        .setAccentColor(big.accent_color)
+        .addTextDisplayComponents(text => text.setContent(big.emojiBanner))
+        .addSeparatorComponents(separator => separator.setSpacing(SeparatorSpacingSize.Small).setDivider(true))
+        .addTextDisplayComponents(
+          text => text.setContent(`## ${big.heading}`),
+          text => text.setContent(big.message),
+        )
+        .addSeparatorComponents(separator => separator.setSpacing(SeparatorSpacingSize.Small).setDivider(true))
+        .addTextDisplayComponents(text => text.setContent(`*${big.footer}*`));
       const msg = await message.channel.send({
-        components: [
-          new ContainerBuilder({
-            accent_color: big.accent_color,
-            components: [
-              new TextDisplayBuilder().setContent(big.emojiBanner).toJSON(),
-              new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true).toJSON(),
-              new TextDisplayBuilder().setContent(`## ${big.heading}`).toJSON(),
-              new TextDisplayBuilder().setContent(big.message).toJSON(),
-              new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true).toJSON(),
-              new TextDisplayBuilder().setContent(`*${big.footer}*`).toJSON(),
-            ],
-          }),
-        ],
+        components: [bigContainer],
         flags: MessageFlags.IsComponentsV2,
       });
       await awardBigAnnouncementReactions(msg, big.emoji);
@@ -266,14 +262,9 @@ export async function announcements(message:Message) {
       await textChannel.sendTyping(); // This method automatically stops typing after 10 seconds, or when a message is sent.
       setTimeout(async () => {
         await textChannel.send({
-          components: [
-            new ContainerBuilder({
-              accent_color: Colors.Purple,
-              components: [
-                new TextDisplayBuilder().setContent(announcement).toJSON(),
-              ],
-            }),
-          ],
+          components: [new ContainerBuilder()
+            .setAccentColor(Colors.Purple)
+            .addTextDisplayComponents(text => text.setContent(announcement))],
           flags: MessageFlags.IsComponentsV2,
         });
       }, 3000);
