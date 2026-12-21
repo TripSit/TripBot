@@ -130,6 +130,13 @@ A support thread's **Get their attention** button stores only the time it was pr
 and it is deleted with the session. The guest's page then plays a sound made in the browser and flashes its tab.
 No notification or other service is involved. The time is included in guest privacy access.
 
+## Guest webchat team tests
+
+Team members can try webchat from the website's `/team/webchat` page. TripBot checks their current TeamTripSit role
+and gives the page a pass that lasts an hour; the pass itself is not stored. A request sent with it stores the team
+member's Discord ID with that webchat session, and it is deleted with the session. The support thread and the team's
+announcement say it is a test and who sent it, and only Tripsitters are alerted. No other service is involved.
+
 ## Guest webchat pictures
 
 Images and GIFs that volunteers post in a guest's support thread are shown in that guest's webchat. TripBot fetches

@@ -2,6 +2,7 @@ import express from 'express';
 import supertest from 'supertest';
 import team from './v2/team/team.routes';
 import { getDiscordIdFromFederatedIdentity } from '../global/utils/keycloak';
+import { testPassHolder } from './v2/webchat/webchat.testPass';
 
 type LimiterOptions = { limit: number; windowMs: number; keyGenerator: (req: unknown) => string };
 const limiter = vi.hoisted(() => ({ options: undefined as LimiterOptions | undefined }));
@@ -18,6 +19,7 @@ vi.mock('express-rate-limit', () => ({
 const authorization = 'Authorization';
 const bearerToken = 'Bearer token';
 const session = '/team/session';
+const webchatTest = '/team/webchat-test';
 const displayName = 'Team Member';
 const e = env as unknown as Record<string, string>;
 const app = express();
@@ -93,4 +95,12 @@ it('rate limits each verified member', () => {
   expect(limiter.options).toMatchObject({ limit: 120, windowMs: 60_000 });
   expect(limiter.options?.keyGenerator({ user: { discord_id: 'member-1' } })).toBe('member-1');
   expect(limiter.options?.keyGenerator({})).toBe('unknown');
+});
+
+it('gives a team member a pass for the website\'s webchat test page, and nobody else', async () => {
+  const result = await supertest(app).post(webchatTest).set(authorization, bearerToken).expect(200);
+  expect(testPassHolder(result.body.pass)).toBe(`member-${identity}`);
+  roles.clear();
+  await supertest(app).post(webchatTest).set(authorization, bearerToken).expect(403);
+  await supertest(app).post(webchatTest).expect(401);
 });

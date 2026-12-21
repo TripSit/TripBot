@@ -70,9 +70,15 @@ function reminderNonce(ticket: ReminderTicket, phase: string): string {
     .digest('hex').slice(0, 24);
 }
 
-async function sendTeamReminder(ticket: ReminderTicket, thread: ThreadChannel, userId: string | null): Promise<void> {
+// testOnly: a team member's test from the website's /team/webchat page, which alerts Tripsitters only.
+async function sendTeamReminder(
+  ticket: ReminderTicket,
+  thread: ThreadChannel,
+  userId: string | null,
+  testOnly: boolean,
+): Promise<void> {
   const guildData = await getOrCreateGuild(thread.guildId);
-  const roleIds = [...new Set([guildData.role_helper, guildData.role_tripsitter]
+  const roleIds = [...new Set([testOnly ? null : guildData.role_helper, guildData.role_tripsitter]
     .filter((id): id is string => Boolean(id)))];
   const roles = await Promise.all(roleIds.map(id => thread.guild.roles.fetch(id)));
   const availableRoles = roles.filter((role): role is Role => role !== null).map(role => role.id);
@@ -99,10 +105,15 @@ async function sendTeamReminder(ticket: ReminderTicket, thread: ThreadChannel, u
   });
 }
 
-async function deliverReminders(ticket: ReminderTicket, thread: ThreadChannel, userId: string | null): Promise<void> {
+async function deliverReminders(
+  ticket: ReminderTicket,
+  thread: ThreadChannel,
+  userId: string | null,
+  testOnly: boolean,
+): Promise<void> {
   const state = await reminderState(ticket);
   if (!state) return;
-  if (!state.team_reminded_at) await sendTeamReminder(ticket, thread, userId);
+  if (!state.team_reminded_at) await sendTeamReminder(ticket, thread, userId, testOnly);
   const current = await reminderState(ticket);
   if (!current?.team_reminded_at || current.user_reminded_at) return;
   await thread.send({
@@ -130,11 +141,12 @@ export async function remindUnansweredTripSitTicket(ticket: user_tickets, now = 
     if (!(await reminderState(scheduled))) return;
     const user = await db.users.findUnique({ where: { id: ticket.user_id }, select: { discord_id: true } });
     if (!user) return;
-    if (!user.discord_id && !await db.webchat_sessions.findFirst({
+    const guest = user.discord_id ? null : await db.webchat_sessions.findFirst({
       where: {
         user_id: ticket.user_id, ticket_id: ticket.id, ready_at: { not: null }, revoked_at: null, expires_at: { gt: now },
       },
-    })) return;
+    });
+    if (!user.discord_id && !guest) return;
     const thread = await discordClient.channels.fetch(ticket.thread_id);
     if (!thread?.isThread() || thread.archived || thread.locked) return;
     const response = await findResponse(thread, user.discord_id, new Date(due.getTime() - WAIT_MS));
@@ -146,7 +158,7 @@ export async function remindUnansweredTripSitTicket(ticket: user_tickets, now = 
       });
       return;
     }
-    await deliverReminders(scheduled, thread, user.discord_id);
+    await deliverReminders(scheduled, thread, user.discord_id, Boolean(guest?.test_by));
   } finally {
     pending.delete(ticket.id);
   }
