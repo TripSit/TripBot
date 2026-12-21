@@ -1,5 +1,5 @@
 /* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
-import { ChannelType, MessageFlags } from 'discord.js';
+import { ChannelType, MessageFlags, PermissionFlagsBits } from 'discord.js';
 import type { werewolf_phase, werewolf_players } from '@db/tripbot';
 import {
   werewolf, werewolfButton, werewolfSelect,
@@ -16,7 +16,7 @@ vi.mock('../../utils/context', () => ({ default: vi.fn(async () => 'ctx') }));
 
 const GAME = 'a0000000-0000-4000-8000-000000000001';
 const TOWN = 'town-channel';
-const DEN = 'den-channel';
+const DEN = 'den-thread';
 
 type Row = { toJSON: () => { components: Array<{ custom_id: string }> } };
 type Payload = { content?: string; components?: Row[]; embeds?: Array<{ data: { title?: string; description?: string } }> };
@@ -45,7 +45,7 @@ function game(phase: werewolf_phase, players: werewolf_players[], day = 1): Were
     id: GAME,
     guild_id: 'g1',
     channel_id: TOWN,
-    wolfden_channel_id: DEN,
+    wolfden_thread_id: DEN,
     phase,
     phase_end_time: new Date('2026-12-21T12:00:00Z'),
     day,
@@ -74,8 +74,14 @@ function channel(id: string) {
     messages: { fetch: vi.fn() },
     send: vi.fn(async () => ({ id: `${id}-sent` })),
     permissionOverwrites: { edit: vi.fn(), delete: vi.fn(async () => null) },
-    // Nobody else can see the den; the bot and the tester can manage both channels.
-    permissionsFor: vi.fn((who: { id: string }) => ({ has: () => who.id !== 'g1' })),
+    // The bot and the tester have every permission the game needs.
+    permissionsFor: vi.fn<(who: { id: string }) => { has: (flag: bigint) => boolean }>(() => ({ has: () => true })),
+    isThread: () => id === DEN,
+    archived: false,
+    setArchived: vi.fn(),
+    delete: vi.fn(async () => null),
+    members: { add: vi.fn(async () => null), remove: vi.fn(async () => null) },
+    threads: { create: vi.fn(async (): Promise<unknown> => null) },
   };
 }
 
@@ -103,16 +109,16 @@ const replyOf = (mock: { mock: { calls: unknown[][] } }) => mock.mock.calls.at(-
 const rowIds = (payload: Payload) => (payload.components ?? []).map(row => row.toJSON().components.map(c => c.custom_id));
 
 beforeEach(() => {
-  vi.stubGlobal('env', { ...env, CHANNEL_WOLFGAME: TOWN, CHANNEL_WOLFDEN: DEN });
   town = channel(TOWN);
   den = channel(DEN);
+  town.threads.create.mockResolvedValue(den);
   town.messages.fetch.mockResolvedValue(town.gameMessage);
   den.messages.fetch.mockResolvedValue(den.gameMessage);
   guild = {
     id: 'g1',
     roles: { everyone: { id: 'g1' } },
     members: { cache: new Map(), me: { id: 'bot' } },
-    channels: { fetch: vi.fn(async (id: string) => (id === TOWN ? town : den)) },
+    channels: { fetch: vi.fn(async (id: string) => ({ [TOWN]: town, [DEN]: den })[id] ?? null) },
   };
   dbMock.werewolf_games.update.mockResolvedValue({} as never);
   dbMock.werewolf_games.delete.mockResolvedValue({} as never);
@@ -125,11 +131,6 @@ afterEach(() => {
 describe('/werewolf definition', () => {
   it('is guild-only', () => {
     expect(werewolf.data.toJSON().contexts).toEqual([0]);
-  });
-
-  it('offers the den option, text channels only, outside production', () => {
-    const option = werewolf.data.toJSON().options?.find(o => o.name === 'den') as { channel_types?: number[] };
-    expect(option.channel_types).toEqual([ChannelType.GuildText]);
   });
 
   it('offers the test_role option outside production', () => {
@@ -180,61 +181,45 @@ describe('/werewolf', () => {
     expect(dbMock.werewolf_games.update).toHaveBeenCalledWith({ where: { id: GAME }, data: { message_id: 'lobby' } });
   });
 
-  it('runs in whatever channel it was used in, with the den from the option, needing no config', async () => {
-    vi.stubGlobal('env', { ...env, CHANNEL_WOLFGAME: '', CHANNEL_WOLFDEN: '' });
+  it('opens the lobby in whatever channel it was used in, with no channels configured', async () => {
     newLobby();
-    const { result } = run(TOWN, { den: { id: DEN } });
+    const { result } = run(TOWN);
 
     expect(await result).toBe(true);
     expect(dbMock.werewolf_games.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ channel_id: TOWN, wolfden_channel_id: DEN }),
+      data: { guild_id: 'g1', channel_id: TOWN, test_role: null },
     });
   });
 
-  it('asks for a den when none is chosen or configured', async () => {
-    vi.stubGlobal('env', { ...env, CHANNEL_WOLFGAME: '', CHANNEL_WOLFDEN: '' });
+  it('refuses anything but a regular text channel', async () => {
     dbMock.werewolf_games.findUnique.mockResolvedValue(null);
+    const { stub, result } = run('a-thread');
+
+    expect(await result).toBe(false);
+    expect(refusal(stub)).toMatchObject({
+      content: 'Werewolf has to be played in a regular text channel.', flags: MessageFlags.Ephemeral,
+    });
+  });
+
+  it('refuses someone who could not mute the channel themselves', async () => {
+    dbMock.werewolf_games.findUnique.mockResolvedValue(null);
+    town.permissionsFor.mockImplementation((who: { id: string }) => ({ has: () => who.id === 'bot' }));
     const { stub, result } = run(TOWN);
 
     expect(await result).toBe(false);
-    expect(refusal(stub)).toMatchObject({ content: expect.stringContaining('`den` option'), flags: MessageFlags.Ephemeral });
+    expect(refusal(stub)).toMatchObject({ content: expect.stringContaining('You need Manage Channels here') });
     expect(dbMock.werewolf_games.create).not.toHaveBeenCalled();
   });
 
-  it('refuses to use the game channel as the den', async () => {
+  it('names the permissions the bot is missing in the channel', async () => {
     dbMock.werewolf_games.findUnique.mockResolvedValue(null);
-    const { stub, result } = run(TOWN, { den: { id: TOWN } });
-
-    expect(await result).toBe(false);
-    expect(refusal(stub)).toMatchObject({ content: 'The wolf den has to be a different channel from the game.' });
-  });
-
-  it('refuses a den that is not a text channel in this server', async () => {
-    dbMock.werewolf_games.findUnique.mockResolvedValue(null);
-    (guild.channels as { fetch: ReturnType<typeof vi.fn> }).fetch.mockImplementation(async (id: string) => (id === TOWN ? town : null));
-    const { stub, result } = run(TOWN, { den: { id: 'elsewhere' } });
-
-    expect(await result).toBe(false);
-    expect(refusal(stub)).toMatchObject({ content: 'The wolf den has to be a text channel in this server.' });
-  });
-
-  it('refuses a tester who could not change the channel permissions themselves', async () => {
-    dbMock.werewolf_games.findUnique.mockResolvedValue(null);
-    den.permissionsFor.mockImplementation((who: { id: string }) => ({ has: () => who.id === 'bot' }));
+    town.permissionsFor.mockImplementation((who: { id: string }) => ({
+      has: (flag: bigint) => who.id !== 'bot' || flag !== PermissionFlagsBits.ManageThreads,
+    }));
     const { stub, result } = run(TOWN);
 
     expect(await result).toBe(false);
-    expect(refusal(stub)).toMatchObject({ content: expect.stringContaining(`You need Manage Channels in <#${DEN}>`) });
-    expect(dbMock.werewolf_games.create).not.toHaveBeenCalled();
-  });
-
-  it('refuses when the bot cannot manage the channel permissions', async () => {
-    dbMock.werewolf_games.findUnique.mockResolvedValue(null);
-    town.permissionsFor.mockImplementation((who: { id: string }) => ({ has: () => who.id !== 'bot' }));
-    const { stub, result } = run(TOWN);
-
-    expect(await result).toBe(false);
-    expect(refusal(stub)).toMatchObject({ content: `I need Manage Permissions in <#${TOWN}> to run the game there.` });
+    expect(refusal(stub)).toMatchObject({ content: 'I need these permissions in this channel to run Werewolf: Manage Threads.' });
   });
 
   it('points to an open lobby in another channel instead of opening a second one', async () => {
@@ -245,14 +230,13 @@ describe('/werewolf', () => {
     expect(refusal(stub)).toMatchObject({ content: `A Werewolf lobby is already open in <#${TOWN}>.` });
   });
 
-  it('moves an open lobby to a newly chosen den', async () => {
+  it('changes the test role of an open lobby', async () => {
     useGame(game('LOBBY', []));
-    const { result } = run(TOWN, { den: { id: 'den-2' } });
+    const { result } = run(TOWN, { test_role: 'SEER' });
 
     expect(await result).toBe(true);
     expect(dbMock.werewolf_games.updateMany).toHaveBeenCalledWith({
-      where: { id: GAME, phase: 'LOBBY' },
-      data: { test_role: null, wolfden_channel_id: 'den-2' },
+      where: { id: GAME, phase: 'LOBBY' }, data: { test_role: 'SEER' },
     });
   });
 
@@ -266,40 +250,23 @@ describe('/werewolf', () => {
 });
 
 describe('/werewolf in production', () => {
-  let prod: typeof import('../../commands/guild/d.werewolf');
-  beforeEach(async () => {
+  it('opens a lobby in the channel it was used in and ignores test roles', async () => {
     vi.resetModules();
-    vi.stubGlobal('env', {
-      ...env, NODE_ENV: 'production', CHANNEL_WOLFGAME: TOWN, CHANNEL_WOLFDEN: DEN,
-    });
-    prod = await import('../../commands/guild/d.werewolf');
-    dbMock.werewolf_games.findUnique.mockResolvedValue(null);
-  });
-  const run = (channelId: string, options: Record<string, unknown> = {}) => {
+    vi.stubGlobal('env', { ...env, NODE_ENV: 'production' });
+    const prod = await import('../../commands/guild/d.werewolf');
+    dbMock.werewolf_games.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(game('LOBBY', []) as never);
+    dbMock.werewolf_games.create.mockResolvedValueOnce(game('LOBBY', []) as never);
     const stub = slashStub({
-      guild, channel: { id: channelId }, options, extra: { channelId },
+      guild, channel: { id: TOWN }, options: { test_role: 'SEER' }, extra: { channelId: TOWN, fetchReply: vi.fn(async () => ({ id: 'lobby' })) },
     });
-    return { stub, result: prod.werewolf.execute(stub as never) };
-  };
 
-  it('refuses to run anywhere but the configured game channel', async () => {
-    const { stub, result } = run('general', { den: { id: 'general-2' } });
-
-    expect(await result).toBe(false);
-    expect(stub.reply).toHaveBeenCalledWith({
-      content: `Werewolf can only be played in <#${TOWN}>.`, flags: MessageFlags.Ephemeral,
+    expect(await prod.werewolf.execute(stub as never)).toBe(true);
+    expect(dbMock.werewolf_games.create).toHaveBeenCalledWith({
+      data: { guild_id: 'g1', channel_id: TOWN, test_role: null },
     });
-    expect(dbMock.werewolf_games.create).not.toHaveBeenCalled();
-  });
-
-  it('refuses when the game or wolf den channel is not configured', async () => {
-    vi.stubGlobal('env', {
-      ...env, NODE_ENV: 'production', CHANNEL_WOLFGAME: TOWN, CHANNEL_WOLFDEN: '',
-    });
-    const { stub, result } = run(TOWN);
-
-    expect(await result).toBe(false);
-    expect(lastReply({ editReply: stub.reply })).toMatchObject({ content: "Werewolf isn't set up on this server yet." });
   });
 });
 
@@ -491,6 +458,40 @@ describe('buttonRows', () => {
 });
 
 describe('phases', () => {
+  it('opens a private wolf den thread on the first night and lets only the living wolves in', async () => {
+    useGame({ ...game('NIGHT', [wolf('w1'), wolf('w2', { is_alive: false }), ...villagers(3)]), wolfden_thread_id: null });
+
+    await renderNightPhase(GAME, guild as never);
+
+    expect(town.threads.create).toHaveBeenCalledWith(expect.objectContaining({
+      type: ChannelType.PrivateThread, invitable: false,
+    }));
+    expect(dbMock.werewolf_games.update).toHaveBeenCalledWith({ where: { id: GAME }, data: { wolfden_thread_id: DEN } });
+    expect(den.members.add).toHaveBeenCalledWith('w1');
+    expect(den.members.remove).toHaveBeenCalledWith('w2');
+    expect(den.members.add).not.toHaveBeenCalledWith('v0');
+    expect(town.permissionOverwrites.edit).toHaveBeenCalledWith({ id: 'g1' }, { SendMessages: false });
+  });
+
+  it('reuses the den on later nights', async () => {
+    useGame(game('NIGHT', [wolf('w1'), ...villagers(3)], 2));
+
+    await renderNightPhase(GAME, guild as never);
+
+    expect(town.threads.create).not.toHaveBeenCalled();
+    expect(den.send).toHaveBeenCalled();
+  });
+
+  it('deletes the den and clears the channel overwrites when the game ends', async () => {
+    const state = game('EVENING', [wolf('w1'), ...villagers(3)], 3);
+    dbMock.werewolf_players.count.mockResolvedValueOnce(1).mockResolvedValueOnce(3);
+
+    await werewolfAdvancePhase(state, guild as never);
+
+    expect(den.delete).toHaveBeenCalled();
+    expect(town.permissionOverwrites.edit).toHaveBeenCalledWith({ id: 'g1' }, { SendMessages: null });
+  });
+
   it('spreads more than five kill buttons over several rows', async () => {
     useGame(game('NIGHT', [wolf('w1'), ...villagers(8)]));
 

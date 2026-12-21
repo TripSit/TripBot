@@ -13,8 +13,8 @@ import {
   gameGet,
   gameGetById,
   gameSetMessageId,
+  gameSetTestRole,
   gameStart,
-  gameUpdateLobby,
   getNightActionTarget,
   playerJoin,
   playerLeave,
@@ -31,7 +31,6 @@ import {
   advanceToEnd,
   diaryModal,
   howEmbed,
-  isWolfdenVisibleToEveryone,
   peekSelectMenu,
   protectSelectMenu,
   renderLobby,
@@ -452,22 +451,16 @@ type WerewolfCommandInteraction = Parameters<SlashCommand['execute']>[0];
 
 const werewolfData = new SlashCommandBuilder()
   .setName('werewolf')
-  .setDescription('Werewolf game!')
+  .setDescription('Start a game of Werewolf in this channel')
   .setContexts(InteractionContextType.Guild);
 
-// Testing aids, never registered in production. `den` lets a tester run a game in any channel they
-// manage without configuring channel IDs. `test_role` matters because a 2-player game has one
-// townsperson, who would otherwise always be a Villager, so it lets a tester try the special roles.
+// Testing aid, never registered in production: a 2-player test game has one townsperson, who would
+// otherwise always be a Villager, so this lets a tester try the Seer, Doctor and Hunter.
 if (isTestEnvironment) {
-  werewolfData
-    .addChannelOption(option => option
-      .setName('den')
-      .setDescription('Testing only: the private text channel the wolves talk in')
-      .addChannelTypes(ChannelType.GuildText))
-    .addStringOption(option => option
-      .setName('test_role')
-      .setDescription('Testing only: give the town this special role, even in a tiny game')
-      .addChoices(werewolfTestRoles.map(role => ({ name: werewolfRoleDef(role).label, value: role }))));
+  werewolfData.addStringOption(option => option
+    .setName('test_role')
+    .setDescription('Testing only: give the town this special role, even in a tiny game')
+    .addChoices(werewolfTestRoles.map(role => ({ name: werewolfRoleDef(role).label, value: role }))));
 }
 
 function testRoleOption(interaction: WerewolfCommandInteraction): WerewolfTestRole | null {
@@ -476,79 +469,58 @@ function testRoleOption(interaction: WerewolfCommandInteraction): WerewolfTestRo
   return werewolfTestRoles.find(role => role === value) ?? null;
 }
 
-// The game mutes @everyone in its channel at night, hides the den from everyone but the wolves, and
-// clears those overwrites when it ends. A test game can run anywhere, so only someone who could make
-// those permission changes themselves may point it at a channel, and the bot has to be able to as well.
-async function testChannelProblem(
-  interaction: WerewolfCommandInteraction,
-  guild: Guild,
-  wolfdenId: string,
-): Promise<string | null> {
-  if (wolfdenId === interaction.channelId) return 'The wolf den has to be a different channel from the game.';
-  const [town, den] = await Promise.all([interaction.channelId, wolfdenId]
-    .map(id => guild.channels.fetch(id).catch(() => null)));
-  if (town?.type !== ChannelType.GuildText) return 'Werewolf has to be played in a text channel.';
-  if (den?.type !== ChannelType.GuildText) return 'The wolf den has to be a text channel in this server.';
+// What the bot needs in the game channel: to post, to mute @everyone at night and dead players by
+// day (Manage Permissions), and to run the wolves' private thread and delete it afterwards.
+const botChannelPermissions: Array<[bigint, string]> = [
+  [PermissionFlagsBits.ViewChannel, 'View Channel'],
+  [PermissionFlagsBits.SendMessages, 'Send Messages'],
+  [PermissionFlagsBits.EmbedLinks, 'Embed Links'],
+  [PermissionFlagsBits.ManageRoles, 'Manage Permissions'],
+  [PermissionFlagsBits.CreatePrivateThreads, 'Create Private Threads'],
+  [PermissionFlagsBits.SendMessagesInThreads, 'Send Messages in Threads'],
+  [PermissionFlagsBits.ManageThreads, 'Manage Threads'],
+];
+
+// The game runs in whatever channel /werewolf is used in, and mutes @everyone there at night. So only
+// someone who could change that channel's permissions themselves may start one there.
+async function channelProblem(interaction: WerewolfCommandInteraction, guild: Guild): Promise<string | null> {
+  const town = await guild.channels.fetch(interaction.channelId).catch(() => null);
+  if (town?.type !== ChannelType.GuildText) return 'Werewolf has to be played in a regular text channel.';
+
+  if (!town.permissionsFor(interaction.user)?.has(PermissionFlagsBits.ManageChannels)) {
+    return 'You need Manage Channels here to start Werewolf, because the game mutes this channel at night.';
+  }
 
   const me = guild.members.me ?? await guild.members.fetchMe().catch(() => null);
-  const userCantManage = [town, den]
-    .find(c => !c.permissionsFor(interaction.user)?.has(PermissionFlagsBits.ManageChannels));
-  if (userCantManage) {
-    return `You need Manage Channels in <#${userCantManage.id}> to run a test game there, `
-      + 'because the game changes its permissions.';
-  }
-  const botCantManage = [town, den].find(c => !me || !c.permissionsFor(me)?.has(PermissionFlagsBits.ManageRoles));
-  if (botCantManage) return `I need Manage Permissions in <#${botCantManage.id}> to run the game there.`;
-  return null;
-}
-
-// Production is pinned to the configured channels. Outside production the game runs wherever the
-// command was used, with the den from the `den` option, then the open lobby's den, then the config.
-async function chooseWolfden(
-  interaction: WerewolfCommandInteraction,
-  guild: Guild,
-  lobby: WerewolfGameWithPlayers | null,
-): Promise<{ wolfdenId: string } | { error: string }> {
-  if (!isTestEnvironment) {
-    if (!env.CHANNEL_WOLFGAME || !env.CHANNEL_WOLFDEN) return { error: "Werewolf isn't set up on this server yet." };
-    if (interaction.channelId !== env.CHANNEL_WOLFGAME) {
-      return { error: `Werewolf can only be played in <#${env.CHANNEL_WOLFGAME}>.` };
-    }
-    return { wolfdenId: env.CHANNEL_WOLFDEN };
-  }
-
-  const wolfdenId = interaction.options.getChannel('den')?.id
-    ?? lobby?.wolfden_channel_id
-    ?? (env.CHANNEL_WOLFDEN || null);
-  if (!wolfdenId) return { error: 'Pick a wolf den with the `den` option: a private text channel for the wolves.' };
-  const problem = await testChannelProblem(interaction, guild, wolfdenId);
-  return problem ? { error: problem } : { wolfdenId };
+  const botPermissions = me ? town.permissionsFor(me) : null;
+  const missing = botChannelPermissions.filter(([flag]) => !botPermissions?.has(flag)).map(([, name]) => name);
+  return missing.length > 0 ? `I need these permissions in this channel to run Werewolf: ${missing.join(', ')}.` : null;
 }
 
 // Returns the open lobby in this channel (creating it if there's no game), or why there can't be one.
 async function lobbyFor(
   interaction: WerewolfCommandInteraction,
   guild: Guild,
-): Promise<{ game: WerewolfGameWithPlayers; wolfdenId: string } | { error: string }> {
+): Promise<WerewolfGameWithPlayers | { error: string }> {
   const existing = await gameGet(guild.id);
   if (existing && existing.phase !== 'LOBBY') return { error: 'A game is already in progress!' };
   if (existing && existing.channel_id !== interaction.channelId) {
     return { error: `A Werewolf lobby is already open in <#${existing.channel_id}>.` };
   }
 
-  const choice = await chooseWolfden(interaction, guild, existing);
-  if ('error' in choice) return choice;
+  const problem = await channelProblem(interaction, guild);
+  if (problem) return { error: problem };
   const testRole = testRoleOption(interaction);
 
   if (existing) {
-    if (isTestEnvironment) await gameUpdateLobby(existing.id, { testRole, wolfdenChannelId: choice.wolfdenId });
-  } else if (!await gameCreate(guild.id, interaction.channelId, choice.wolfdenId, testRole)) {
+    if (isTestEnvironment) await gameSetTestRole(existing.id, testRole);
+  } else if (!await gameCreate(guild.id, interaction.channelId, testRole)) {
     return { error: 'A game is already in progress in this server!' };
   }
 
   const game = await gameGet(guild.id);
   if (game?.phase !== 'LOBBY') return { error: 'A game is already in progress!' };
-  return { game, wolfdenId: choice.wolfdenId };
+  return game;
 }
 
 export const werewolf: SlashCommand = {
@@ -570,21 +542,9 @@ export const werewolf: SlashCommand = {
     }
 
     await interaction.deferReply();
-    await interaction.editReply(renderLobby(lobby.game, interaction.guild));
+    await interaction.editReply(renderLobby(lobby, interaction.guild));
     const reply = await interaction.fetchReply();
-    await gameSetMessageId(lobby.game.id, reply.id);
-
-    const wolfdenExposed = await isWolfdenVisibleToEveryone(interaction.guild, lobby.wolfdenId);
-    if (wolfdenExposed) {
-      await interaction.followUp({
-        content: '⚠️ The wolf den channel currently appears visible to @everyone - non-wolves may be '
-          + 'able to see it. Check the bot\'s permission overwrites on that channel. (Note: this check '
-          + "can't detect the server owner or Administrator-permission members, who can always see "
-          + 'every channel regardless of overwrites.)',
-        flags: MessageFlags.Ephemeral,
-      }).catch(() => null);
-    }
-
+    await gameSetMessageId(lobby.id, reply.id);
     return true;
   },
 };

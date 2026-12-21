@@ -764,19 +764,20 @@ enum team_document_type {
 }
 
 model werewolf_games {
-  id                 String         @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
-  guild_id           String
-  channel_id         String
-  wolfden_channel_id String?
-  phase              werewolf_phase @default(LOBBY)
-  phase_end_time     DateTime?      @db.Timestamptz(6)
-  day                Int            @default(0)
-  message_id         String?
-  wolf_message_id    String?
+  id                String         @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  guild_id          String
+  channel_id        String
+  /// The private thread the wolves talk in, created in the game channel on the first night.
+  wolfden_thread_id String?
+  phase             werewolf_phase @default(LOBBY)
+  phase_end_time    DateTime?      @db.Timestamptz(6)
+  day               Int            @default(0)
+  message_id        String?
+  wolf_message_id   String?
   /// Outside production only: a special role forced onto one townsperson, so small test games can try it.
-  test_role          werewolf_role?
-  created_at         DateTime       @default(now()) @db.Timestamptz(6)
-  updated_at         DateTime       @updatedAt @db.Timestamptz(6)
+  test_role         werewolf_role?
+  created_at        DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime       @updatedAt @db.Timestamptz(6)
 
   werewolf_players       werewolf_players[]
   werewolf_votes         werewolf_votes[]

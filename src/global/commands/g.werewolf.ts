@@ -45,7 +45,6 @@ export async function gameGetById(gameId: string): Promise<WerewolfGameWithPlaye
 export async function gameCreate(
   guildId: string,
   channelId: string,
-  wolfdenChannelId: string | null,
   testRole: WerewolfTestRole | null = null,
 ): Promise<werewolf_games | null> {
   const existing = await gameGet(guildId);
@@ -56,7 +55,6 @@ export async function gameCreate(
       data: {
         guild_id: guildId,
         channel_id: channelId,
-        wolfden_channel_id: wolfdenChannelId,
         test_role: testRole,
       },
     });
@@ -415,16 +413,13 @@ export async function gameAdvancePhase(
   });
 }
 
-// Re-running /werewolf on an open lobby can change (or clear) its test role, and move its wolf den,
-// before the game starts. A den left undefined keeps the current one.
-export async function gameUpdateLobby(
-  gameId: string,
-  settings: { testRole: WerewolfTestRole | null; wolfdenChannelId?: string },
-): Promise<void> {
-  await db.werewolf_games.updateMany({
-    where: { id: gameId, phase: 'LOBBY' },
-    data: { test_role: settings.testRole, wolfden_channel_id: settings.wolfdenChannelId },
-  });
+// Re-running /werewolf on an open lobby can change (or clear) its test role before the game starts.
+export async function gameSetTestRole(gameId: string, testRole: WerewolfTestRole | null): Promise<void> {
+  await db.werewolf_games.updateMany({ where: { id: gameId, phase: 'LOBBY' }, data: { test_role: testRole } });
+}
+
+export async function gameSetWolfdenThreadId(gameId: string, threadId: string): Promise<void> {
+  await db.werewolf_games.update({ where: { id: gameId }, data: { wolfden_thread_id: threadId } });
 }
 
 export async function gameSetMessageId(gameId: string, messageId: string): Promise<void> {

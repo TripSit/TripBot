@@ -37,9 +37,10 @@ Administrators can use `/team roster create` to publish a roster that updates wh
 The bot checks current server roles and stores the linked message and role IDs without keeping a separate member list.
 See [team roster setup](docs/team-roster.md) for the role order and channel requirements.
 
-`/werewolf` runs a game of Werewolf in the channel set by `CHANNEL_WOLFGAME`, with the wolves talking in `CHANNEL_WOLFDEN`.
+`/werewolf` runs a game of Werewolf in the text channel it is used in; starting one needs Manage Channels there, because the game mutes the channel at night.
+The wolves talk in a private thread under that channel, which is deleted when the game ends. The bot needs Manage Permissions, Create Private Threads, Send Messages in Threads and Manage Threads in the channel.
 Players' roles, votes and diary entries are stored only until the game ends; a dead player's diary is shown in the game channel.
-Outside production a game runs in whichever channel `/werewolf` is used in, with `den:` picking the wolves' private channel (the person running it needs Manage Channels in both). It can start with 2 players, phases last a minute, and `test_role:` gives the lone townsperson the Seer, Doctor or Hunter role so two accounts can test every role.
+Outside production a game can start with 2 players, phases last a minute, and `test_role:` gives the lone townsperson the Seer, Doctor or Hunter role so two accounts can test every role.
 
 Fully Typescript
 Postgres Relational Database

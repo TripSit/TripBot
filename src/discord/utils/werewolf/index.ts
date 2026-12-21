@@ -4,6 +4,7 @@
  */
 
 export * from './buttons';
+export * from './den';
 export * from './embeds';
 export * from './modals';
 export * from './permissions';

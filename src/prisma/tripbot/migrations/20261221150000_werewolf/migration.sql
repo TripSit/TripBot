@@ -15,7 +15,7 @@ CREATE TABLE "werewolf_games" (
     "id" UUID NOT NULL DEFAULT uuid_generate_v4(),
     "guild_id" TEXT NOT NULL,
     "channel_id" TEXT NOT NULL,
-    "wolfden_channel_id" TEXT,
+    "wolfden_thread_id" TEXT,
     "phase" "werewolf_phase" NOT NULL DEFAULT 'LOBBY',
     "phase_end_time" TIMESTAMPTZ(6),
     "day" INTEGER NOT NULL DEFAULT 0,

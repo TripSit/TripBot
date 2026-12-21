@@ -26,9 +26,8 @@ import {
   nightTownEmbed,
   nightWolfEmbed,
 } from './embeds';
-import {
-  muteTown, restrictWolfden, resetWerewolfChannels, unmuteTown,
-} from './permissions';
+import { deleteWolfden, getWolfden, openWolfden } from './den';
+import { muteTown, resetTownChannel, unmuteTown } from './permissions';
 
 const F = f(__filename);
 
@@ -36,16 +35,6 @@ const F = f(__filename);
 // constant - a guild could plausibly run the game in more than one channel over time.
 async function getTownChannel(guild: Guild, game: WerewolfGameWithPlayers): Promise<TextChannel | null> {
   return await guild.channels.fetch(game.channel_id).catch(() => null) as TextChannel | null;
-}
-
-// The wolf den is captured on the game row when the lobby opens: the configured channel in production,
-// or the one chosen with /werewolf's `den` option elsewhere.
-async function getWolfdenChannel(guild: Guild, game: WerewolfGameWithPlayers): Promise<TextChannel | null> {
-  if (!game.wolfden_channel_id) {
-    log.warn(F, `Werewolf game ${game.id} has no wolfden_channel_id configured - skipping wolf den update.`);
-    return null;
-  }
-  return await guild.channels.fetch(game.wolfden_channel_id).catch(() => null) as TextChannel | null;
 }
 
 function roleRow(): ActionRowBuilder<ButtonBuilder> {
@@ -86,16 +75,14 @@ export function renderLobby(game: WerewolfGameWithPlayers, guild: Guild): Intera
   };
 }
 
-// Renders the night phase: mutes #town, restricts #wolves to living wolves, posts the kill-vote message.
+// Renders the night phase: mutes #town, opens the den to the living wolves, posts the kill-vote message.
 // Assumes the game's phase/phase_end_time have already been set to NIGHT by the caller.
 export async function renderNightPhase(gameId: string, guild: Guild): Promise<void> {
   const game = await gameGetById(gameId);
 
   await muteTown(guild, game.channel_id);
 
-  const wolves = game.werewolf_players.filter(p => p.team === 'WOLVES');
-  const aliveWolves = wolves.filter(p => p.is_alive);
-  await restrictWolfden(guild, game.wolfden_channel_id, wolves);
+  const aliveWolves = game.werewolf_players.filter(p => p.team === 'WOLVES' && p.is_alive);
 
   const townButtons = new ActionRowBuilder<ButtonBuilder>().addComponents(WerewolfButton.role, WerewolfButton.diary);
   if (game.werewolf_players.some(p => p.role === 'SEER' && p.is_alive)) {
@@ -116,7 +103,7 @@ export async function renderNightPhase(gameId: string, guild: Guild): Promise<vo
     guild.members.cache.get(player.discord_id)?.displayName ?? player.discord_id,
   ));
 
-  const wolfdenChannel = await getWolfdenChannel(guild, game);
+  const wolfdenChannel = await openWolfden(guild, game);
   if (!wolfdenChannel) return;
 
   const wolfMentions = aliveWolves.map(p => `<@${p.discord_id}>`).join(' ');
@@ -168,12 +155,8 @@ export async function advanceToEnd(
     components: [],
   });
 
-  await resetWerewolfChannels(
-    guild,
-    game.channel_id,
-    game.wolfden_channel_id,
-    game.werewolf_players.map(p => p.discord_id),
-  );
+  await resetTownChannel(guild, game.channel_id, game.werewolf_players.map(p => p.discord_id));
+  await deleteWolfden(guild, game);
   await gameEnd(game.id);
 }
 
@@ -209,7 +192,7 @@ async function advanceToMorning(game: WerewolfGameWithPlayers, guild: Guild): Pr
   });
 
   if (updatedGame.wolf_message_id) {
-    const wolfdenChannel = await getWolfdenChannel(guild, updatedGame);
+    const wolfdenChannel = await getWolfden(guild, updatedGame);
     const wolfMessage = await wolfdenChannel?.messages.fetch(updatedGame.wolf_message_id).catch(() => null);
     await wolfMessage?.edit({ content: '', components: [] });
   }
