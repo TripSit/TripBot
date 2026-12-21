@@ -38,7 +38,8 @@ async function getTownChannel(guild: Guild, game: WerewolfGameWithPlayers): Prom
   return await guild.channels.fetch(game.channel_id).catch(() => null) as TextChannel | null;
 }
 
-// The wolf den is a fixed, hidden channel per environment, captured on the game row at creation time.
+// The wolf den is captured on the game row when the lobby opens: the configured channel in production,
+// or the one chosen with /werewolf's `den` option elsewhere.
 async function getWolfdenChannel(guild: Guild, game: WerewolfGameWithPlayers): Promise<TextChannel | null> {
   if (!game.wolfden_channel_id) {
     log.warn(F, `Werewolf game ${game.id} has no wolfden_channel_id configured - skipping wolf den update.`);

@@ -5,6 +5,7 @@ import {
   castVote,
   checkWinCondition,
   gameCreate,
+  gameUpdateLobby,
   gameStart,
   getNightActionTarget,
   isGameIdle,
@@ -419,14 +420,14 @@ describe('gameCreate', () => {
     dbMock.werewolf_games.findUnique.mockResolvedValueOnce(null);
     dbMock.werewolf_games.create.mockResolvedValueOnce({ id: gameId } as never);
 
-    const game = await gameCreate(guildId, channelId);
+    const game = await gameCreate(guildId, channelId, 'den-1');
 
     expect(game).toEqual({ id: gameId });
     expect(dbMock.werewolf_games.create).toHaveBeenCalledWith({
       data: {
         guild_id: guildId,
         channel_id: channelId,
-        wolfden_channel_id: env.CHANNEL_WOLFDEN || null,
+        wolfden_channel_id: 'den-1',
         test_role: null,
       },
     });
@@ -436,7 +437,7 @@ describe('gameCreate', () => {
     dbMock.werewolf_games.findUnique.mockResolvedValueOnce(null);
     dbMock.werewolf_games.create.mockResolvedValueOnce({ id: gameId } as never);
 
-    await gameCreate(guildId, channelId, 'HUNTER');
+    await gameCreate(guildId, channelId, 'den-1', 'HUNTER');
 
     expect(dbMock.werewolf_games.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ test_role: 'HUNTER' }),
@@ -446,7 +447,7 @@ describe('gameCreate', () => {
   it('refuses to create a second game for a guild that already has one', async () => {
     dbMock.werewolf_games.findUnique.mockResolvedValueOnce({ id: 'existing-game' } as never);
 
-    const game = await gameCreate(guildId, channelId);
+    const game = await gameCreate(guildId, channelId, 'den-1');
 
     expect(game).toBeNull();
     expect(dbMock.werewolf_games.create).not.toHaveBeenCalled();
@@ -460,9 +461,20 @@ describe('gameCreate', () => {
       new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: '7.9.1' }),
     );
 
-    const game = await gameCreate(guildId, channelId);
+    const game = await gameCreate(guildId, channelId, 'den-1');
 
     expect(game).toBeNull();
+  });
+});
+
+describe('gameUpdateLobby', () => {
+  it('changes the test role and den of a game that is still a lobby', async () => {
+    await gameUpdateLobby(gameId, { testRole: 'SEER', wolfdenChannelId: 'den-2' });
+
+    expect(dbMock.werewolf_games.updateMany).toHaveBeenCalledWith({
+      where: { id: gameId, phase: 'LOBBY' },
+      data: { test_role: 'SEER', wolfden_channel_id: 'den-2' },
+    });
   });
 });
 
