@@ -35,6 +35,7 @@ const h = vi.hoisted(() => {
     feedbackReportModal: vi.fn(),
     purgeButton: vi.fn(),
     teamAcceptButton: vi.fn(),
+    h2flowButton: vi.fn(),
     mushroomPageEmbed: vi.fn(),
     rpg: Object.fromEntries([
       'rpgTown', 'rpgBounties', 'rpgArcade', 'rpgArcadeGame', 'rpgArcadeWager', 'rpgHelp', 'rpgHome', 'rpgHomeAccept',
@@ -74,6 +75,7 @@ vi.mock('../../utils/modHistory', () => ({ modHistoryButton: h.modHistoryButton 
 vi.mock('../../commands/global/d.feedback', () => ({ feedbackReportModal: h.feedbackReportModal }));
 vi.mock('../../commands/guild/d.purge', () => ({ purgeButton: h.purgeButton }));
 vi.mock('../../commands/guild/d.team', () => ({ TEAM_ACCEPT_PREFIX: 'teamAccept', teamAcceptButton: h.teamAcceptButton }));
+vi.mock('../../commands/guild/d.h2flow', () => ({ H2FLOW_ABOUT_ID: 'h2flow_about', H2flowButton: h.h2flowButton }));
 vi.mock('../../utils/hrUtils', () => ({ mushroomPageEmbed: h.mushroomPageEmbed }));
 vi.mock('../../utils/checkPermissions', () => ({ ensurePermissions: h.ensure }));
 vi.mock('../../utils/chatBridge', () => ({ relayDiscordDelete: h.relayDelete }));
@@ -92,7 +94,7 @@ describe('buttonClick routing', () => {
 
   it.each([
     ['feedbackReportX', () => h.feedbackReportModal], ['purgeAll', () => h.purgeButton],
-    ['teamAccept~TERMS~1.0~u1', () => h.teamAcceptButton],
+    ['teamAccept~TERMS~1.0~u1', () => h.teamAcceptButton], ['h2flow_about', () => h.h2flowButton],
     ['modHistoryNext', () => h.modHistoryButton], ['moderateUser', () => h.modModal], ['acknowledgeButton', () => h.acknowledgeButton],
     ['refusalButton', () => h.refusalButton], ['helperButton', () => h.helperButton], ['"ID":"RR"x', () => h.buttonReactionRole],
     ['"ID":"PR"x', () => h.prReviewButton], ['tripsitmeClick', () => h.tripsitmeButton], ['tripsitmeOwned', () => h.tripsitmeOwned],
