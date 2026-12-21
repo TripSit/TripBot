@@ -28,6 +28,7 @@ const session = (): GuestSession => ({
   expires_at: new Date(Date.now() + 86400000),
   revoked_at: null,
   attention_at: null,
+  test_by: null,
 });
 let current: GuestSession;
 let ticket: {
@@ -151,6 +152,12 @@ it('treats a Discord rejection as not delivered, and a Discord server error as u
 it('does not create a second thread when intake was already claimed', async () => {
   await startGuestRequest(current, 'Ally', '', 'Help');
   expect(dbMock.user_tickets.create).not.toHaveBeenCalled();
+});
+it('records a team member’s test with the claim, before any Discord work', async () => {
+  current.started_at = null;
+  dbMock.user_tickets.create.mockResolvedValue({ id: 'ticket' } as never);
+  await expect(startGuestRequest(current, 'Ally', '', 'Help', undefined, '123')).rejects.toMatchObject({ status: 503 });
+  expect(dbMock.webchat_sessions.update).toHaveBeenCalledWith({ where: { id }, data: expect.objectContaining({ test_by: '123' }) });
 });
 it('stores closed state before Discord work and stops later guest messages', async () => {
   dbMock.user_tickets.update.mockImplementation((async (args: { data: { status?: string } }) => { ticket.status = args.data.status as string; return ticket; }) as never);
@@ -588,6 +595,13 @@ describe('asking for help again', () => {
     expect(dbMock.webchat_requests.findUnique.mockResolvedValue(null)).toBeTruthy();
     expect(await sendGuestMessage(current, requestId, 'Me again')).toEqual({ messageId: '99', uncertain: false });
     expect(await guestState(current)).toMatchObject({ status: 'OPEN', writable: true });
+  });
+  it('pings only Tripsitters for a team member’s test', async () => {
+    current.test_by = '123';
+    expect(await reopenGuestTicket(current)).toBe(true);
+    expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({
+      content: '<@&sitters> Ally (web guest) has asked for help again in <#thread>.', allowedMentions: { parse: [], roles: ['sitters'] },
+    }));
   });
   it('pings nobody when the guest comes straight back', async () => {
     reopenTicket.created_at = new Date();

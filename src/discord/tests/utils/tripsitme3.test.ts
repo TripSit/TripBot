@@ -451,6 +451,28 @@ it('creates guest support through the shared helper flow, alerts only configured
   expect(dbMock.user_tickets.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ first_message_id: 'announcement' }) }));
 });
 
+it('alerts only Tripsitters for a team member’s test, and marks it TEST for the team', async () => {
+  const send = vi.fn().mockResolvedValue({ pin: vi.fn() });
+  const meta = { send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
+  await createTripSitThread(
+    {} as never,
+    { role_tripsitter: 'team', role_helper: 'helper' } as never,
+    { threads: { create: vi.fn(async () => ({ id: 'test-thread', createdAt: new Date(), send })) } } as never,
+    meta as never,
+    {
+      userId: 'guest', displayName: 'Visitor (web TEST)', mention: 'Visitor', buttonId: 'web:session', guest: true, testBy: '123',
+    },
+    { triage: '', intro: 'Trying it out' },
+  );
+  const posted = send.mock.calls[0][0] as { content: string; embeds: { toJSON: () => { title: string; fields: { name: string; value: string }[] } }[] };
+  expect(posted.content).toBe('<@&team>');
+  // Same title, so the intake is still found again.
+  expect(posted.embeds[0].toJSON()).toMatchObject({ title: 'Webchat request', fields: [{ name: '🧪 TEST: not a real guest', value: expect.stringContaining('<@123>') }, { name: 'Replies go to webchat' }] });
+  expect(meta.send).toHaveBeenCalledWith(expect.objectContaining({ content: '<@&team>', allowedMentions: { parse: [], roles: ['team'] } }));
+  const announcement = meta.send.mock.calls[0][0] as never as { embeds: { toJSON: () => { description: string } }[] };
+  expect(announcement.embeds[0].toJSON().description).toMatch(/^🧪 \*\*TEST\*\* webchat request: <#test-thread>\. <@123> sent this/);
+});
+
 it.each([
   [300, '2026-12-09 20:30 (UTC-05:00; browser-reported)'],
   [-345, '2026-12-10 07:15 (UTC+05:45; browser-reported)'],
