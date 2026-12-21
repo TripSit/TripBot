@@ -13,6 +13,7 @@ const h = vi.hoisted(() => {
     guestControl: vi.fn(),
     guestBan: vi.fn(),
     guestPause: vi.fn(),
+    guestAttention: vi.fn(),
     applicationApprove: vi.fn(),
     tripsitmeButton: vi.fn(),
     tripsitmeOwned: vi.fn(),
@@ -45,7 +46,12 @@ const h = vi.hoisted(() => {
   };
 });
 
-vi.mock('../../utils/webchatControls', () => ({ default: h.guestControl, guestBanButton: h.guestBan, guestPauseButton: h.guestPause }));
+vi.mock('../../utils/webchatControls', () => ({
+  default: h.guestControl,
+  guestBanButton: h.guestBan,
+  guestPauseButton: h.guestPause,
+  guestAttentionButton: h.guestAttention,
+}));
 vi.mock('../../utils/context', () => ({ default: h.context }));
 vi.mock('../../utils/application', () => ({ applicationApprove: h.applicationApprove, applicationStart: vi.fn(), applicationReject: vi.fn() }));
 vi.mock('../../utils/tripsitme', () => ({
@@ -310,4 +316,15 @@ it('opens the pause form straight away too', async () => {
   expect(h.guestPause).toHaveBeenCalledWith(interaction);
   expect(h.guestBan).not.toHaveBeenCalled();
   expect(h.guestControl).not.toHaveBeenCalled();
+});
+
+it('routes guest attention requests to the attention handler without acknowledging first', async () => {
+  const interaction = click('webchatAttention~web:11111111-1111-4111-8111-111111111111');
+  await buttonClick(interaction as never, {} as never);
+  expect(h.guestAttention).toHaveBeenCalledExactlyOnceWith(interaction);
+  expect(h.guestBan).not.toHaveBeenCalled();
+  expect(h.guestPause).not.toHaveBeenCalled();
+  expect(h.guestControl).not.toHaveBeenCalled();
+  expect(interaction.deferUpdate).not.toHaveBeenCalled();
+  expect(interaction.reply).not.toHaveBeenCalled();
 });
