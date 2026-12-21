@@ -227,7 +227,7 @@ export default async function guestHelperButton(interaction: ButtonInteraction):
       await interaction.editReply(UNAVAILABLE); return;
     }
     const session = await db.webchat_sessions.findUnique({ where: { id: sessionId } });
-    if (!session || session.guild_id !== interaction.guildId) { await interaction.editReply(UNAVAILABLE); return; }
+    if (session?.guild_id !== interaction.guildId) { await interaction.editReply(UNAVAILABLE); return; }
     const { guild } = interaction;
     const config = await getOrCreateGuild(interaction.guildId);
     const coordinationId = config.channel_tripsitmeta;

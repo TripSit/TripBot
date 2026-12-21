@@ -83,7 +83,7 @@ export async function canRestartGuestSession(secret: string): Promise<boolean> {
   }
   if (!previous.ready_at || !previous.ticket_id) return false;
   const ticket = await db.user_tickets.findUnique({ where: { id: previous.ticket_id } });
-  return Boolean(ticket && ticket.user_id === previous.user_id && ticket.type === 'TRIPSIT'
+  return Boolean(ticket?.user_id === previous.user_id && ticket.type === 'TRIPSIT'
     && (['ARCHIVED', 'CLOSED'].includes(ticket.status) || (!ENDED.has(ticket.status) && ticket.archived_at <= new Date())));
 }
 
@@ -135,7 +135,7 @@ export async function guestTicket(session: GuestSession, writable = false) {
     throw new WebchatError(401, 'This chat session has expired.');
   }
   const ticket = current.ticket_id ? await db.user_tickets.findUnique({ where: { id: current.ticket_id } }) : null;
-  if (!ticket || ticket.user_id !== current.user_id || ticket.type !== 'TRIPSIT') throw new WebchatError(409, 'Your chat is not ready.');
+  if (ticket?.user_id !== current.user_id || ticket.type !== 'TRIPSIT') throw new WebchatError(409, 'Your chat is not ready.');
   if (writable && (!current.ready_at || ENDED.has(ticket.status) || ticket.archived_at <= new Date())) {
     throw new WebchatError(409, 'This conversation is closed.');
   }
@@ -556,7 +556,7 @@ export async function guestMedia(session: GuestSession, messageId: string, index
   if (!message || message.system || isGuestSetup(message, session)) throw notFound;
   const source = messageMedia(message)[index];
   const url = source && URL.canParse(source.url) ? new URL(source.url) : null;
-  if (!url || url.protocol !== 'https:' || !MEDIA_HOST.test(url.hostname)) throw notFound;
+  if (url?.protocol !== 'https:' || !MEDIA_HOST.test(url.hostname)) throw notFound;
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) }).catch(() => null);
   if (!response?.ok || !response.body) throw new WebchatError(502, 'This image couldn’t be loaded.');
   const type = mediaType(response.headers.get('content-type'));
