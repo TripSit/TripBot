@@ -1,5 +1,4 @@
 import express, { Response, NextFunction } from 'express';
-import { PermissionFlagsBits } from 'discord.js';
 import RateLimit from 'express-rate-limit';
 import keycloakAuth, { AuthenticatedRequest } from '../../middlewares/keycloakAuth';
 import { decideStaffAppeal, listStaffAppeals, StaffAppealError } from './staff.queries';
@@ -22,8 +21,9 @@ async function requireAppealStaff(req: AuthenticatedRequest, res: Response, next
   try {
     const guild = await discordClient.guilds.fetch(requireGuildId());
     const member = await guild.members.fetch({ user: discordId, force: true });
-    if (!member.permissions.has(PermissionFlagsBits.BanMembers)) {
-      res.status(403).json({ error: 'Ban Members permission is required to review appeals' });
+    // The bot makes the unban itself, so reviewers need the Moderator role rather than Ban Members.
+    if (!member.roles.cache.has(env.ROLE_MODERATOR)) {
+      res.status(403).json({ error: 'The Moderator role is required to review appeals' });
       return;
     }
     res.locals.staffGuild = guild;
