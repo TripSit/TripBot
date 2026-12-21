@@ -4,7 +4,7 @@ import {
 } from 'discord.js';
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
-import { donatePage } from '../global/d.help';
+import { helpPage } from '../global/d.help';
 
 const F = f(__filename);
 
@@ -19,7 +19,7 @@ export const dDonate: SlashCommand = {
     log.info(F, await commandContext(interaction));
     const ephemeral = interaction.options.getBoolean('ephemeral') ? MessageFlags.Ephemeral : undefined;
     await interaction.deferReply({ flags: ephemeral });
-    await interaction.editReply(await donatePage());
+    await interaction.editReply(await helpPage('Support', interaction));
     return true;
   },
 };
