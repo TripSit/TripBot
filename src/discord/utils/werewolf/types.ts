@@ -9,6 +9,7 @@ export const WerewolfButtonId = {
   PEEK: 'werewolfPeek',
   PROTECT: 'werewolfProtect',
   REVENGE: 'werewolfRevenge',
+  ROLE: 'werewolfRole',
 };
 
 export const WerewolfSelectMenuId = {

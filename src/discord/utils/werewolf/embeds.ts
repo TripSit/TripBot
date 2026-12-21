@@ -4,6 +4,7 @@ import {
 import { stripIndents } from 'common-tags';
 import { werewolf_role, werewolf_team } from '@db/tripbot';
 import { WerewolfGameWithPlayers } from '../../../global/utils/werewolf/types';
+import { werewolfRoleDef, werewolfRoleRegistry } from '../../../global/utils/werewolf/roles';
 
 function displayName(guild: Guild, discordId: string): string {
   return guild.members.cache.get(discordId)?.displayName ?? discordId;
@@ -36,20 +37,53 @@ export function lobbyEmbed(game: WerewolfGameWithPlayers, guild: Guild, required
     `);
 }
 
+function roleLine(def: (typeof werewolfRoleRegistry)[number]): string {
+  const gate = def.role === 'VILLAGER' ? '' : ` (${def.minPlayers}+ players)`;
+  return `* **${def.label}**${gate}: ${def.description}`;
+}
+
 export function howEmbed(): EmbedBuilder {
+  const intro = stripIndents`
+    The werewolf game is a game of deception and deduction.
+    Secret wolves hide among the town. The game is played in rounds, and each round has a night phase and a day phase.
+
+    During the night, the wolves pick someone to kill, and the game channel goes quiet.
+    During the day, the town discusses and then votes on who to hang.
+
+    The town wins when every wolf is dead. The wolves win once they match the town in number.
+    Press **My Role** any time to see your role. Roles in this game:
+  `;
+
+  // Roles are listed from the registry so this can't drift from what the game actually deals.
   return new EmbedBuilder()
     .setTitle('Werewolf')
     .setColor(Colors.Blurple)
-    .setDescription(stripIndents`
-      The werewolf game is a game of deception and deduction.
-      The goal of the game is for the town to kill all the wolves, and for the wolves to kill all the town.
-      The game is played in rounds, and each round has a night phase and a day phase.
+    .setDescription([intro, ...werewolfRoleRegistry.map(roleLine)].join('\n'));
+}
 
-      During the night phase, the wolves decide who to kill.
-      During the day phase, the town discusses and then votes on who to hang.
+export function roleEmbed(game: WerewolfGameWithPlayers, guild: Guild, discordId: string): EmbedBuilder {
+  const me = game.werewolf_players.find(p => p.discord_id === discordId);
+  if (!me) {
+    return new EmbedBuilder()
+      .setTitle('Werewolf')
+      .setColor(Colors.Blurple)
+      .setDescription("You aren't playing in this game.");
+  }
 
-      The game ends when either all the wolves are dead, or all the town is dead.
-    `);
+  const def = werewolfRoleDef(me.role);
+  const sections = [def.description];
+  if (me.team === 'WOLVES') {
+    const pack = sortedNames(guild, game.werewolf_players
+      .filter(p => p.team === 'WOLVES' && p.is_alive && p.discord_id !== discordId)
+      .map(p => p.discord_id));
+    if (pack.length > 0) sections.push(`Your fellow wolves:\n* ${pack.join('\n* ')}`);
+  }
+  if (!me.is_alive) sections.push("You're dead, so you can watch but no longer act or vote.");
+
+  return new EmbedBuilder()
+    .setTitle(`You are the ${def.label}`)
+    .setColor(me.team === 'WOLVES' ? Colors.DarkRed : Colors.Blurple)
+    .setDescription(sections.join('\n\n'));
 }
 
 export function hunterRevengeEmbed(guild: Guild, hunterDiscordId: string): EmbedBuilder {
@@ -155,11 +189,12 @@ export function eveningEmbed(
   suspectRole: werewolf_role | null,
   suspectDiary: string[],
 ): EmbedBuilder {
+  const reveal = suspectRole === 'WOLF' ? 'They were a wolf!' : 'They were not a wolf.';
   const suspectLine = suspectDiscordId
     ? stripIndents`
       The town solemnly takes ${displayName(guild, suspectDiscordId)} to the gallows.
 
-      ${suspectRole === 'WOLF' ? 'They were a wolf!' : 'They were not a wolf.'}
+      ${reveal}
     `
     : 'No agreement was reached - no one is hung today.';
 
@@ -184,13 +219,15 @@ export function eveningEmbed(
 
 export function endEmbed(
   guild: Guild,
-  winningTeam: werewolf_team,
+  // Null when the game was called off for going too long without a death.
+  winningTeam: werewolf_team | null,
   players: WerewolfGameWithPlayers['werewolf_players'],
   // Set when the game ends immediately off a night kill, skipping the morning reveal entirely -
   // this keeps that context (who died, their diary) from being lost.
   finalVictim?: { discordId: string; diary: string[] },
 ): EmbedBuilder {
   const winners = sortedNames(guild, players.filter(p => p.team === winningTeam).map(p => p.discord_id));
+  const wolves = sortedNames(guild, players.filter(p => p.team === 'WOLVES').map(p => p.discord_id));
 
   // Built as separate sections joined with a blank line, rather than one big template, so the
   // gap between each part (victim/diary, result, winners) is never at the mercy of exactly how
@@ -205,8 +242,13 @@ export function endEmbed(
     sections.push(victimSection);
   }
 
-  sections.push(`The game has ended! ${winningTeam === 'WOLVES' ? 'The wolves win!' : 'The town wins!'}`);
-  sections.push(`Winning team:\n* ${winners.join('\n* ')}`);
+  if (winningTeam) {
+    sections.push(`The game has ended! ${winningTeam === 'WOLVES' ? 'The wolves win!' : 'The town wins!'}`);
+    sections.push(`Winning team:\n* ${winners.join('\n* ')}`);
+  } else {
+    sections.push('Nobody has died in a while, so the game has been called off. Nobody wins.');
+    sections.push(`The wolves were:\n* ${wolves.join('\n* ')}`);
+  }
   sections.push('Run `/werewolf` again to start a new game.');
 
   return new EmbedBuilder()

@@ -23,6 +23,7 @@ beforeEach(() => {
   dbMock.appeals.findMany.mockResolvedValue([]);
   dbMock.best_of.findMany.mockResolvedValue([]);
   dbMock.team_document_acceptances.count.mockResolvedValue(0);
+  dbMock.werewolf_players.count.mockResolvedValue(0);
   dbMock.$transaction.mockImplementation(async callback => {
     if (typeof callback !== 'function') throw new Error('Expected an interactive transaction');
     return callback(dbMock);
@@ -226,6 +227,25 @@ describe('privacy delete', () => {
     expect(dbMock.team_document_acceptances.count).toHaveBeenCalledWith({ where: { discord_id: '1' } });
     expect(dbMock.team_document_acceptances.deleteMany).toHaveBeenCalledWith({ where: { discord_id: '1' } });
     expect(out).toContain('I deleted 2 team document acceptance records.');
+  });
+
+  it('reports a Werewolf seat on get and removes every werewolf record on delete', async () => {
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.werewolf_players.count.mockResolvedValue(1);
+    expect(await privacy('get', '1')).toContain('You are a player in 1 Werewolf lobby or game.');
+
+    seed({ id: 'u', discord_id: '1' });
+    const out = await privacy('delete', '1');
+    expect(dbMock.werewolf_players.count).toHaveBeenCalledWith({ where: { discord_id: '1' } });
+    expect(dbMock.werewolf_diary_entries.deleteMany).toHaveBeenCalledWith({ where: { discord_id: '1' } });
+    expect(dbMock.werewolf_votes.deleteMany).toHaveBeenCalledWith({
+      where: { OR: [{ voter_id: '1' }, { target_id: '1' }] },
+    });
+    expect(dbMock.werewolf_night_actions.deleteMany).toHaveBeenCalledWith({
+      where: { OR: [{ actor_id: '1' }, { target_id: '1' }] },
+    });
+    expect(dbMock.werewolf_players.deleteMany).toHaveBeenCalledWith({ where: { discord_id: '1' } });
+    expect(out).toContain('I removed you from 1 Werewolf lobby or game');
   });
 
   it('omits record summaries when there were none', async () => {

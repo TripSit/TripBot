@@ -1,7 +1,8 @@
 import {
-  ButtonInteraction, InteractionEditReplyOptions, MessageFlags, ModalSubmitInteraction,
+  ButtonInteraction, Guild, InteractionContextType, MessageFlags, ModalSubmitInteraction,
   SlashCommandBuilder, StringSelectMenuInteraction,
 } from 'discord.js';
+import { werewolf_players, werewolf_role } from '@db/tripbot';
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
 import {
@@ -13,6 +14,7 @@ import {
   gameGetById,
   gameSetMessageId,
   gameStart,
+  getNightActionTarget,
   playerJoin,
   playerLeave,
   protectTarget,
@@ -20,6 +22,7 @@ import {
   seerPeek,
   werewolfRequiredPlayers,
 } from '../../../global/commands/g.werewolf';
+import { WerewolfGameWithPlayers } from '../../../global/utils/werewolf/types';
 import {
   advanceToEnd,
   diaryModal,
@@ -29,34 +32,84 @@ import {
   protectSelectMenu,
   renderLobby,
   renderNightPhase,
+  roleEmbed,
   WerewolfModalId,
   WerewolfSelectMenuId,
+  werewolfMaxPlayers,
 } from '../../utils/werewolf';
 
 const F = f(__filename);
 
-export async function werewolfJoin(interaction: ButtonInteraction): Promise<InteractionEditReplyOptions> {
-  log.debug(F, 'werewolfJoin');
-  if (!interaction.guild) return { content: 'This can only be used in a server.' };
+const notAValidTarget = 'That player is no longer a valid target.';
 
-  const game = await gameGet(interaction.guild.id);
-  if (!game || game.phase !== 'LOBBY') return { content: 'There is no open lobby to join right now.' };
+type Answerable = ButtonInteraction | StringSelectMenuInteraction;
 
-  await playerJoin(game.id, interaction.user.id);
-  const updated = await gameGetById(game.id);
-  return renderLobby(updated, interaction.guild);
+async function replyPrivately(interaction: Answerable, content: string): Promise<void> {
+  await interaction.reply({ content, flags: MessageFlags.Ephemeral });
 }
 
-export async function werewolfLeave(interaction: ButtonInteraction): Promise<InteractionEditReplyOptions> {
+function livingPlayer(game: WerewolfGameWithPlayers, discordId: string): werewolf_players | undefined {
+  return game.werewolf_players.find(p => p.discord_id === discordId && p.is_alive);
+}
+
+// The living player with this role, if the person interacting is one.
+function livingActor(
+  game: WerewolfGameWithPlayers,
+  discordId: string,
+  role: werewolf_role,
+): werewolf_players | undefined {
+  const player = livingPlayer(game, discordId);
+  return player?.role === role ? player : undefined;
+}
+
+function displayName(guild: Guild, discordId: string): string {
+  return guild.members.cache.get(discordId)?.displayName ?? discordId;
+}
+
+function teamLabel(team: string | undefined): string {
+  return team === 'WOLVES' ? 'Wolves' : 'Town';
+}
+
+// Join and Leave answer problems privately, rather than writing them over the shared lobby message.
+async function openLobby(interaction: ButtonInteraction, guild: Guild, verb: string) {
+  const game = await gameGet(guild.id);
+  if (game?.phase !== 'LOBBY') {
+    await replyPrivately(interaction, `There is no open lobby to ${verb} right now.`);
+    return null;
+  }
+  return game;
+}
+
+export async function werewolfJoin(interaction: ButtonInteraction): Promise<void> {
+  log.debug(F, 'werewolfJoin');
+  const { guild } = interaction;
+  if (!guild) return;
+
+  const game = await openLobby(interaction, guild, 'join');
+  if (!game) return;
+
+  const alreadyIn = game.werewolf_players.some(p => p.discord_id === interaction.user.id);
+  if (!alreadyIn && game.werewolf_players.length >= werewolfMaxPlayers) {
+    await replyPrivately(interaction, `The lobby is full - a game can have at most ${werewolfMaxPlayers} players.`);
+    return;
+  }
+
+  await interaction.deferUpdate();
+  await playerJoin(game.id, interaction.user.id);
+  await interaction.editReply(renderLobby(await gameGetById(game.id), guild));
+}
+
+export async function werewolfLeave(interaction: ButtonInteraction): Promise<void> {
   log.debug(F, 'werewolfLeave');
-  if (!interaction.guild) return { content: 'This can only be used in a server.' };
+  const { guild } = interaction;
+  if (!guild) return;
 
-  const game = await gameGet(interaction.guild.id);
-  if (!game || game.phase !== 'LOBBY') return { content: 'There is no open lobby to leave right now.' };
+  const game = await openLobby(interaction, guild, 'leave');
+  if (!game) return;
 
+  await interaction.deferUpdate();
   await playerLeave(game.id, interaction.user.id);
-  const updated = await gameGetById(game.id);
-  return renderLobby(updated, interaction.guild);
+  await interaction.editReply(renderLobby(await gameGetById(game.id), guild));
 }
 
 export async function werewolfHow(interaction: ButtonInteraction): Promise<void> {
@@ -64,18 +117,38 @@ export async function werewolfHow(interaction: ButtonInteraction): Promise<void>
   await interaction.reply({ embeds: [howEmbed()], flags: MessageFlags.Ephemeral });
 }
 
+export async function werewolfRole(interaction: ButtonInteraction): Promise<void> {
+  log.debug(F, 'werewolfRole');
+  const { guild } = interaction;
+  if (!guild) return;
+
+  const game = await gameGet(guild.id);
+  if (!game || game.phase === 'LOBBY') {
+    await replyPrivately(interaction, 'Roles are dealt when the game starts.');
+    return;
+  }
+
+  await interaction.reply({ embeds: [roleEmbed(game, guild, interaction.user.id)], flags: MessageFlags.Ephemeral });
+}
+
 export async function werewolfStart(interaction: ButtonInteraction): Promise<void> {
   log.debug(F, 'werewolfStart');
+  const { guild } = interaction;
+  if (!guild) return;
+
+  const game = await openLobby(interaction, guild, 'start');
+  if (!game) return;
+  if (game.werewolf_players.length < werewolfRequiredPlayers) {
+    await replyPrivately(interaction, `You need at least ${werewolfRequiredPlayers} players to start the game.`);
+    return;
+  }
+
   await interaction.deferUpdate();
-  if (!interaction.guild) return;
+  // Null when a second click got there first; that click is already rendering the night.
+  if (!await gameStart(game.id)) return;
 
-  const game = await gameGet(interaction.guild.id);
-  if (!game || game.phase !== 'LOBBY') return;
-  if (game.werewolf_players.length < werewolfRequiredPlayers) return;
-
-  await gameStart(game.id);
   try {
-    await renderNightPhase(game.id, interaction.guild);
+    await renderNightPhase(game.id, guild);
   } catch (err) {
     log.error(F, `Failed to render the night phase for werewolf game ${game.id}: ${err}`);
     await interaction.followUp({
@@ -93,19 +166,25 @@ export async function werewolfKill(interaction: ButtonInteraction): Promise<void
   const targetId = interaction.customId.split('~')[1];
 
   const game = await gameGet(interaction.guild.id);
-  if (!game || game.phase !== 'NIGHT') {
-    await interaction.reply({ content: 'Voting is not currently open.', flags: MessageFlags.Ephemeral });
+  if (game?.phase !== 'NIGHT') {
+    await replyPrivately(interaction, 'Voting is not currently open.');
     return;
   }
 
-  const voter = game.werewolf_players.find(p => p.discord_id === interaction.user.id);
-  if (!voter || voter.team !== 'WOLVES' || !voter.is_alive) {
-    await interaction.reply({ content: 'Only living wolves can vote to kill.', flags: MessageFlags.Ephemeral });
+  const voter = livingPlayer(game, interaction.user.id);
+  if (voter?.team !== 'WOLVES') {
+    await replyPrivately(interaction, 'Only living wolves can vote to kill.');
+    return;
+  }
+
+  const target = livingPlayer(game, targetId);
+  if (!target || target.team === 'WOLVES') {
+    await replyPrivately(interaction, notAValidTarget);
     return;
   }
 
   await castVote(game.id, game.day, 'NIGHT', interaction.user.id, targetId);
-  await interaction.reply({ content: 'Your vote has been recorded.', flags: MessageFlags.Ephemeral });
+  await replyPrivately(interaction, 'Your vote has been recorded.');
 }
 
 export async function werewolfHang(interaction: ButtonInteraction): Promise<void> {
@@ -114,19 +193,23 @@ export async function werewolfHang(interaction: ButtonInteraction): Promise<void
   const targetId = interaction.customId.split('~')[1];
 
   const game = await gameGet(interaction.guild.id);
-  if (!game || game.phase !== 'AFTERNOON') {
-    await interaction.reply({ content: 'Voting is not currently open.', flags: MessageFlags.Ephemeral });
+  if (game?.phase !== 'AFTERNOON') {
+    await replyPrivately(interaction, 'Voting is not currently open.');
     return;
   }
 
-  const voter = game.werewolf_players.find(p => p.discord_id === interaction.user.id);
-  if (!voter || !voter.is_alive) {
-    await interaction.reply({ content: 'Only living players can vote.', flags: MessageFlags.Ephemeral });
+  if (!livingPlayer(game, interaction.user.id)) {
+    await replyPrivately(interaction, 'Only living players can vote.');
+    return;
+  }
+
+  if (!livingPlayer(game, targetId)) {
+    await replyPrivately(interaction, notAValidTarget);
     return;
   }
 
   await castVote(game.id, game.day, 'AFTERNOON', interaction.user.id, targetId);
-  await interaction.reply({ content: 'Your vote has been recorded.', flags: MessageFlags.Ephemeral });
+  await replyPrivately(interaction, 'Your vote has been recorded.');
 }
 
 export async function werewolfPeek(interaction: ButtonInteraction): Promise<void> {
@@ -135,23 +218,33 @@ export async function werewolfPeek(interaction: ButtonInteraction): Promise<void
   const { guild } = interaction;
 
   const game = await gameGet(guild.id);
-  if (!game || game.phase !== 'NIGHT') {
-    await interaction.reply({ content: 'Peeking is only available at night.', flags: MessageFlags.Ephemeral });
+  if (game?.phase !== 'NIGHT') {
+    await replyPrivately(interaction, 'Peeking is only available at night.');
     return;
   }
 
-  const seer = game.werewolf_players.find(p => p.discord_id === interaction.user.id);
-  if (!seer || seer.role !== 'SEER' || !seer.is_alive) {
-    await interaction.reply({ content: 'Only the living Seer can do that.', flags: MessageFlags.Ephemeral });
+  if (!livingActor(game, interaction.user.id, 'SEER')) {
+    await replyPrivately(interaction, 'Only the living Seer can do that.');
+    return;
+  }
+
+  // One peek a night: repeat tonight's answer instead of offering another.
+  const peekedId = await getNightActionTarget(game.id, game.day, 'PEEK', interaction.user.id);
+  if (peekedId) {
+    const peeked = game.werewolf_players.find(p => p.discord_id === peekedId);
+    await replyPrivately(
+      interaction,
+      `You've already peeked tonight: ${displayName(guild, peekedId)} is on the **${teamLabel(peeked?.team)}** team.`,
+    );
     return;
   }
 
   const targets = game.werewolf_players
     .filter(p => p.is_alive && p.discord_id !== interaction.user.id)
-    .map(p => ({ discordId: p.discord_id, label: guild.members.cache.get(p.discord_id)?.displayName ?? p.discord_id }));
+    .map(p => ({ discordId: p.discord_id, label: displayName(guild, p.discord_id) }));
 
   if (targets.length === 0) {
-    await interaction.reply({ content: 'There is no one left to peek at.', flags: MessageFlags.Ephemeral });
+    await replyPrivately(interaction, 'There is no one left to peek at.');
     return;
   }
 
@@ -167,17 +260,20 @@ export async function werewolfPeekSelect(interaction: StringSelectMenuInteractio
   if (!interaction.guild) return;
 
   const game = await gameGet(interaction.guild.id);
-  if (!game || game.phase !== 'NIGHT') {
+  if (game?.phase !== 'NIGHT' || !livingActor(game, interaction.user.id, 'SEER')) {
     await interaction.update({ content: 'Peeking is no longer available.', components: [] });
     return;
   }
 
   const targetId = interaction.values[0];
   const team = await seerPeek(game.id, game.day, interaction.user.id, targetId);
-  const targetName = interaction.guild.members.cache.get(targetId)?.displayName ?? targetId;
+  if (!team) {
+    await interaction.update({ content: "You've already used your peek tonight.", components: [] });
+    return;
+  }
 
   await interaction.update({
-    content: `🔮 ${targetName} is on the **${team === 'WOLVES' ? 'Wolves' : 'Town'}** team.`,
+    content: `🔮 ${displayName(interaction.guild, targetId)} is on the **${teamLabel(team)}** team.`,
     components: [],
   });
 }
@@ -188,20 +284,19 @@ export async function werewolfProtect(interaction: ButtonInteraction): Promise<v
   const { guild } = interaction;
 
   const game = await gameGet(guild.id);
-  if (!game || game.phase !== 'NIGHT') {
-    await interaction.reply({ content: 'Protecting is only available at night.', flags: MessageFlags.Ephemeral });
+  if (game?.phase !== 'NIGHT') {
+    await replyPrivately(interaction, 'Protecting is only available at night.');
     return;
   }
 
-  const doctor = game.werewolf_players.find(p => p.discord_id === interaction.user.id);
-  if (!doctor || doctor.role !== 'DOCTOR' || !doctor.is_alive) {
-    await interaction.reply({ content: 'Only the living Doctor can do that.', flags: MessageFlags.Ephemeral });
+  if (!livingActor(game, interaction.user.id, 'DOCTOR')) {
+    await replyPrivately(interaction, 'Only the living Doctor can do that.');
     return;
   }
 
   const targets = game.werewolf_players
     .filter(p => p.is_alive)
-    .map(p => ({ discordId: p.discord_id, label: guild.members.cache.get(p.discord_id)?.displayName ?? p.discord_id }));
+    .map(p => ({ discordId: p.discord_id, label: displayName(guild, p.discord_id) }));
 
   await interaction.reply({
     content: 'Who would you like to protect tonight?',
@@ -215,17 +310,20 @@ export async function werewolfProtectSelect(interaction: StringSelectMenuInterac
   if (!interaction.guild) return;
 
   const game = await gameGet(interaction.guild.id);
-  if (!game || game.phase !== 'NIGHT') {
+  if (game?.phase !== 'NIGHT' || !livingActor(game, interaction.user.id, 'DOCTOR')) {
     await interaction.update({ content: 'Protecting is no longer available.', components: [] });
     return;
   }
 
   const targetId = interaction.values[0];
-  await protectTarget(game.id, game.day, interaction.user.id, targetId);
-  const targetName = interaction.guild.members.cache.get(targetId)?.displayName ?? targetId;
+  if (!livingPlayer(game, targetId)) {
+    await interaction.update({ content: notAValidTarget, components: [] });
+    return;
+  }
 
+  await protectTarget(game.id, game.day, interaction.user.id, targetId);
   await interaction.update({
-    content: `💉 You will protect ${targetName} tonight.`,
+    content: `💉 You will protect ${displayName(interaction.guild, targetId)} tonight.`,
     components: [],
   });
 }
@@ -237,13 +335,13 @@ export async function werewolfRevenge(interaction: ButtonInteraction): Promise<v
   const [, hunterDiscordId, targetId] = interaction.customId.split('~');
 
   if (interaction.user.id !== hunterDiscordId) {
-    await interaction.reply({ content: 'Only the Hunter who died can use this.', flags: MessageFlags.Ephemeral });
+    await replyPrivately(interaction, 'Only the Hunter who died can use this.');
     return;
   }
 
   const game = await gameGet(guild.id);
   if (!game) {
-    await interaction.reply({ content: 'This game has already ended.', flags: MessageFlags.Ephemeral });
+    await replyPrivately(interaction, 'This game has already ended.');
     return;
   }
 
@@ -252,15 +350,15 @@ export async function werewolfRevenge(interaction: ButtonInteraction): Promise<v
   const resolved = await resolveHunterRevenge(game.id, game.day, hunterDiscordId, targetId);
   if (!resolved) {
     await interaction.followUp({
-      content: "That revenge kill couldn't be resolved - it may already have been used.",
+      content: "That revenge kill couldn't be resolved - it may already have been used, or that player is "
+        + 'already dead.',
       flags: MessageFlags.Ephemeral,
     }).catch(() => null);
     return;
   }
 
-  const targetName = guild.members.cache.get(targetId)?.displayName ?? targetId;
   await interaction.editReply({
-    content: `🏹 With their dying breath, the Hunter took ${targetName} down with them!`,
+    content: `🏹 With their dying breath, the Hunter took ${displayName(guild, targetId)} down with them!`,
     embeds: [],
     components: [],
   });
@@ -277,8 +375,14 @@ export async function werewolfDiary(interaction: ButtonInteraction): Promise<voi
   if (!interaction.guild) return;
 
   const game = await gameGet(interaction.guild.id);
-  if (!game || game.phase !== 'NIGHT') {
-    await interaction.reply({ content: 'The diary is only available at night.', flags: MessageFlags.Ephemeral });
+  if (game?.phase !== 'NIGHT') {
+    await replyPrivately(interaction, 'The diary is only available at night.');
+    return;
+  }
+
+  // Diaries are read out when their writer dies, so only someone who can still die writes one.
+  if (!livingPlayer(game, interaction.user.id)) {
+    await replyPrivately(interaction, 'Only living players can write in a diary.');
     return;
   }
 
@@ -306,7 +410,10 @@ export async function werewolfDiary(interaction: ButtonInteraction): Promise<voi
 }
 
 const werewolfButtonHandlers: Record<string, (interaction: ButtonInteraction) => Promise<void>> = {
+  werewolfJoin,
+  werewolfLeave,
   werewolfHow,
+  werewolfRole,
   werewolfDiary,
   werewolfStart,
   werewolfKill,
@@ -314,14 +421,6 @@ const werewolfButtonHandlers: Record<string, (interaction: ButtonInteraction) =>
   werewolfPeek,
   werewolfProtect,
   werewolfRevenge,
-  werewolfJoin: async interaction => {
-    await interaction.deferUpdate();
-    await interaction.editReply(await werewolfJoin(interaction));
-  },
-  werewolfLeave: async interaction => {
-    await interaction.deferUpdate();
-    await interaction.editReply(await werewolfLeave(interaction));
-  },
 };
 
 // Single entry point for every werewolf button; the action is the custom id up to the first '~'.
@@ -341,17 +440,39 @@ export async function werewolfSelect(interaction: StringSelectMenuInteraction): 
   else if (menuId === WerewolfSelectMenuId.PROTECT_SELECT) await werewolfProtectSelect(interaction);
 }
 
+// No `ephemeral` option: the lobby has to be public for anyone to see it and press Join, and the game
+// later edits that message by id from the channel, which an ephemeral reply can't support.
 export const werewolf: SlashCommand = {
   data: new SlashCommandBuilder()
     .setName('werewolf')
-    .setDescription('Werewolf game!'),
+    .setDescription('Werewolf game!')
+    .setContexts(InteractionContextType.Guild),
   async execute(interaction) {
     log.info(F, await commandContext(interaction));
-    await interaction.deferReply();
     if (!interaction.guild || !interaction.channel) {
-      await interaction.editReply({ content: 'This command must be used in a server text channel.' });
+      await interaction.reply({
+        content: 'This command must be used in a server text channel.',
+        flags: MessageFlags.Ephemeral,
+      });
       return false;
     }
+
+    // The game locks and unlocks @everyone's permission to talk in the channel it runs in, then clears
+    // that overwrite when it ends. Anywhere but the dedicated game channel that would mute a real channel
+    // at night and could open a read-only one up for good, so the game only runs where it's configured.
+    if (!env.CHANNEL_WOLFGAME || !env.CHANNEL_WOLFDEN) {
+      await interaction.reply({ content: "Werewolf isn't set up on this server yet.", flags: MessageFlags.Ephemeral });
+      return false;
+    }
+    if (interaction.channelId !== env.CHANNEL_WOLFGAME) {
+      await interaction.reply({
+        content: `Werewolf can only be played in <#${env.CHANNEL_WOLFGAME}>.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return false;
+    }
+
+    await interaction.deferReply();
 
     let game = await gameGet(interaction.guild.id);
     if (!game) {
@@ -363,7 +484,7 @@ export const werewolf: SlashCommand = {
       game = await gameGet(interaction.guild.id);
     }
 
-    if (!game || game.phase !== 'LOBBY') {
+    if (game?.phase !== 'LOBBY') {
       await interaction.editReply({ content: 'A game is already in progress!' });
       return false;
     }

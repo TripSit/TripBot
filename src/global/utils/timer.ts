@@ -1025,7 +1025,6 @@ async function runTimer() {
 
   const timers = [
     { callback: checkReminders, interval: env.NODE_ENV === 'production' ? seconds10 : seconds5 },
-    { callback: checkWerewolfPhase, interval: env.NODE_ENV === 'production' ? seconds10 : seconds5 },
     { callback: checkTickets, interval: env.NODE_ENV === 'production' ? seconds60 : seconds10 },
     { callback: checkMindsets, interval: env.NODE_ENV === 'production' ? seconds60 : seconds5 },
     { callback: checkRss, interval: env.NODE_ENV === 'production' ? seconds30 : seconds5 },
@@ -1043,6 +1042,7 @@ async function runTimer() {
     { callback: oncePerUtcDay(checkBirthdays), interval: hours1 },
     // Polled hourly and run at the first poll of each UTC day, so restarts cannot keep postponing it
     { callback: oncePerUtcDay(enforceRetention, null), interval: hours1 },
+    { callback: checkWerewolfPhase, interval: env.NODE_ENV === 'production' ? seconds10 : seconds5 },
   ];
 
   timers.forEach(timer => {

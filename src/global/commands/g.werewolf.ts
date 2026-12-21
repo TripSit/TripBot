@@ -97,7 +97,19 @@ export function assignRoles(playerIds: string[]): { discord_id: string; role: we
   return assignments;
 }
 
-export async function gameStart(gameId: string): Promise<werewolf_players[]> {
+// Returns null when the game had already left the lobby. The phase change is claimed first, as a
+// conditional update, so a double-clicked Start can't assign roles or open the night twice.
+export async function gameStart(gameId: string): Promise<werewolf_players[] | null> {
+  const claimed = await db.werewolf_games.updateMany({
+    where: { id: gameId, phase: 'LOBBY' },
+    data: {
+      phase: 'NIGHT',
+      day: 1,
+      phase_end_time: DateTime.now().plus({ seconds: werewolfPhaseLengthSeconds }).toJSDate(),
+    },
+  });
+  if (claimed.count === 0) return null;
+
   const game = await gameGetById(gameId);
   const assignments = assignRoles(game.werewolf_players.map(p => p.discord_id));
 
@@ -105,15 +117,6 @@ export async function gameStart(gameId: string): Promise<werewolf_players[]> {
     where: { game_id_discord_id: { game_id: gameId, discord_id: a.discord_id } },
     data: { role: a.role, team: a.team },
   })));
-
-  await db.werewolf_games.update({
-    where: { id: gameId },
-    data: {
-      phase: 'NIGHT',
-      day: 1,
-      phase_end_time: DateTime.now().plus({ seconds: werewolfPhaseLengthSeconds }).toJSDate(),
-    },
-  });
 
   return db.werewolf_players.findMany({ where: { game_id: gameId } });
 }
@@ -156,8 +159,8 @@ export async function tallyVotes(gameId: string, day: number, phase: werewolf_ph
   return votes[0].targetId;
 }
 
-// Seer's peek and Doctor's protect both upsert here - one action per actor per night. Hunter's
-// revenge also writes here (naturally at-most-once, since `day` pins it to the single day they died).
+// The Doctor's protect upserts here: one action per actor per night, and re-choosing changes the
+// target. The Seer's peek and the Hunter's revenge insert instead, since they can't be taken back.
 export async function castNightAction(
   gameId: string,
   day: number,
@@ -196,16 +199,30 @@ export async function getNightActionTarget(
 
 // Records the peek and returns the target's team immediately - unlike votes, this doesn't need to
 // wait for the night to end since it's a single actor's private information, not a group tally.
+// One peek per night: the answer is revealed at once, so letting the Seer re-pick (as the Doctor
+// can) would let them check every player. Returns null if they already peeked tonight or the
+// target isn't in this game.
 export async function seerPeek(
   gameId: string,
   day: number,
   seerDiscordId: string,
   targetDiscordId: string,
-): Promise<werewolf_team> {
-  await castNightAction(gameId, day, 'PEEK', seerDiscordId, targetDiscordId);
-  const target = await db.werewolf_players.findUniqueOrThrow({
+): Promise<werewolf_team | null> {
+  const target = await db.werewolf_players.findUnique({
     where: { game_id_discord_id: { game_id: gameId, discord_id: targetDiscordId } },
   });
+  if (!target) return null;
+
+  try {
+    await db.werewolf_night_actions.create({
+      data: {
+        game_id: gameId, day, action: 'PEEK', actor_id: seerDiscordId, target_id: targetDiscordId,
+      },
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return null;
+    throw err;
+  }
   return target.team;
 }
 
@@ -263,25 +280,36 @@ export async function resolveDayHang(gameId: string, day: number): Promise<strin
 }
 
 // A dead Hunter can take one other living player down with them, whenever they get around to
-// clicking - no time limit. Guarded so a double-click (or a stale button from a finished game)
-// can't fire twice: the REVENGE row is only ever created once per (game, day, actor) thanks to the
-// same unique constraint PEEK/PROTECT use, and a second attempt just fails the P2002 catch below and
-// returns false instead of throwing.
+// clicking - no time limit. Guarded so a double-click, or a button clicked on a later day, can't
+// fire twice: the REVENGE row is keyed on the day the Hunter died (not the current day), so the
+// unique (game, day, action, actor) constraint allows exactly one, and a second attempt just fails
+// the P2002 catch below and returns false instead of throwing. `day` is the current game day, which
+// is recorded as the day the target died.
 export async function resolveHunterRevenge(
   gameId: string,
   day: number,
   hunterDiscordId: string,
   targetDiscordId: string,
 ): Promise<boolean> {
+  if (targetDiscordId === hunterDiscordId) return false;
   const hunter = await db.werewolf_players.findUnique({
     where: { game_id_discord_id: { game_id: gameId, discord_id: hunterDiscordId } },
   });
-  if (!hunter || hunter.role !== 'HUNTER' || hunter.is_alive) return false;
+  if (hunter?.role !== 'HUNTER' || hunter.is_alive) return false;
+
+  // Checked before the REVENGE row is written, so a target who has died since the prompt was
+  // posted doesn't use up the Hunter's only shot.
+  const target = await db.werewolf_players.findUnique({
+    where: { game_id_discord_id: { game_id: gameId, discord_id: targetDiscordId } },
+  });
+  if (!target?.is_alive) return false;
+
+  const deathDay = hunter.killed_on_day ?? hunter.hung_on_day ?? day;
 
   try {
     await db.werewolf_night_actions.create({
       data: {
-        game_id: gameId, day, action: 'REVENGE', actor_id: hunterDiscordId, target_id: targetDiscordId,
+        game_id: gameId, day: deathDay, action: 'REVENGE', actor_id: hunterDiscordId, target_id: targetDiscordId,
       },
     });
   } catch (err) {
@@ -313,6 +341,19 @@ export async function checkWinCondition(gameId: string): Promise<werewolf_team |
   return null;
 }
 
+// Rounds without a single death before a game is called off. Without a cap, a game nobody votes in
+// (or one whose players all wandered off) cycles through its phases forever and blocks the guild's
+// next game, since there's only one game per guild.
+export const werewolfIdleRoundLimit = 3;
+
+export function isGameIdle(game: WerewolfGameWithPlayers): boolean {
+  const lastDeathDay = Math.max(
+    0,
+    ...game.werewolf_players.map(p => Math.max(p.killed_on_day ?? 0, p.hung_on_day ?? 0)),
+  );
+  return game.day - lastDeathDay >= werewolfIdleRoundLimit;
+}
+
 export async function diaryAdd(gameId: string, discordId: string, day: number, entry: string): Promise<void> {
   await db.werewolf_diary_entries.create({
     data: {
@@ -332,11 +373,9 @@ export async function diaryGet(gameId: string, discordId: string, day: number): 
 export async function gameAdvancePhase(
   gameId: string,
   nextPhase: werewolf_phase,
-  options: { incrementDay?: boolean; phaseLengthSeconds?: number; winningTeam?: werewolf_team } = {},
+  options: { incrementDay?: boolean; phaseLengthSeconds?: number } = {},
 ): Promise<werewolf_games> {
-  const {
-    incrementDay = false, phaseLengthSeconds = werewolfPhaseLengthSeconds, winningTeam,
-  } = options;
+  const { incrementDay = false, phaseLengthSeconds = werewolfPhaseLengthSeconds } = options;
 
   log.debug(F, `Advancing werewolf game ${gameId} to ${nextPhase}`);
 
@@ -346,7 +385,6 @@ export async function gameAdvancePhase(
       phase: nextPhase,
       phase_end_time: DateTime.now().plus({ seconds: phaseLengthSeconds }).toJSDate(),
       ...(incrementDay ? { day: { increment: 1 } } : {}),
-      ...(winningTeam ? { winning_team: winningTeam } : {}),
     },
   });
 }

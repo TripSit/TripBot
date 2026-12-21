@@ -5,7 +5,9 @@ import {
   castVote,
   checkWinCondition,
   gameCreate,
+  gameStart,
   getNightActionTarget,
+  isGameIdle,
   playerJoin,
   playerLeave,
   Prisma,
@@ -15,8 +17,10 @@ import {
   resolveNightKill,
   seerPeek,
   tallyVotes,
+  werewolfIdleRoundLimit,
   werewolfRequiredPlayers,
 } from '../../commands/g.werewolf';
+import { WerewolfGameWithPlayers } from '../../utils/werewolf/types';
 import { dbMock } from '../../../vitest/utils/mockDb';
 
 const gameId = 'a0000000-0000-4000-8000-000000000001';
@@ -155,15 +159,44 @@ describe('castNightAction / getNightActionTarget', () => {
 });
 
 describe('seerPeek', () => {
+  const p2002 = () => new Prisma.PrismaClientKnownRequestError('Duplicate peek', {
+    code: 'P2002', clientVersion: '7.9.1',
+  });
+
   it('records the peek and returns the target team', async () => {
-    dbMock.werewolf_players.findUniqueOrThrow.mockResolvedValueOnce({ team: 'WOLVES' } as never);
+    dbMock.werewolf_players.findUnique.mockResolvedValueOnce(player({ discord_id: 'target-1', team: 'WOLVES' }));
 
     const team = await seerPeek(gameId, 1, 'seer-1', 'target-1');
 
     expect(team).toBe('WOLVES');
-    expect(dbMock.werewolf_night_actions.upsert).toHaveBeenCalledWith(expect.objectContaining({
-      create: expect.objectContaining({ action: 'PEEK', actor_id: 'seer-1', target_id: 'target-1' }),
-    }));
+    expect(dbMock.werewolf_night_actions.create).toHaveBeenCalledWith({
+      data: {
+        game_id: gameId, day: 1, action: 'PEEK', actor_id: 'seer-1', target_id: 'target-1',
+      },
+    });
+    // Insert, not upsert: a second peek must not be able to overwrite the first.
+    expect(dbMock.werewolf_night_actions.upsert).not.toHaveBeenCalled();
+  });
+
+  it('refuses a second peek on the same night instead of revealing another team', async () => {
+    dbMock.werewolf_players.findUnique.mockResolvedValueOnce(player({ discord_id: 'target-2', team: 'WOLVES' }));
+    dbMock.werewolf_night_actions.create.mockRejectedValueOnce(p2002());
+
+    expect(await seerPeek(gameId, 1, 'seer-1', 'target-2')).toBeNull();
+  });
+
+  it('returns null without using the peek when the target is not in this game', async () => {
+    dbMock.werewolf_players.findUnique.mockResolvedValueOnce(null);
+
+    expect(await seerPeek(gameId, 1, 'seer-1', 'stranger')).toBeNull();
+    expect(dbMock.werewolf_night_actions.create).not.toHaveBeenCalled();
+  });
+
+  it('rethrows unexpected database errors', async () => {
+    dbMock.werewolf_players.findUnique.mockResolvedValueOnce(player({ discord_id: 'target-1' }));
+    dbMock.werewolf_night_actions.create.mockRejectedValueOnce(new Error('connection lost'));
+
+    await expect(seerPeek(gameId, 1, 'seer-1', 'target-1')).rejects.toThrow('connection lost');
   });
 });
 
@@ -179,9 +212,11 @@ describe('protectTarget', () => {
 
 describe('resolveHunterRevenge', () => {
   it('kills the target when the actor is a dead Hunter and the target is alive', async () => {
-    dbMock.werewolf_players.findUnique.mockResolvedValueOnce(
-      player({ discord_id: 'hunter-1', role: 'HUNTER', is_alive: false }) as never,
-    );
+    dbMock.werewolf_players.findUnique
+      .mockResolvedValueOnce(player({
+        discord_id: 'hunter-1', role: 'HUNTER', is_alive: false, killed_on_day: 2,
+      }))
+      .mockResolvedValueOnce(player({ discord_id: 'target-1' }));
     dbMock.werewolf_players.updateMany.mockResolvedValueOnce({ count: 1 });
 
     const resolved = await resolveHunterRevenge(gameId, 2, 'hunter-1', 'target-1');
@@ -209,10 +244,47 @@ describe('resolveHunterRevenge', () => {
     expect(dbMock.werewolf_night_actions.create).not.toHaveBeenCalled();
   });
 
+  it('keys the one-shot on the day the Hunter died, so a click on a later day cannot fire again', async () => {
+    dbMock.werewolf_players.findUnique
+      .mockResolvedValueOnce(player({
+        discord_id: 'hunter-1', role: 'HUNTER', is_alive: false, hung_on_day: 1,
+      }))
+      .mockResolvedValueOnce(player({ discord_id: 'target-1' }));
+    dbMock.werewolf_players.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await resolveHunterRevenge(gameId, 3, 'hunter-1', 'target-1');
+
+    expect(dbMock.werewolf_night_actions.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ day: 1, action: 'REVENGE' }),
+    });
+    // The target still dies on the current day.
+    expect(dbMock.werewolf_players.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { is_alive: false, killed_on_day: 3 },
+    }));
+  });
+
+  it('does not use up the shot when the target has already died', async () => {
+    dbMock.werewolf_players.findUnique
+      .mockResolvedValueOnce(player({
+        discord_id: 'hunter-1', role: 'HUNTER', is_alive: false, killed_on_day: 2,
+      }))
+      .mockResolvedValueOnce(player({ discord_id: 'target-1', is_alive: false }));
+
+    expect(await resolveHunterRevenge(gameId, 2, 'hunter-1', 'target-1')).toBe(false);
+    expect(dbMock.werewolf_night_actions.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses to let the Hunter target themselves', async () => {
+    expect(await resolveHunterRevenge(gameId, 2, 'hunter-1', 'hunter-1')).toBe(false);
+    expect(dbMock.werewolf_players.findUnique).not.toHaveBeenCalled();
+  });
+
   it('does nothing when the same hunter tries to use revenge twice (unique constraint)', async () => {
-    dbMock.werewolf_players.findUnique.mockResolvedValueOnce(
-      player({ discord_id: 'hunter-1', role: 'HUNTER', is_alive: false }) as never,
-    );
+    dbMock.werewolf_players.findUnique
+      .mockResolvedValueOnce(player({
+        discord_id: 'hunter-1', role: 'HUNTER', is_alive: false, killed_on_day: 2,
+      }))
+      .mockResolvedValueOnce(player({ discord_id: 'target-1' }));
     dbMock.werewolf_night_actions.create.mockRejectedValueOnce(
       new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: '7.9.1' }),
     );
@@ -381,5 +453,45 @@ describe('playerJoin / playerLeave', () => {
     expect(dbMock.werewolf_players.deleteMany).toHaveBeenCalledWith({
       where: { game_id: gameId, discord_id: 'player-1' },
     });
+  });
+});
+
+describe('gameStart', () => {
+  it('claims the lobby with a conditional update before dealing roles', async () => {
+    dbMock.werewolf_games.updateMany.mockResolvedValueOnce({ count: 1 });
+    dbMock.werewolf_games.findUniqueOrThrow.mockResolvedValueOnce({
+      id: gameId, werewolf_players: [player({ discord_id: 'a' }), player({ discord_id: 'b' })],
+    } as never);
+    dbMock.werewolf_players.findMany.mockResolvedValueOnce([]);
+
+    expect(await gameStart(gameId)).toEqual([]);
+    expect(dbMock.werewolf_games.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: gameId, phase: 'LOBBY' },
+      data: expect.objectContaining({ phase: 'NIGHT', day: 1 }),
+    }));
+    expect(dbMock.werewolf_players.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns null and deals no roles when a second Start click loses the race', async () => {
+    dbMock.werewolf_games.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    expect(await gameStart(gameId)).toBeNull();
+    expect(dbMock.werewolf_players.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('isGameIdle', () => {
+  const game = (day: number, players: werewolf_players[]) => (
+    { day, werewolf_players: players }) as WerewolfGameWithPlayers;
+
+  it(`calls a game idle after ${werewolfIdleRoundLimit} rounds with no deaths`, () => {
+    expect(isGameIdle(game(werewolfIdleRoundLimit - 1, [player({})]))).toBe(false);
+    expect(isGameIdle(game(werewolfIdleRoundLimit, [player({})]))).toBe(true);
+  });
+
+  it('counts from the most recent kill or hanging', () => {
+    const players = [player({ killed_on_day: 2 }), player({ discord_id: 'p2', hung_on_day: 4 })];
+    expect(isGameIdle(game(4 + werewolfIdleRoundLimit - 1, players))).toBe(false);
+    expect(isGameIdle(game(4 + werewolfIdleRoundLimit, players))).toBe(true);
   });
 });

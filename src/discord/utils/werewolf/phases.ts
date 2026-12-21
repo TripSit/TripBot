@@ -1,19 +1,21 @@
 import {
   ActionRowBuilder, ButtonBuilder, Guild, InteractionEditReplyOptions, TextChannel,
 } from 'discord.js';
+import { werewolf_team } from '@db/tripbot';
 import {
   gameAdvancePhase,
   gameEnd,
   gameGetById,
   gameSetWolfMessageId,
   diaryGet,
+  isGameIdle,
   resolveDayHang,
   resolveNightKill,
   checkWinCondition,
   werewolfRequiredPlayers,
 } from '../../../global/commands/g.werewolf';
 import { WerewolfGameWithPlayers } from '../../../global/utils/werewolf/types';
-import { WerewolfButton } from './buttons';
+import { buttonRows, WerewolfButton } from './buttons';
 import {
   afternoonEmbed,
   endEmbed,
@@ -43,6 +45,17 @@ async function getWolfdenChannel(guild: Guild, game: WerewolfGameWithPlayers): P
     return null;
   }
   return await guild.channels.fetch(game.wolfden_channel_id).catch(() => null) as TextChannel | null;
+}
+
+function roleRow(): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(WerewolfButton.role);
+}
+
+async function hunterCanStillShoot(gameId: string, deadDiscordId: string | null): Promise<boolean> {
+  if (!deadDiscordId) return false;
+  const game = await gameGetById(gameId);
+  const dead = game.werewolf_players.find(p => p.discord_id === deadDiscordId);
+  return dead?.role === 'HUNTER' && game.werewolf_players.some(p => p.is_alive);
 }
 
 async function editGameMessage(
@@ -83,7 +96,7 @@ export async function renderNightPhase(gameId: string, guild: Guild): Promise<vo
   const aliveWolves = wolves.filter(p => p.is_alive);
   await restrictWolfden(guild, game.wolfden_channel_id, wolves);
 
-  const townButtons = new ActionRowBuilder<ButtonBuilder>().addComponents(WerewolfButton.diary);
+  const townButtons = new ActionRowBuilder<ButtonBuilder>().addComponents(WerewolfButton.role, WerewolfButton.diary);
   if (game.werewolf_players.some(p => p.role === 'SEER' && p.is_alive)) {
     townButtons.addComponents(WerewolfButton.peek);
   }
@@ -97,11 +110,10 @@ export async function renderNightPhase(gameId: string, guild: Guild): Promise<vo
   });
 
   const aliveTownsfolk = game.werewolf_players.filter(p => p.team !== 'WOLVES' && p.is_alive);
-  const wolfButtons = new ActionRowBuilder<ButtonBuilder>();
-  aliveTownsfolk.forEach(player => {
-    const member = guild.members.cache.get(player.discord_id);
-    wolfButtons.addComponents(WerewolfButton.kill(player.discord_id, member?.displayName ?? player.discord_id));
-  });
+  const killButtons = aliveTownsfolk.map(player => WerewolfButton.kill(
+    player.discord_id,
+    guild.members.cache.get(player.discord_id)?.displayName ?? player.discord_id,
+  ));
 
   const wolfdenChannel = await getWolfdenChannel(guild, game);
   if (!wolfdenChannel) return;
@@ -110,7 +122,7 @@ export async function renderNightPhase(gameId: string, guild: Guild): Promise<vo
   const wolfMessage = await wolfdenChannel.send({
     content: wolfMentions,
     embeds: [nightWolfEmbed(game)],
-    components: aliveTownsfolk.length > 0 ? [wolfButtons] : [],
+    components: buttonRows(killButtons),
   });
   await gameSetWolfMessageId(gameId, wolfMessage.id);
 }
@@ -123,7 +135,7 @@ async function maybePostHunterRevenge(
   deadDiscordId: string,
 ): Promise<void> {
   const deadPlayer = game.werewolf_players.find(p => p.discord_id === deadDiscordId);
-  if (!deadPlayer || deadPlayer.role !== 'HUNTER') return;
+  if (deadPlayer?.role !== 'HUNTER') return;
 
   const townChannel = await getTownChannel(guild, game);
   if (!townChannel) return;
@@ -131,24 +143,23 @@ async function maybePostHunterRevenge(
   const targets = game.werewolf_players.filter(p => p.is_alive && p.discord_id !== deadDiscordId);
   if (targets.length === 0) return;
 
-  const revengeButtons = new ActionRowBuilder<ButtonBuilder>();
-  targets.forEach(target => {
-    const member = guild.members.cache.get(target.discord_id);
-    revengeButtons.addComponents(
-      WerewolfButton.revenge(deadDiscordId, target.discord_id, member?.displayName ?? target.discord_id),
-    );
-  });
+  const revengeButtons = targets.map(target => WerewolfButton.revenge(
+    deadDiscordId,
+    target.discord_id,
+    guild.members.cache.get(target.discord_id)?.displayName ?? target.discord_id,
+  ));
 
   await townChannel.send({
     embeds: [hunterRevengeEmbed(guild, deadDiscordId)],
-    components: [revengeButtons],
+    components: buttonRows(revengeButtons),
   });
 }
 
+// A null winningTeam means the game was called off for going too long without a death.
 export async function advanceToEnd(
   game: WerewolfGameWithPlayers,
   guild: Guild,
-  winningTeam: 'TOWN' | 'WOLVES',
+  winningTeam: werewolf_team | null,
   finalVictim?: { discordId: string; diary: string[] },
 ): Promise<void> {
   await editGameMessage(guild, game, {
@@ -169,22 +180,21 @@ async function advanceToMorning(game: WerewolfGameWithPlayers, guild: Guild): Pr
   const { victimId, wasProtected } = await resolveNightKill(game.id, game.day);
   const victimDiary = victimId ? await diaryGet(game.id, victimId, game.day) : [];
 
-  // TEMPORARILY DISABLED for manual testing of the afternoon/hang/evening phases - a 2-player game
-  // would otherwise always end immediately here (1 wolf vs 1 villager: killing the villager already
-  // meets the win condition). Re-enable by uncommenting once that testing pass is done.
-  // const winningTeam = await checkWinCondition(game.id);
-  // if (winningTeam) {
-  //   // The night kill already decided it - skip the discussion/vote phases entirely instead of
-  //   // making everyone sit through a pointless day cycle before the bot admits the game is over.
-  //   const updatedGame = await gameGetById(game.id);
-  //   await advanceToEnd(
-  //     updatedGame,
-  //     guild,
-  //     winningTeam,
-  //     victimId ? { discordId: victimId, diary: victimDiary } : undefined,
-  //   );
-  //   return;
-  // }
+  // A Hunter killed in the night still gets their shot, and it can change the outcome, so the game
+  // carries on into the day for them. The revenge handler and the evening both re-check the win.
+  const winningTeam = await checkWinCondition(game.id);
+  if (winningTeam && !(await hunterCanStillShoot(game.id, victimId))) {
+    // The night kill already decided it - skip the discussion/vote phases entirely instead of
+    // making everyone sit through a pointless day cycle before the bot admits the game is over.
+    const updatedGame = await gameGetById(game.id);
+    await advanceToEnd(
+      updatedGame,
+      guild,
+      winningTeam,
+      victimId ? { discordId: victimId, diary: victimDiary } : undefined,
+    );
+    return;
+  }
 
   await gameAdvancePhase(game.id, 'MORNING');
   const updatedGame = await gameGetById(game.id);
@@ -194,7 +204,7 @@ async function advanceToMorning(game: WerewolfGameWithPlayers, guild: Guild): Pr
 
   await editGameMessage(guild, updatedGame, {
     embeds: [morningEmbed(updatedGame, guild, victimId, victimDiary, wasProtected)],
-    components: [new ActionRowBuilder<ButtonBuilder>().addComponents(WerewolfButton.diary)],
+    components: [roleRow()],
   });
 
   if (updatedGame.wolf_message_id) {
@@ -212,32 +222,29 @@ async function advanceToAfternoon(game: WerewolfGameWithPlayers, guild: Guild): 
   await gameAdvancePhase(game.id, 'AFTERNOON');
   const updatedGame = await gameGetById(game.id);
 
-  const alivePlayers = updatedGame.werewolf_players.filter(p => p.is_alive);
-  const hangButtons = new ActionRowBuilder<ButtonBuilder>();
-  alivePlayers.forEach(player => {
-    const member = guild.members.cache.get(player.discord_id);
-    hangButtons.addComponents(WerewolfButton.hang(player.discord_id, member?.displayName ?? player.discord_id));
-  });
+  const hangButtons = updatedGame.werewolf_players.filter(p => p.is_alive).map(player => WerewolfButton.hang(
+    player.discord_id,
+    guild.members.cache.get(player.discord_id)?.displayName ?? player.discord_id,
+  ));
 
   await editGameMessage(guild, updatedGame, {
     embeds: [afternoonEmbed(updatedGame)],
-    components: alivePlayers.length > 0 ? [hangButtons] : [],
+    components: [...buttonRows(hangButtons), roleRow()],
   });
 }
 
 async function advanceToEvening(game: WerewolfGameWithPlayers, guild: Guild): Promise<void> {
   const suspectId = await resolveDayHang(game.id, game.day);
   const suspectDiary = suspectId ? await diaryGet(game.id, suspectId, game.day) : [];
-  const winningTeam = await checkWinCondition(game.id);
 
-  await gameAdvancePhase(game.id, 'EVENING', { winningTeam: winningTeam ?? undefined });
+  await gameAdvancePhase(game.id, 'EVENING');
   const updatedGame = await gameGetById(game.id);
 
   const suspectPlayer = suspectId ? updatedGame.werewolf_players.find(p => p.discord_id === suspectId) ?? null : null;
 
   await editGameMessage(guild, updatedGame, {
     embeds: [eveningEmbed(updatedGame, guild, suspectId, suspectPlayer?.role ?? null, suspectDiary)],
-    components: [],
+    components: [roleRow()],
   });
 
   if (suspectId) {
@@ -246,8 +253,10 @@ async function advanceToEvening(game: WerewolfGameWithPlayers, guild: Guild): Pr
 }
 
 async function advanceFromEvening(game: WerewolfGameWithPlayers, guild: Guild): Promise<void> {
-  if (game.winning_team) {
-    await advanceToEnd(game, guild, game.winning_team);
+  // Checked now rather than when the hanging happened, so a hung Hunter's revenge is counted.
+  const winningTeam = await checkWinCondition(game.id);
+  if (winningTeam || isGameIdle(game)) {
+    await advanceToEnd(game, guild, winningTeam);
     return;
   }
 

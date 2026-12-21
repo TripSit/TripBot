@@ -771,7 +771,6 @@ model werewolf_games {
   day                Int            @default(0)
   message_id         String?
   wolf_message_id    String?
-  winning_team       werewolf_team?
   created_at         DateTime       @default(now()) @db.Timestamptz(6)
   updated_at         DateTime       @updatedAt @db.Timestamptz(6)
 

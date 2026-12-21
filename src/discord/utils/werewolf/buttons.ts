@@ -1,5 +1,23 @@
-import { ButtonBuilder, ButtonStyle } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { WerewolfButtonId } from './types';
+
+// Discord allows 5 buttons per action row and 5 rows per message.
+const buttonsPerRow = 5;
+const rowsPerMessage = 5;
+
+// The hang vote needs a button for every living player plus a row for the Role button, so 20 players
+// (4 full rows of hang buttons) is the most one message can hold.
+export const werewolfMaxPlayers = (rowsPerMessage - 1) * buttonsPerRow;
+
+// Splits buttons into as many action rows as they need. One row holds only 5, so the per-player
+// vote buttons can't all go in a single row once there are more than 5 targets.
+export function buttonRows(buttons: ButtonBuilder[]): ActionRowBuilder<ButtonBuilder>[] {
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+  for (let i = 0; i < buttons.length; i += buttonsPerRow) {
+    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(i, i + buttonsPerRow)));
+  }
+  return rows;
+}
 
 export class WerewolfButton {
   static get join() {
@@ -28,6 +46,14 @@ export class WerewolfButton {
       .setCustomId(WerewolfButtonId.START)
       .setLabel('Start')
       .setStyle(ButtonStyle.Success);
+  }
+
+  static get role() {
+    return new ButtonBuilder()
+      .setCustomId(WerewolfButtonId.ROLE)
+      .setLabel('My Role')
+      .setEmoji('🎭')
+      .setStyle(ButtonStyle.Secondary);
   }
 
   static get diary() {
