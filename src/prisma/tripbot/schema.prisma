@@ -58,6 +58,7 @@ model users {
   user_reminders                                            user_reminders[]
   user_tickets_user_tickets_closed_byTousers                user_tickets[]       @relation("user_tickets_closed_byTousers")
   user_tickets_user_tickets_reopened_byTousers              user_tickets[]       @relation("user_tickets_reopened_byTousers")
+  user_tickets_user_tickets_responded_byTousers             user_tickets[]       @relation("user_tickets_responded_byTousers")
   user_tickets_user_tickets_user_idTousers                  user_tickets[]       @relation("user_tickets_user_idTousers")
   quotes_quotes_user_idTousers                              quotes[]             @relation("UserQuote")
   quotes_quotes_created_byTousers                           quotes[]             @relation("QuoteCreator")
@@ -423,30 +424,33 @@ model user_reminders {
 }
 
 model user_tickets {
-  webchat_session                       webchat_sessions?
-  id                                    String            @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
-  user_id                               String            @db.Uuid
-  thread_id                             String?
-  meta_thread_id                        String?
-  first_message_id                      String?
-  type                                  ticket_type
-  status                                ticket_status     @default(OPEN)
-  closed_by                             String?           @db.Uuid
-  closed_at                             DateTime?         @db.Timestamptz(6)
-  reopened_by                           String?           @db.Uuid
-  reopened_at                           DateTime?         @db.Timestamptz(6)
-  archived_at                           DateTime          @default(dbgenerated("(CURRENT_TIMESTAMP + '3 days'::interval)")) @db.Timestamptz(6)
-  deleted_at                            DateTime          @default(dbgenerated("(CURRENT_TIMESTAMP + '6 days'::interval)")) @db.Timestamptz(6)
-  created_at                            DateTime          @default(now()) @db.Timestamptz(6)
-  response_due_at                       DateTime?         @db.Timestamptz(6)
-  responded_at                          DateTime?         @db.Timestamptz(6)
-  team_reminded_at                      DateTime?         @db.Timestamptz(6)
-  user_reminded_at                      DateTime?         @db.Timestamptz(6)
-  users_user_tickets_closed_byTousers   users?            @relation("user_tickets_closed_byTousers", fields: [closed_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_closedby_foreign")
-  users_user_tickets_reopened_byTousers users?            @relation("user_tickets_reopened_byTousers", fields: [reopened_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_reopenedby_foreign")
-  users_user_tickets_user_idTousers     users             @relation("user_tickets_user_idTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_userid_foreign")
+  webchat_session                        webchat_sessions?
+  id                                     String            @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id                                String            @db.Uuid
+  thread_id                              String?
+  meta_thread_id                         String?
+  first_message_id                       String?
+  type                                   ticket_type
+  status                                 ticket_status     @default(OPEN)
+  closed_by                              String?           @db.Uuid
+  closed_at                              DateTime?         @db.Timestamptz(6)
+  reopened_by                            String?           @db.Uuid
+  reopened_at                            DateTime?         @db.Timestamptz(6)
+  archived_at                            DateTime          @default(dbgenerated("(CURRENT_TIMESTAMP + '3 days'::interval)")) @db.Timestamptz(6)
+  deleted_at                             DateTime          @default(dbgenerated("(CURRENT_TIMESTAMP + '6 days'::interval)")) @db.Timestamptz(6)
+  created_at                             DateTime          @default(now()) @db.Timestamptz(6)
+  response_due_at                        DateTime?         @db.Timestamptz(6)
+  responded_at                           DateTime?         @db.Timestamptz(6)
+  responded_by                           String?           @db.Uuid
+  team_reminded_at                       DateTime?         @db.Timestamptz(6)
+  user_reminded_at                       DateTime?         @db.Timestamptz(6)
+  users_user_tickets_closed_byTousers    users?            @relation("user_tickets_closed_byTousers", fields: [closed_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_closedby_foreign")
+  users_user_tickets_reopened_byTousers  users?            @relation("user_tickets_reopened_byTousers", fields: [reopened_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_reopenedby_foreign")
+  users_user_tickets_user_idTousers      users             @relation("user_tickets_user_idTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "usertickets_userid_foreign")
+  users_user_tickets_responded_byTousers users?            @relation("user_tickets_responded_byTousers", fields: [responded_by], references: [id], onDelete: SetNull, onUpdate: NoAction, map: "usertickets_respondedby_foreign")
 
   @@index([thread_id], map: "user_tickets_thread_id_idx")
+  @@index([responded_by, responded_at], map: "user_tickets_responded_by_responded_at_idx")
 }
 
 model appeals {

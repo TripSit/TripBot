@@ -1,7 +1,7 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import type { Prisma } from '@db/tripbot';
 import {
-  privacy, pruneModerationActions, pruneModThreads, purgeInactiveUsers, reconcileLiftedBans, SCRUBBED_LAST_SEEN,
+  privacy, pruneFirstResponders, pruneModerationActions, pruneModThreads, purgeInactiveUsers, reconcileLiftedBans, SCRUBBED_LAST_SEEN,
 } from '../../commands/g.privacy';
 import { dbMock } from '../../../vitest/utils/mockDb';
 
@@ -88,6 +88,29 @@ describe('privacy get', () => {
   });
 });
 
+describe('first responder attribution', () => {
+  it('is reported by /privacy get', async () => {
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.user_tickets.count.mockResolvedValueOnce(4);
+    expect(await privacy('get', '1')).toContain(
+      'You were the first to reply in 4 TripSit sessions in the last 90 days. This is kept for first-responder stats and cleared after 90 days.',
+    );
+    expect(dbMock.user_tickets.count).toHaveBeenCalledWith({ where: { responded_by: 'u' } });
+  });
+
+  it('is cleared 90 days after the reply', async () => {
+    dbMock.user_tickets.updateMany.mockResolvedValueOnce({ count: 2 });
+    expect(await pruneFirstResponders(new Date('2026-12-21T00:00:00Z'))).toBe(2);
+    expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({
+      where: {
+        responded_by: { not: null },
+        OR: [{ responded_at: null }, { responded_at: { lt: new Date('2026-09-22T00:00:00Z') } }],
+      },
+      data: { responded_by: null },
+    });
+  });
+});
+
 describe('privacy delete', () => {
   it('deletes the user row and related records', async () => {
     seed({
@@ -161,16 +184,22 @@ describe('privacy delete', () => {
     dbMock.discord_guilds.findMany.mockResolvedValueOnce([
       { channel_mod_log: 'mod-log' }, { channel_mod_log: null },
     ] as never);
+    dbMock.user_tickets.count.mockResolvedValueOnce(2);
     const deleteDiscordData = vi.fn().mockResolvedValue(undefined);
     const out = await privacy('delete', '1', deleteDiscordData);
     expect(deleteDiscordData).toHaveBeenCalledWith('1', ['mod-thread', 'ticket', 'meta'], [], ['mod-log']);
+    // Each attribution is cleared separately, so other people's attribution on the same ticket is kept
+    expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({ where: { closed_by: 'u' }, data: { closed_by: null } });
     expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({
-      where: { OR: [{ closed_by: 'u' }, { reopened_by: 'u' }] },
-      data: { closed_by: null, reopened_by: null },
+      where: { reopened_by: 'u' }, data: { reopened_by: null },
+    });
+    expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({
+      where: { responded_by: 'u' }, data: { responded_by: null },
     });
     expect(dbMock.user_tickets.deleteMany).toHaveBeenCalledWith({ where: { user_id: 'u' } });
     expect(dbMock.appeals.deleteMany).toHaveBeenCalledWith({ where: { user_id: 'u' } });
     expect(out).toContain('support ticket records and Discord threads');
+    expect(out).toContain('I removed your name from 2 TripSit sessions you were first to reply in.');
   });
 
   it('requires Discord cleanup and supplies saved archive message IDs', async () => {

@@ -410,7 +410,9 @@ describe('messageCreate', () => {
     const m = msg();
     await messageCreate.execute(m as never);
     [mocks.messageCommand, mocks.relayDiscordMessage, mocks.countMessage, mocks.youAre, mocks.karma,
-      mocks.helperActivity, mocks.trackResponse, mocks.nightsWatch, mocks.announcements].forEach(fn => expect(fn).toHaveBeenCalledWith(m));
+      mocks.helperActivity, mocks.nightsWatch, mocks.announcements].forEach(fn => expect(fn).toHaveBeenCalledWith(m));
+    // The author's TripBot user ID is passed along so a first reply in a help thread can be attributed
+    expect(mocks.trackResponse).toHaveBeenCalledWith(m, 'uid');
     expect(mocks.experience).toHaveBeenCalledWith(m.member, 'GENERAL', 'TEXT', m.channel);
   });
 

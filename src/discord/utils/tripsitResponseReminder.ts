@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { Message, Role, ThreadChannel } from 'discord.js';
 import { ticket_status, ticket_type, user_tickets } from '@db/tripbot';
-import { getOrCreateGuild } from '../../global/utils/dbRecords';
+import { getOrCreateGuild, getOrCreateUser } from '../../global/utils/dbRecords';
 
 const WAIT_MS = 5 * 60 * 1000;
 const pending = new Set<string>();
@@ -15,12 +15,14 @@ export function tripSitReminderState(ticketType: ticket_type, status: ticket_sta
   return {
     response_due_at: ticketType === 'TRIPSIT' && status === 'OPEN' ? tripSitResponseDueAt(startedAt) : null,
     responded_at: null,
+    responded_by: null,
     team_reminded_at: null,
     user_reminded_at: null,
   };
 }
 
-export async function recordTripSitResponse(message: Message): Promise<void> {
+/** Records the first reply in an open TripSit wait. `responderId` is the replying author's TripBot user ID. */
+export async function recordTripSitResponse(message: Message, responderId: string): Promise<void> {
   if (!message.guild || message.author.bot || message.system || !message.channel.isThread()) return;
   await db.user_tickets.updateMany({
     where: {
@@ -31,7 +33,7 @@ export async function recordTripSitResponse(message: Message): Promise<void> {
       response_due_at: { not: null, lte: tripSitResponseDueAt(message.createdAt) },
       users_user_tickets_user_idTousers: { OR: [{ discord_id: { not: message.author.id } }, { discord_id: null }] },
     },
-    data: { responded_at: message.createdAt },
+    data: { responded_at: message.createdAt, responded_by: responderId },
   });
 }
 
@@ -48,14 +50,14 @@ function reminderState(ticket: ReminderTicket) {
   });
 }
 
-async function findResponse(thread: ThreadChannel, userId: string | null, since: Date): Promise<Date | null> {
+async function findResponse(thread: ThreadChannel, userId: string | null, since: Date): Promise<Message | null> {
   let before: string | undefined;
   // Inspect author/time metadata only; help content is never copied to logs or storage.
   for (let page = 0; page < 10; page += 1) {
     const messages = await thread.messages.fetch({ limit: 100, before }); // eslint-disable-line no-await-in-loop
     const response = messages.find(message => message.createdTimestamp >= since.getTime()
       && !message.author.bot && !message.system && message.author.id !== userId);
-    if (response) return response.createdAt;
+    if (response) return response;
     const oldest = messages.last();
     if (!oldest || oldest.createdTimestamp < since.getTime() || messages.size < 100) return null;
     before = oldest.id;
@@ -147,11 +149,12 @@ export async function remindUnansweredTripSitTicket(ticket: user_tickets, now = 
     if (!user.discord_id && !guest) return;
     const thread = await discordClient.channels.fetch(ticket.thread_id);
     if (!thread?.isThread() || thread.archived || thread.locked) return;
-    const responseAt = await findResponse(thread, user.discord_id, new Date(due.getTime() - WAIT_MS));
-    if (responseAt) {
+    const response = await findResponse(thread, user.discord_id, new Date(due.getTime() - WAIT_MS));
+    if (response) {
+      const responder = await getOrCreateUser(response.author.id);
       await db.user_tickets.updateMany({
         where: { id: ticket.id, response_due_at: due, responded_at: null },
-        data: { responded_at: responseAt },
+        data: { responded_at: response.createdAt, responded_by: responder.id },
       });
       return;
     }
