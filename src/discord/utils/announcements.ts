@@ -9,6 +9,7 @@ import {
   ContainerBuilder,
   SeparatorSpacingSize,
 } from 'discord.js';
+import { randomInt } from 'node:crypto';
 import { fact } from '../../global/commands/g.fact';
 
 const F = f(__filename); // eslint-disable-line
@@ -100,6 +101,16 @@ async function awardBigAnnouncementReactions(msg: Message, emoji: string): Promi
 
   collector.on('collect', async (reaction, user) => adjustPoints(reaction, user.id, 1));
   collector.on('remove', async (reaction, user) => adjustPoints(reaction, user.id, -1));
+}
+
+// `count` emojis picked at random for a reminder's banner (Fisher-Yates, so every order is equally likely)
+function emojiBanner(emojis: string[], count: number): string {
+  const pool = [...emojis];
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const j = randomInt(i + 1);
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, count).join(' ');
 }
 
 function isGeneralChat(channel: Message['channel'], categories: string[]): channel is TextChannel {
@@ -205,7 +216,7 @@ export async function announcements(message:Message) {
       // --- BIG ANNOUNCEMENT ---
       const bigAnnouncementDict = {
         0: {
-          emojiBanner: [...happyEmojis].sort(() => 0.5 - Math.random()).slice(0, 14).join(' '),
+          emojiBanner: emojiBanner(happyEmojis, 14),
           heading: 'Keep It Positive Please!',
           message: "We're all here to help each other and have fun!",
           footer: 'Send a ❤ to someone and react to get </h2flow:984560964051537972> points!',
@@ -213,7 +224,7 @@ export async function announcements(message:Message) {
           accent_color: Colors.Green,
         },
         1: {
-          emojiBanner: [...movingEmojis].sort(() => 0.5 - Math.random()).slice(0, 12).join(' '),
+          emojiBanner: emojiBanner(movingEmojis, 12),
           heading: "It's good to get up and move every hour!",
           message: 'Take a break, stretch, and get some fresh air!',
           footer: 'Get up, move around and react to get </h2flow:984560964051537972> points!',
@@ -221,7 +232,7 @@ export async function announcements(message:Message) {
           accent_color: Colors.Orange,
         },
         2: {
-          emojiBanner: [...waterAndTeaEmojis].sort(() => 0.5 - Math.random()).slice(0, 12).join(' '),
+          emojiBanner: emojiBanner(waterAndTeaEmojis, 12),
           heading: 'ＨＹＤＲＡＴＩＯＮ ＲＥＭＩＮＤＥＲ',
           message: "Doesn't some water sound great right now?",
           footer: 'Take a sip of something and react to get </h2flow:984560964051537972> points!',
@@ -252,7 +263,7 @@ export async function announcements(message:Message) {
     } else if (messageCounter[message.channel.id] % frequency === 0) {
       // --- GENERAL ANNOUNCEMENT ---
       // One extra slot: landing on it posts a fun fact instead of a canned tip
-      const randomGenNumber = Math.floor(Math.random() * (genAnnouncements.length + 1));
+      const randomGenNumber = randomInt(genAnnouncements.length + 1);
       const announcement = randomGenNumber === genAnnouncements.length
         ? await fact()
         : genAnnouncements[randomGenNumber];

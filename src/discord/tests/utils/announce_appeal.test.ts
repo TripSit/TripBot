@@ -6,6 +6,13 @@ import { appealAccept, appealReject, appealReminder } from '../../utils/appeal';
 import { dbMock } from '../../../vitest/utils/mockDb';
 import { componentsOf, componentTexts, stubInstance } from '../../../vitest/utils/discordStubs';
 
+const { randomInt } = vi.hoisted(() => ({ randomInt: vi.fn() }));
+vi.mock('node:crypto', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  randomInt.mockImplementation(actual.randomInt as never);
+  return { ...actual, randomInt };
+});
+
 const originalNodeEnv = process.env.NODE_ENV;
 const originalGlobalEnv = (global as unknown as { env: unknown }).env;
 
@@ -107,7 +114,8 @@ describe('announcements', () => {
   it('sometimes posts a fun fact instead of a canned tip', async () => {
     const { announcements, freshEnv } = await load();
     vi.useFakeTimers({ toFake: ['setTimeout'] });
-    vi.spyOn(Math, 'random').mockReturnValue(0.9999999);
+    // The last slot is the fun fact
+    randomInt.mockImplementationOnce((max: number) => max - 1);
     const { channel, props } = channelFor(freshEnv as never);
     await run(announcements, channel, 100);
     await vi.advanceTimersByTimeAsync(3000);
