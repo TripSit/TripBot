@@ -1,5 +1,5 @@
 /* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string, no-restricted-syntax, no-await-in-loop */
-import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { ChannelType, MessageFlags, PermissionFlagsBits } from 'discord.js';
 import { dDonate } from '../../commands/guild/d.donate';
 import { mQuote } from '../../commands/guild/m.quote';
 import { dSheesh } from '../../commands/guild/d.sheesh';
@@ -13,7 +13,7 @@ import { dReport } from '../../commands/guild/d.report';
 import { uReport } from '../../commands/guild/u.report';
 import { mReport } from '../../commands/guild/m.report';
 import { lastReply, slashStub, resolvingModal } from '../../../vitest/utils/commandStubs';
-import { flushPromises } from '../../../vitest/utils/discordStubs';
+import { componentTexts, flushPromises } from '../../../vitest/utils/discordStubs';
 
 const mocks = vi.hoisted(() => ({
   timezone: vi.fn(), parse: vi.fn(), validate: vi.fn(), user: vi.fn(), guild: vi.fn(), issue: vi.fn(), modResponse: vi.fn(),
@@ -375,7 +375,18 @@ describe('donate and quote context menu', () => {
   it('donate shows the support page', async () => {
     const stub = slashStub({ options: { ephemeral: true } });
     expect(await dDonate.execute(stub as never)).toBe(true);
-    expect(stub.editReply).toHaveBeenCalledWith(expect.objectContaining({ embeds: expect.any(Array) }));
+    const reply = lastReply(stub);
+    expect(reply.flags).toBe(MessageFlags.IsComponentsV2);
+    expect(componentTexts(reply).join('\n')).toContain('Donation Info');
+  });
+
+  it('donate is public unless ephemeral is set', async () => {
+    const quiet = slashStub({ options: { ephemeral: true } });
+    await dDonate.execute(quiet as never);
+    expect(quiet.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    const loud = slashStub({ options: {} });
+    await dDonate.execute(loud as never);
+    expect(loud.deferReply).toHaveBeenCalledWith({ flags: undefined });
   });
 
   it('Save Quote hands the message to quoteAdd (which ignores DMs)', async () => {

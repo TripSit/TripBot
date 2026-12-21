@@ -287,6 +287,24 @@ conversation deletion and ending a conversation remain available while restricte
 and an explanation during pauses/blocks. Network bans can affect shared networks and can be evaded with a different
 network; the full pause is the fallback during an attack. The optional browser counter is never a ban signal.
 
+## Team test page
+
+The website's `/team/webchat` shows this chat to signed-in members with the TeamTripSit role, whatever its
+`WEBCHAT_MODE` says, so the team can try it before guests do. Its server asks `POST /api/v2/team/webchat-test`
+(Keycloak token; the role is checked against Discord) for a pass, and the page sends it with the guest request. A
+request with a valid pass:
+
+- stores the member's Discord ID as `test_by` on the session;
+- alerts Tripsitters only, never Helpers: the new request, the five-minute reminder, **asked for help again** and
+  **Backup**;
+- is marked as a test: `(web TEST)` in the thread name, an orange intake with a **🧪 TEST: not a real guest** field
+  naming the member, and a **TEST** announcement. The intake keeps its title and footer, so it is still found again.
+
+A pass is signed with a key that exists only in the running bot and lasts an hour, so a restart ends every pass. A
+request with an expired or altered pass is refused with 400 before anything is written; reloading the page gets a
+new pass. Tests still need `WEBCHAT_ENABLED=true` and `WEBCHAT_ORIGIN`, and follow pauses and bans like any guest
+request. Apply `20261221120000_webchat_team_test` before starting the updated bot.
+
 ## Live updates
 
 Authenticated `GET /api/v2/webchat/events` returns SSE state snapshots. Discord create/update/delete and thread

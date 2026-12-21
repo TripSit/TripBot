@@ -7,6 +7,7 @@ import supertest from 'supertest';
 import router from './v2/webchat/webchat.routes';
 import { WebchatError } from './v2/webchat/webchat.service';
 import { dbMock } from '../vitest/utils/mockDb';
+import { issueTestPass } from './v2/webchat/webchat.testPass';
 
 const mocks = vi.hoisted(() => ({
   stream: vi.fn(), access: vi.fn(), bind: vi.fn(), network: vi.fn(), canRestart: vi.fn(), session: vi.fn(), newSession: vi.fn(), state: vi.fn(), start: vi.fn(), send: vi.fn(), resolve: vi.fn(), remove: vi.fn(), ready: vi.fn(), discard: vi.fn(), reopen: vi.fn(), media: vi.fn(),
@@ -99,7 +100,7 @@ it('allows non-substance requests and ignores client-selected thread IDs', async
   await post('request').send({
     displayName: 'Ally', triage: '', intro: 'Feeling anxious', threadId: 'staff-room',
   }).expect(200);
-  expect(mocks.start).toHaveBeenCalledWith(guest, 'Ally', '', 'Feeling anxious', undefined);
+  expect(mocks.start).toHaveBeenCalledWith(guest, 'Ally', '', 'Feeling anxious', undefined, null);
   await get().query({ threadId: 'other-guest', after: 'staff-room' }).expect(200);
   expect(mocks.state).toHaveBeenLastCalledWith(guest);
 });
@@ -162,7 +163,7 @@ it('passes only bounded, voluntarily supplied browser context to the helper inta
   await post('request').send({
     displayName: 'Ally', triage: '', intro: 'Help', browserContext: { requestNumber: 4, utcOffsetMinutes: 300, deviceId: 'must-not-be-used' },
   }).expect(200);
-  expect(mocks.start).toHaveBeenCalledWith(guest, 'Ally', '', 'Help', { requestNumber: 4, utcOffsetMinutes: 300 });
+  expect(mocks.start).toHaveBeenCalledWith(guest, 'Ally', '', 'Help', { requestNumber: 4, utcOffsetMinutes: 300 }, null);
 });
 it.each([
   null, 'tracking', {}, { requestNumber: 0, utcOffsetMinutes: 0 },
@@ -188,6 +189,25 @@ it.each(['PAUSED', 'BLOCKED'])('returns a lightweight %s state without fetching 
   await supertest(app).get('/chat/privacy').expect(200);
   await supertest(app).delete('/chat/session').set('Origin', origin).expect(200);
   expect(mocks.remove).toHaveBeenCalledWith(guest);
+});
+describe('a team member’s test from the website’s /team/webchat page', () => {
+  it('marks the request as that member’s test', async () => {
+    await post('request').send({
+      displayName: 'Ally', triage: '', intro: 'Help', testPass: issueTestPass('123'),
+    }).expect(200);
+    expect(mocks.start).toHaveBeenCalledWith(guest, 'Ally', '', 'Help', undefined, '123');
+  });
+  it.each([null, 42, 'forged', '123.99999999999999.made-up'])('never turns a pass that doesn’t check out into a real request: %j', async testPass => {
+    mocks.session.mockResolvedValue(null);
+    const response = await supertest(app).post('/chat/request').set('Origin', origin).send({
+      displayName: 'Ally', triage: '', intro: 'Help', testPass,
+    })
+      .expect(400);
+    expect(response.body.error).toBe('This test page has expired. Reload it to send a test request.');
+    expect(response.headers['set-cookie']).toBeUndefined();
+    expect(mocks.newSession).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
 });
 it('reports a machine-readable restriction before creating an anonymous session', async () => {
   mocks.session.mockResolvedValue(null);
@@ -315,7 +335,7 @@ it('creates the session with a visitor\'s first request, so an older website kee
   const result = await supertest(app).post('/chat/request').set('Origin', origin).send(intake)
     .expect(200);
   expect(result.headers['set-cookie'][0]).toContain('c'.repeat(64));
-  expect(mocks.start).toHaveBeenCalledWith(fresh, 'Ally', '', 'Help', undefined);
+  expect(mocks.start).toHaveBeenCalledWith(fresh, 'Ally', '', 'Help', undefined, null);
   // Nothing is created for an invalid request, or past an unknown cookie.
   await supertest(app).post('/chat/request').set('Origin', origin).send({ ...intake, intro: '' })
     .expect(400);

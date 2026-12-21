@@ -2,6 +2,7 @@ import express, { Response, NextFunction } from 'express';
 import RateLimit from 'express-rate-limit';
 import keycloakAuth, { AuthenticatedRequest } from '../../middlewares/keycloakAuth';
 import requireGuildId from '../../../global/utils/requireGuildId';
+import { issueTestPass } from '../webchat/webchat.testPass';
 
 // The website's team portal (/team) signs members in through Keycloak and asks here, on every page load, whether
 // they still hold the Team TripSit role. Signing in alone never grants access.
@@ -49,5 +50,8 @@ router.get('/session', (_req, res) => res.json({
   isModerator: res.locals.teamMember.roles.cache.has(env.ROLE_MODERATOR),
   displayName: res.locals.teamMember.displayName,
 }));
+
+// For the website's /team/webchat page: guest requests sent with this pass alert Tripsitters only and are marked TEST.
+router.post('/webchat-test', (_req, res) => res.json({ pass: issueTestPass(res.locals.teamMember.id) }));
 
 export default router;

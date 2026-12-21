@@ -1166,12 +1166,17 @@ export const GUEST_INTAKE_FOOTER = 'Webchat · Replies in this thread are shown 
 export const GUEST_TAKEN_LABEL = "**What they've taken**\n";
 export const GUEST_ISSUE_LABEL = '\n\n**Their issue**\n';
 
-function guestIntakeEmbed(triage: string, intro: string, context?: GuestBrowserContext) {
-  const embed = embedTemplate().setColor(Colors.DarkBlue)
+const testNote = (testBy: string) => `<@${testBy}> sent this from the website's team portal to test webchat. `
+  + 'Only Tripsitters were alerted.';
+
+function guestIntakeEmbed(triage: string, intro: string, context?: GuestBrowserContext, testBy?: string | null) {
+  // The title and footer stay the same for tests: they're how the intake message is found again.
+  const embed = embedTemplate().setColor(testBy ? Colors.Orange : Colors.DarkBlue)
     .setTitle(GUEST_INTAKE_TITLE)
     .setDescription(`${GUEST_TAKEN_LABEL}${triage ? escapeMarkdown(triage) : '*Not provided*'}${GUEST_ISSUE_LABEL}${escapeMarkdown(intro)}`)
-    .setFooter({ text: GUEST_INTAKE_FOOTER })
-    .addFields({ name: 'Replies go to webchat', value: "Anything you post in this support thread is sent to the guest's browser. By replying here, you choose to share it with them. Keep staff-only notes in the staff discussion thread." });
+    .setFooter({ text: GUEST_INTAKE_FOOTER });
+  if (testBy) embed.addFields({ name: '🧪 TEST: not a real guest', value: testNote(testBy) });
+  embed.addFields({ name: 'Replies go to webchat', value: "Anything you post in this support thread is sent to the guest's browser. By replying here, you choose to share it with them. Keep staff-only notes in the staff discussion thread." });
   if (context) {
     const offset = -context.utcOffsetMinutes;
     const sign = offset < 0 ? '-' : '+';
@@ -1193,9 +1198,20 @@ export interface TripSitSubject {
   buttonId: string;
   guest?: boolean;
   ticketId?: string;
+  /** A web guest request a team member sent as a test from the website's /team/webchat page. */
+  testBy?: string | null;
+}
+
+/** Who a web guest's request alerts. A team member's test from the website's /team/webchat page: Tripsitters only. */
+export function guestAlertRoles(
+  guildData: Pick<GuildData, 'role_tripsitter' | 'role_helper'>,
+  testBy?: string | null,
+): string[] {
+  return [guildData.role_tripsitter, testBy ? null : guildData.role_helper].filter((id): id is string => Boolean(id));
 }
 
 function helperAnnouncement(subject: TripSitSubject, threadId: string, triage: string, intro: string): string {
+  if (subject.guest && subject.testBy) return `🧪 **TEST** webchat request: <#${threadId}>. ${testNote(subject.testBy)}`;
   if (subject.guest) return `Webchat request: <#${threadId}>.\nReplies in that support thread are sent to the guest's browser. Reply there only when you intend the guest to see it. Keep staff-only notes in the staff discussion thread.`;
   const noInfo = '\n*No info given*';
   return stripIndents`
@@ -1258,7 +1274,7 @@ export async function createTripSitThread(
     triage, intro, targetIsTeamMember = false,
     roleTripsitter = `<@&${guildData.role_tripsitter}>`, roleHelper = `<@&${guildData.role_helper}>`,
   } = request;
-  const guestTeamIds = [guildData.role_tripsitter, guildData.role_helper].filter((id): id is string => Boolean(id));
+  const guestTeamIds = guestAlertRoles(guildData, subject.testBy);
   // Create a new thread in the channel
   const threadHelpUser = await tripsitChannel.threads.create({
     name: ticketChannelName('new', subject.displayName, 'channel'),
@@ -1277,7 +1293,7 @@ export async function createTripSitThread(
   await threadHelpUser.send({
     ...(subject.guest ? {
       content: guestTeamIds.map(id => `<@&${id}>`).join(' '),
-      embeds: [guestIntakeEmbed(triage, intro, request.browserContext)],
+      embeds: [guestIntakeEmbed(triage, intro, request.browserContext, subject.testBy)],
     } : { content: firstMessage }),
     components: [subject.guest ? guestModerationButtons(subject.buttonId) : row],
     allowedMentions: {

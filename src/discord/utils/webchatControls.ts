@@ -11,7 +11,7 @@ import { guestPageOpen } from '../../api/v2/webchat/webchat.stream';
 import {
   alertModerators, banGuestSession, describePause, PAUSE_LENGTHS, setWebchatMode, webchatControl,
 } from '../../api/v2/webchat/webchat.moderation';
-import { guestModerationButtons, tripsitterButtons } from './tripsitme';
+import { guestAlertRoles, guestModerationButtons, tripsitterButtons } from './tripsitme';
 import { retagTicketChannelName, setTicketChannelName } from './ticketIcons';
 import { awaitModal } from './awaitModal';
 
@@ -276,7 +276,7 @@ export default async function guestHelperButton(interaction: ButtonInteraction):
         await meta.send({ content: `Staff coordination for ${name}. Replies here are not shown to the guest. Support thread: <#${thread.id}>`, components: [tripsitterButtons(`web:${session.id}`, { includeMeta: false }), guestModerationButtons(`web:${session.id}`)], allowedMentions: { parse: [] } });
       } else if (action === 'tripsitmeBackup') {
         const meta = await guild.channels.fetch(current.ticket.meta_thread_id ?? coordinationId);
-        const roles = [config.role_tripsitter, config.role_helper].filter((id): id is string => Boolean(id));
+        const roles = guestAlertRoles(config, session.test_by);
         const team = roles.map(id => `<@&${id}>`).join(' ');
         if (meta?.isSendable()) await meta.send({ content: `${team} ${actor.displayName} needs backup in <#${thread.id}>. Please read the conversation first.`, allowedMentions: { parse: [], roles } });
       } else throw new Error('Unknown guest control');
