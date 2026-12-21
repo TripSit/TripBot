@@ -470,14 +470,18 @@ export async function logTent(
         Host will transfer <t:${Math.floor(Date.now() / 1000) + 300}:R> if they don't return`);
       await oldChannel.send({ embeds: [embed] });
 
-      // Set a timeout to transfer host after 5 minutes
-      hostTimeouts[oldChannel.id] = setTimeout(async () => {
-        try {
-          await transferTent(oldChannel, oldMember as GuildMember);
-        } catch (err) {
-          log.error(F, `Failed to transfer a tent to a new host: ${err}`);
-        }
-      }, 300000); // 5 minutes in milliseconds
+      // The tent may have been deleted while the announcement was in flight.
+      if (Old.channel) {
+        hostTimeouts[oldChannel.id] = setTimeout(async () => {
+          try {
+            if (Old.channel) {
+              await transferTent(oldChannel, oldMember);
+            }
+          } catch (err) {
+            log.error(F, `Failed to transfer a tent to a new host: ${err}`);
+          }
+        }, 300000); // 5 minutes in milliseconds
+      }
     } else {
       embed = new EmbedBuilder()
         .setColor(Colors.Red)
