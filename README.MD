@@ -273,6 +273,15 @@ bypass a network ban. For that, a guest thread's **Pause webchat** button lets t
 of webchat) for up to 24 hours, ending by itself, and moderator `/webchat` commands pause either way, timed or until
 resumed. Every pause also alerts moderators.
 
+## TripSit session stats
+
+`/tripsit_stats session` reports ticket counts and response times from timestamps the unanswered-request reminder
+already records. `/tripsit_stats helpers` (leads and moderators only) shows who sent the first reply in each TripSit
+wait. For that, TripBot stores the replying team member's user ID with the ticket. No message content is kept. The
+attribution is cleared 90 days after the reply by the daily retention job, is set to null if that team member deletes
+their data, and is included in their `/privacy get`. It only counts first replies, so it is an activity signal, not a
+measure of who carried a session.
+
 ## Website team access
 
 Website sign-in: TripBot reads your linked Discord account's current TeamTripSit role in the TripSit server to direct team members to the website team area. Only a membership yes/no is returned to the signed-in browser; this check does not save a role history or share data with outside services.

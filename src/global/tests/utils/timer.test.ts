@@ -173,6 +173,7 @@ describe('runTimer', () => {
       dbMock.user_actions.findMany.mockResolvedValue([]);
       dbMock.users.findMany.mockResolvedValue([]);
       dbMock.user_actions.deleteMany.mockResolvedValue({ count: 0 });
+      dbMock.user_tickets.updateMany.mockResolvedValue({ count: 0 });
       vi.setSystemTime(Date.UTC(2026, 10, 25, 3, 15));
       const { run } = await start();
 
@@ -195,6 +196,7 @@ describe('runTimer', () => {
       dbMock.user_actions.findMany.mockRejectedValueOnce(new Error('database unavailable'));
       dbMock.users.findMany.mockResolvedValue([]);
       dbMock.user_actions.deleteMany.mockResolvedValue({ count: 0 });
+      dbMock.user_tickets.updateMany.mockResolvedValue({ count: 0 });
       const { run } = await start();
 
       await run('retention');
@@ -202,6 +204,10 @@ describe('runTimer', () => {
       expect(global.log.error).toHaveBeenCalledWith('timer', expect.stringContaining('Ban reconciliation failed'));
       expect(dbMock.users.findMany).toHaveBeenCalledTimes(2);
       expect(dbMock.user_actions.deleteMany).toHaveBeenCalled();
+      expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({
+        where: { responded_by: { not: null }, OR: [{ responded_at: null }, { responded_at: { lt: expect.any(Date) } }] },
+        data: { responded_by: null },
+      });
     });
   });
 

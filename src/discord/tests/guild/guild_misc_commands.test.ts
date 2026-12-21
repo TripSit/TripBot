@@ -85,6 +85,29 @@ describe('tripsitstats', () => {
     await dTripsitStats.execute(session as never);
     expect(mocks.stats).toHaveBeenLastCalledWith('session');
   });
+
+  it('shows per-helper stats only to leads and moderators', async () => {
+    mocks.stats.mockResolvedValue('helper text');
+    const member = (roles: string[] | Set<string>) => ({ id: 'u1', roles: Array.isArray(roles) ? roles : { cache: roles } });
+
+    const outsider = slashStub({ subcommand: 'helpers', member: member(new Set([String(e.ROLE_TRIPSITTER)])) });
+    expect(await dTripsitStats.execute(outsider as never)).toBe(false);
+    expect(lastReply(outsider).content).toBe('Only leads and moderators can see per-helper stats.');
+    expect(outsider.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    const noMember = slashStub({ subcommand: 'helpers', member: null });
+    expect(await dTripsitStats.execute(noMember as never)).toBe(false);
+    expect(mocks.stats).not.toHaveBeenCalled();
+
+    const moderator = slashStub({ subcommand: 'helpers', member: member(new Set([String(e.ROLE_MODERATOR)])), options: { days: 14 } });
+    expect(await dTripsitStats.execute(moderator as never)).toBe(true);
+    expect(mocks.stats).toHaveBeenLastCalledWith('helpers', null, 14);
+    expect(embedOf(moderator).title).toBe('TripSit Helpers Stats');
+
+    // Uncached members arrive as a list of role IDs
+    const coordinator = slashStub({ subcommand: 'helpers', member: member([String(e.ROLE_TEAMCOORDINATOR)]) });
+    expect(await dTripsitStats.execute(coordinator as never)).toBe(true);
+    expect(mocks.stats).toHaveBeenLastCalledWith('helpers', null, 0);
+  });
 });
 
 describe('busyness', () => {

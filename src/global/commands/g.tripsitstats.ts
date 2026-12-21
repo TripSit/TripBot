@@ -1,4 +1,5 @@
 import { stripIndents } from 'common-tags';
+import { FIRST_RESPONDER_RETENTION_DAYS } from './g.privacy';
 
 const F = f(__filename);
 
@@ -6,6 +7,7 @@ const F = f(__filename);
 // current wait (ticket opened or reopened) plus this, so subtracting it recovers when the wait began.
 const RESPONSE_WAIT_MS = 5 * 60 * 1000;
 const RESPONSE_WINDOW_DAYS = 30;
+const MAX_HELPER_LINES = 25;
 
 function formatWait(ms: number): string {
   const totalSeconds = Math.round(ms / 1000);
@@ -129,14 +131,52 @@ async function getCommandStats(command?: string | null, days?: number): Promise<
   return `${title}\n${formatted}`;
 }
 
-async function getHelperStats(): Promise<string> {
-  /* Skeleton
-  This command should pull how many tickets a helper has interacted in and owned in total or within X time frame
+type ResponderTimes = { responderId: string; times: number[] };
 
-  Requires: add a column to user_tickets and assign the user who "owns" tickets ID.
-   */
-  log.info(F, 'getHelperStats');
-  return 'Not implemented';
+/**
+ * First responders over the last `days` days: how many waits each team member answered first, and their median reply
+ * time. Only the first reply is attributed, so helpers who join later or carry most of a session are not counted.
+ */
+async function getHelperStats(days = RESPONSE_WINDOW_DAYS): Promise<string> {
+  const windowDays = Math.min(Math.max(Math.trunc(days), 1), FIRST_RESPONDER_RETENTION_DAYS);
+  const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
+  const responses = await db.user_tickets.findMany({
+    where: { type: 'TRIPSIT', responded_by: { not: null }, responded_at: { gte: since } },
+    select: { responded_by: true, responded_at: true, response_due_at: true },
+  });
+  const heading = `🙋 First responders (TripSit sessions, last ${windowDays} days):`;
+  if (!responses.length) return `${heading}\n- Nobody has been recorded as first to reply yet.`;
+
+  const byResponder = new Map<string, ResponderTimes>();
+  responses.forEach(({ responded_by: responderId, responded_at: respondedAt, response_due_at: dueAt }) => {
+    if (!responderId || !respondedAt || !dueAt) return;
+    const entry = byResponder.get(responderId) ?? { responderId, times: [] };
+    entry.times.push(Math.max(0, respondedAt.getTime() - (dueAt.getTime() - RESPONSE_WAIT_MS)));
+    byResponder.set(responderId, entry);
+  });
+
+  const responders = [...byResponder.values()]
+    .map(entry => ({ ...entry, times: entry.times.sort((a, b) => a - b) }))
+    .sort((a, b) => b.times.length - a.times.length || median(a.times) - median(b.times));
+  const users = await db.users.findMany({
+    where: { id: { in: responders.map(entry => entry.responderId) } },
+    select: { id: true, discord_id: true },
+  });
+  const discordIds = new Map(users.map(user => [user.id, user.discord_id]));
+
+  const lines = responders.slice(0, MAX_HELPER_LINES).map(({ responderId, times }) => {
+    const discordId = discordIds.get(responderId);
+    const name = discordId ? `<@${discordId}>` : 'Unknown user';
+    return `- ${name}: ${times.length} answered first (median ${formatWait(median(times))})`;
+  });
+  if (responders.length > MAX_HELPER_LINES) lines.push(`- …and ${responders.length - MAX_HELPER_LINES} more`);
+
+  return [
+    heading,
+    ...lines,
+    '',
+    'Counts only who replied first, not who carried the session.',
+  ].join('\n');
 }
 
 /**
@@ -154,7 +194,7 @@ async function getTripSitStatistics(feature: string, command?: string | null, da
         return await getCommandStats(command, days);
 
       case 'helpers':
-        return await getHelperStats();
+        return await getHelperStats(days || undefined);
 
       default:
         throw new Error(`Feature not recognized: ${feature}`);

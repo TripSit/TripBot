@@ -146,3 +146,12 @@ the roster. No DMs or third-party services are involved. The existing Server Mem
 ## Website team access
 
 Website sign-in: TripBot reads your linked Discord account's current TeamTripSit role in the TripSit server to direct team members to the website team area. Only a membership yes/no is returned to the signed-in browser; this check does not save a role history or share data with outside services.
+
+## First-responder stats
+
+When a team member sends the first reply in a TripSit wait, TripBot stores their user ID and the reply time on the
+ticket. Only timestamps and that ID are read; message content is not stored. `/tripsit_stats helpers` shows the counts
+and median reply times to leads and moderators only, ephemeral by default, and never publicly ranks volunteers. The
+attribution is cleared 90 days after the reply (`pruneFirstResponders`), set to null on `/privacy delete` and the
+inactive-account purge, and counted in `/privacy get`. It uses only data from the TripSit server. No DMs, third-party
+services or new intents are involved.
