@@ -86,6 +86,11 @@ a fix PR. The issue holds only a redacted stack trace and the command name: snow
 are stripped, and message content or command options are never included. The `/privacy` text names this. If a change
 puts anything else into the issue body, re-run the checklist above.
 
+The autofix workflow authenticates with Anthropic Workload Identity Federation. Configure the repository Actions
+variables `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, and
+`ANTHROPIC_WORKSPACE_ID` with the corresponding values from the Claude Console. Restrict the federation rule to this
+repository and the workflow's trusted execution context. No Claude token secret is required.
+
 ## Developer Portal items (outside the code)
 
 Keep these in sync whenever the bot's behavior changes; a code change cannot verify them:

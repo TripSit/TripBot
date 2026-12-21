@@ -17,3 +17,16 @@ test('publishes fixes to UAT and skips PR creation when there are no changes', (
   assert.match(workflow, /gh pr create --base uat --head "\$branch"/);
   assert.match(workflow, /Fixes #\$ISSUE_NUMBER/);
 });
+
+test('authenticates Claude through workload identity federation', () => {
+  assert.match(workflow, /id-token: write/);
+  for (const [input, variable] of [
+    ['anthropic_federation_rule_id', 'ANTHROPIC_FEDERATION_RULE_ID'],
+    ['anthropic_organization_id', 'ANTHROPIC_ORGANIZATION_ID'],
+    ['anthropic_service_account_id', 'ANTHROPIC_SERVICE_ACCOUNT_ID'],
+    ['anthropic_workspace_id', 'ANTHROPIC_WORKSPACE_ID'],
+  ]) {
+    assert.ok(workflow.includes(`${input}: \${{ vars.${variable} }}`));
+  }
+  assert.doesNotMatch(workflow, /claude_code_oauth_token|CLAUDE_CODE_OAUTH_TOKEN/);
+});
