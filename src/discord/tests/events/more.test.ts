@@ -13,6 +13,7 @@ const h = vi.hoisted(() => {
     guestControl: vi.fn(),
     guestBan: vi.fn(),
     guestPause: vi.fn(),
+    guestAttention: vi.fn(),
     applicationApprove: vi.fn(),
     tripsitmeButton: vi.fn(),
     tripsitmeOwned: vi.fn(),
@@ -34,6 +35,7 @@ const h = vi.hoisted(() => {
     feedbackReportModal: vi.fn(),
     purgeButton: vi.fn(),
     teamAcceptButton: vi.fn(),
+    h2flowButton: vi.fn(),
     mushroomPageEmbed: vi.fn(),
     rpg: Object.fromEntries([
       'rpgTown', 'rpgBounties', 'rpgArcade', 'rpgArcadeGame', 'rpgArcadeWager', 'rpgHelp', 'rpgHome', 'rpgHomeAccept',
@@ -46,7 +48,12 @@ const h = vi.hoisted(() => {
   };
 });
 
-vi.mock('../../utils/webchatControls', () => ({ default: h.guestControl, guestBanButton: h.guestBan, guestPauseButton: h.guestPause }));
+vi.mock('../../utils/webchatControls', () => ({
+  default: h.guestControl,
+  guestBanButton: h.guestBan,
+  guestPauseButton: h.guestPause,
+  guestAttentionButton: h.guestAttention,
+}));
 vi.mock('../../utils/context', () => ({ default: h.context }));
 vi.mock('../../utils/application', () => ({ applicationApprove: h.applicationApprove, applicationStart: vi.fn(), applicationReject: vi.fn() }));
 vi.mock('../../utils/tripsitme', () => ({
@@ -68,6 +75,7 @@ vi.mock('../../utils/modHistory', () => ({ modHistoryButton: h.modHistoryButton 
 vi.mock('../../commands/global/d.feedback', () => ({ feedbackReportModal: h.feedbackReportModal }));
 vi.mock('../../commands/guild/d.purge', () => ({ purgeButton: h.purgeButton }));
 vi.mock('../../commands/guild/d.team', () => ({ TEAM_ACCEPT_PREFIX: 'teamAccept', teamAcceptButton: h.teamAcceptButton }));
+vi.mock('../../commands/guild/d.h2flow', () => ({ H2FLOW_ABOUT_ID: 'h2flow_about', H2flowButton: h.h2flowButton }));
 vi.mock('../../utils/hrUtils', () => ({ mushroomPageEmbed: h.mushroomPageEmbed }));
 vi.mock('../../utils/checkPermissions', () => ({ ensurePermissions: h.ensure }));
 vi.mock('../../utils/chatBridge', () => ({ relayDiscordDelete: h.relayDelete }));
@@ -86,7 +94,7 @@ describe('buttonClick routing', () => {
 
   it.each([
     ['feedbackReportX', () => h.feedbackReportModal], ['purgeAll', () => h.purgeButton],
-    ['teamAccept~TERMS~1.0~u1', () => h.teamAcceptButton],
+    ['teamAccept~TERMS~1.0~u1', () => h.teamAcceptButton], ['h2flow_about', () => h.h2flowButton],
     ['modHistoryNext', () => h.modHistoryButton], ['moderateUser', () => h.modModal], ['acknowledgeButton', () => h.acknowledgeButton],
     ['refusalButton', () => h.refusalButton], ['helperButton', () => h.helperButton], ['"ID":"RR"x', () => h.buttonReactionRole],
     ['"ID":"PR"x', () => h.prReviewButton], ['tripsitmeClick', () => h.tripsitmeButton], ['tripsitmeOwned', () => h.tripsitmeOwned],
@@ -313,4 +321,15 @@ it('opens the pause form straight away too', async () => {
   expect(h.guestPause).toHaveBeenCalledWith(interaction);
   expect(h.guestBan).not.toHaveBeenCalled();
   expect(h.guestControl).not.toHaveBeenCalled();
+});
+
+it('routes guest attention requests to the attention handler without acknowledging first', async () => {
+  const interaction = click('webchatAttention~web:11111111-1111-4111-8111-111111111111');
+  await buttonClick(interaction as never, {} as never);
+  expect(h.guestAttention).toHaveBeenCalledExactlyOnceWith(interaction);
+  expect(h.guestBan).not.toHaveBeenCalled();
+  expect(h.guestPause).not.toHaveBeenCalled();
+  expect(h.guestControl).not.toHaveBeenCalled();
+  expect(interaction.deferUpdate).not.toHaveBeenCalled();
+  expect(interaction.reply).not.toHaveBeenCalled();
 });

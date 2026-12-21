@@ -43,8 +43,10 @@ router.use(RateLimit({
   keyGenerator: req => (req as AuthenticatedRequest).user?.discord_id ?? 'unknown',
 }));
 
+// isModerator opens the portal's moderator section; the appeals API checks the role again on every request.
 router.get('/session', (_req, res) => res.json({
   isTeamMember: true,
+  isModerator: res.locals.teamMember.roles.cache.has(env.ROLE_MODERATOR),
   displayName: res.locals.teamMember.displayName,
 }));
 

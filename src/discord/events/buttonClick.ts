@@ -3,7 +3,7 @@ import {
   ButtonInteraction,
   Client,
 } from 'discord.js';
-import guestHelperButton, { guestBanButton, guestPauseButton } from '../utils/webchatControls';
+import guestHelperButton, { guestAttentionButton, guestBanButton, guestPauseButton } from '../utils/webchatControls';
 import commandContext from '../utils/context';
 import { applicationApprove } from '../utils/application';
 import {
@@ -29,6 +29,7 @@ import { feedbackReportModal } from '../commands/global/d.feedback';
 import { purgeButton } from '../commands/guild/d.purge';
 import { TEAM_ACCEPT_PREFIX, teamAcceptButton } from '../commands/guild/d.team';
 import { mushroomPageEmbed } from '../utils/hrUtils';
+import { H2FLOW_ABOUT_ID, H2flowButton } from '../commands/guild/d.h2flow';
 
 const F = f(__filename);
 
@@ -122,6 +123,7 @@ async function handleMushroomButton(interaction: ButtonInteraction): Promise<boo
 const buttonRoutes: [string, (interaction: ButtonInteraction) => Promise<unknown>][] = [
   ['feedbackReport', feedbackReportModal],
   ['purge', purgeButton],
+  [H2FLOW_ABOUT_ID, H2flowButton],
   [TEAM_ACCEPT_PREFIX, teamAcceptButton],
   ['modHistory', modHistoryButton],
   ['moderate', modModal],
@@ -154,6 +156,10 @@ export async function buttonClick(interaction:ButtonInteraction, discordClient:C
   }
   if (buttonID.startsWith('webchatPause~web:')) {
     await guestPauseButton(interaction);
+    return;
+  }
+  if (buttonID.startsWith('webchatAttention~web:')) {
+    await guestAttentionButton(interaction);
     return;
   }
   if (/^(tripsitmeOwned|tripsitmeMeta|tripsitmeBackup|tripsitmeTeamClose|webchatBlock)~web:/.test(buttonID)) {
