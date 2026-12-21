@@ -1,44 +1,143 @@
 import {
-  ChannelType, EmbedBuilder, Guild, Message, TextChannel,
+  ComponentType, Guild, GuildMember, MessageFlags, TextDisplayBuilder,
 } from 'discord.js';
 
-const SLOT = /\{\{team-role:(\d{17,20})\}\}/g;
-const ROSTER_LABEL = /\b(?:Current Team|Held By):(?:\*\*|__)?/i;
+type RosterLabel = 'Current Team' | 'Held By';
+
+interface RosterRole {
+  name: string;
+  roleId: string;
+  details: string[];
+}
+
+interface RosterSection {
+  title: string;
+  label: RosterLabel;
+  roles: RosterRole[];
+}
+
+// A components-v2 message holds at most 4,000 characters of text.
+const ROSTER_LIMIT = 4000;
+const EMPTY: Record<RosterLabel, string> = { 'Current Team': 'None', 'Held By': 'Unassigned' };
+export const LEGACY_ROSTER = 'The roster message uses the old format. '
+  + 'Run /team roster unlink, then /team roster create.';
+
 const tracked = new Map<string, Set<string>>();
 const pending = new Map<string, ReturnType<typeof setTimeout>>();
 const queues = new Map<string, Promise<unknown>>();
 
-export function makeRosterTemplate(content: string, roles: string[]): string {
-  if (content.includes('{{team-role:')) throw new Error('The source contains reserved roster markers.');
-  let index = 0;
-  const template = content.split('\n').map(line => {
-    const match = ROSTER_LABEL.exec(line);
-    if (!match) return line;
-    const role = roles[index];
-    index += 1;
-    if (!role || role === '-') return line;
-    const prefix = line.slice(0, match.index + match[0].length);
-    return `${prefix} {{team-role:${role}}}${line.endsWith('\r') ? '\r' : ''}`;
-  }).join('\n');
-  if (!index || index !== roles.length) throw new Error('Provide one role or - for each Current Team or Held By line.');
-  if (!template.includes('{{team-role:')) throw new Error('Select at least one role to synchronize.');
-  return template;
+// Read on each call so environment changes (and test stubs) apply. A role with an empty ID is not configured in this
+// environment and is left off the roster.
+export function rosterSections(): RosterSection[] {
+  return [
+    {
+      title: 'Main Roles',
+      label: 'Current Team',
+      roles: [
+        {
+          name: 'Tripsitter',
+          roleId: env.ROLE_TRIPSITTER,
+          details: [
+            'A vetted, trusted version of Helper.',
+            `Has access to light moderation tools for the ability to moderate <#${env.CHANNEL_TRIPSIT}> sessions and `
+              + 'other channels if deemed necessary.',
+            'Has essentially the same duties as a normal Helper, but generally held to a higher standard.',
+          ],
+        },
+        {
+          name: 'Developer',
+          roleId: env.ROLE_DEVELOPER,
+          details: [
+            'Management of github issues and projects. Not necessarily a coder, but working in the “back-end”.',
+            'May have access to various parts of infrastructure or special tools, depending on their expertise.',
+          ],
+        },
+        {
+          name: 'Moderator',
+          roleId: env.ROLE_MODERATOR,
+          details: [
+            'Management of users and enforcement of rules across the network.',
+            'Has access to all moderation tools.',
+            'Most mods are normal chatters that also volunteer their time promoting the culture we want to foster.',
+          ],
+        },
+      ],
+    },
+    {
+      title: 'Leadership Roles',
+      label: 'Held By',
+      roles: [
+        {
+          name: 'Director',
+          roleId: env.ROLE_DIRECTOR,
+          details: [
+            'Central leader of TripSit as a whole',
+            'Founder, main administrator, and visionary responsible for setting the overall direction of TripSit',
+          ],
+        },
+        {
+          name: 'Discord Guy',
+          roleId: env.ROLE_DISCORDADMIN,
+          details: [
+            'Manages the technical configuration and setup of the server.',
+            'Has admin permissions but focuses on technical admin rather than internal administrative work.',
+          ],
+        },
+        {
+          name: 'Team Coordinator',
+          roleId: env.ROLE_TEAMCOORDINATOR,
+          details: [
+            'Facilitates communication across all teams.',
+            'Serves as an extension of the Director, helping to lead decision-making and coordination of the team '
+              + 'and projects.',
+          ],
+        },
+        {
+          name: 'Harm Reduction Coordinator',
+          roleId: env.ROLE_HRCOORDINATOR,
+          details: ['Primary resource for all HR related policy and practices.'],
+        },
+        {
+          name: 'Content Coordinator',
+          roleId: env.ROLE_CONTENTCOORDINATOR,
+          details: ['Provides main guidance for TripSit content such as factsheets, combos and other resources.'],
+        },
+      ],
+    },
+  ];
 }
 
-export function rosterRoleIds(template: string): string[] {
-  return [...new Set([...template.matchAll(SLOT)].map(match => match[1]))];
+export function rosterRoleIds(): string[] {
+  return [...new Set(rosterSections().flatMap(section => section.roles.map(role => role.roleId)).filter(Boolean))];
 }
 
-export function renderRoster(template: string, members: Map<string, string[]>): string {
-  return template.split('\n').map(line => line.replace(SLOT, (_, id: string) => {
-    const ids = members.get(id) ?? [];
-    if (ids.length) return ids.map(member => `<@${member}>`).join(', ');
-    return line.includes('Held By:') ? 'Unassigned' : 'None';
-  })).join('\n');
+function renderRole(role: RosterRole, label: RosterLabel, members: Map<string, string[]>): string[] {
+  const ids = members.get(role.roleId) ?? [];
+  const holders = ids.length ? ids.map(id => `<@${id}>`).join(', ') : EMPTY[label];
+  return [`- **${role.name}**`, ...role.details.map(detail => `  - ${detail}`), `  - ${label}: ${holders}`];
+}
+
+export function renderRoster(members: Map<string, string[]>): string {
+  const lines = [
+    '## About Other Team Roles',
+    '**These roles are for those that officially represent Team TripSit.**',
+    '**All team roles are manually assigned to hand-picked users, and can be differentiated from non-team roles by '
+      + 'the "TS" embossing on the role icon.**',
+  ];
+  rosterSections().forEach(section => {
+    const roles = section.roles.filter(role => role.roleId);
+    if (!roles.length) return;
+    lines.push('', `**${section.title}**`);
+    roles.forEach((role, index) => {
+      if (index) lines.push('');
+      lines.push(...renderRole(role, section.label, members));
+    });
+  });
+  return lines.join('\n');
 }
 
 export function setRosterRoles(guildId: string, roles: string[]): void {
-  tracked.set(guildId, new Set(roles.filter(role => role !== '-')));
+  tracked.set(guildId, new Set(roles));
 }
 
 export function clearRosterRoles(guildId: string): void {
@@ -62,29 +161,33 @@ export function withRosterQueue<T>(guildId: string, action: () => Promise<T>): P
   return next;
 }
 
-export async function rosterContent(guild: Guild, template: string, embedded: boolean): Promise<string> {
-  const roles = rosterRoleIds(template);
+function byDisplayName(a: GuildMember, b: GuildMember): number {
+  return a.displayName.localeCompare(b.displayName, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id);
+}
+
+export async function rosterContent(guild: Guild): Promise<string> {
+  const roles = rosterRoleIds();
   const available = await guild.roles.fetch();
   if (roles.some(id => !available.has(id))) throw new Error('A configured roster role no longer exists.');
   const members = await guild.members.fetch();
-  const entries = new Map(roles.map(id => [id, [] as string[]]));
+  const holders = new Map(roles.map(id => [id, [] as GuildMember[]]));
   members.forEach(member => {
     roles.forEach(role => {
-      if (member.roles.cache.has(role)) entries.get(role)?.push(member.id);
+      if (member.roles.cache.has(role)) holders.get(role)?.push(member);
     });
   });
-  entries.forEach(ids => {
-    ids.sort((a, b) => a.localeCompare(b));
+  holders.forEach(list => {
+    list.sort(byDisplayName);
   });
-  const content = renderRoster(template, entries);
-  if (content.length > (embedded ? 4096 : 2000)) throw new Error('The roster exceeds Discord’s message size limit.');
+  const content = renderRoster(new Map([...holders].map(([role, list]) => [role, list.map(member => member.id)])));
+  if (content.length > ROSTER_LIMIT) throw new Error('The roster exceeds Discord’s message size limit.');
   return content;
 }
 
-export function rosterPayload(content: string, embedded: boolean) {
+export function rosterPayload(content: string) {
   return {
-    content: embedded ? '' : content,
-    embeds: embedded ? [new EmbedBuilder().setDescription(content)] : [],
+    components: [new TextDisplayBuilder().setContent(content)],
+    flags: MessageFlags.IsComponentsV2 as const,
     allowedMentions: { parse: [] },
   };
 }
@@ -92,17 +195,17 @@ export function rosterPayload(content: string, embedded: boolean) {
 export async function refreshRoster(guild: Guild): Promise<void> {
   const row = await db.team_rosters.findUnique({ where: { guild_id: guild.id } });
   if (!row) return;
-  setRosterRoles(guild.id, row.role_ids);
+  setRosterRoles(guild.id, rosterRoleIds());
   const channel = await guild.channels.fetch(row.channel_id);
   if (!channel || !channel.isTextBased() || !('messages' in channel)) throw new Error('Roster channel is unavailable.');
   const message = await channel.messages.fetch(row.message_id);
   if (message.author.id !== guild.client.user.id) throw new Error('The roster message is not owned by the bot.');
-  const embedded = !message.content && Boolean(message.embeds[0]?.description);
-  const current = embedded ? message.embeds[0]?.description : message.content;
-  if (!current) throw new Error('The roster message has no content.');
-  const template = makeRosterTemplate(current, row.role_ids);
-  const content = await rosterContent(guild, template, true);
-  if (current !== content) await message.edit(rosterPayload(content, embedded || content.length > 2000));
+  // Rosters posted before the generated layout are recreated rather than converted in place.
+  if (!message.flags.has(MessageFlags.IsComponentsV2)) throw new Error(LEGACY_ROSTER);
+  const content = await rosterContent(guild);
+  const [current] = message.components;
+  if (current?.type === ComponentType.TextDisplay && current.content === content) return;
+  await message.edit(rosterPayload(content));
 }
 
 export function scheduleRoster(guild: Guild): void {
@@ -114,20 +217,4 @@ export function scheduleRoster(guild: Guild): void {
     withRosterQueue(guild.id, () => refreshRoster(guild))
       .catch(() => log.error(f(__filename), 'Team roster refresh failed. Run /team roster refresh to retry.'));
   }, 2000));
-}
-
-export function sourceMessageId(url: string, guildId: string): { channelId: string; messageId: string } | null {
-  const pattern = /^https:\/\/(?:www\.)?discord(?:app)?\.com\/channels\/(\d{17,20})\/(\d{17,20})\/(\d{17,20})\/?$/;
-  const match = pattern.exec(url);
-  return match && match[1] === guildId ? { channelId: match[2], messageId: match[3] } : null;
-}
-
-export async function fetchRosterSource(guild: Guild, channelId: string, messageId: string): Promise<{
-  channel: TextChannel;
-  message: Message;
-}> {
-  const channel = await guild.channels.fetch(channelId);
-  if (!channel || channel.type !== ChannelType.GuildText) throw new Error('Use a server text channel.');
-  const message = await channel.messages.fetch(messageId);
-  return { channel, message };
 }
