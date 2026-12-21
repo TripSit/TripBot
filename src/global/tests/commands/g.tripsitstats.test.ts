@@ -3,20 +3,75 @@ import { dbMock } from '../../../vitest/utils/mockDb';
 
 const asMock = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
 
-type Tickets = Awaited<ReturnType<typeof dbMock.user_tickets.findMany>>;
-const tickets = (n: number) => Array.from({ length: n }, () => ({})) as unknown as Tickets;
+type Waits = Awaited<ReturnType<typeof dbMock.user_tickets.findMany>>;
+const at = (minute: number, second = 0) => new Date(Date.UTC(2026, 11, 1, 12, minute, second));
+// A wait that started at minute 0: response_due_at is five minutes later.
+const wait = (respondedAt: Date | null, teamRemindedAt: Date | null = null) => ({
+  response_due_at: at(5), responded_at: respondedAt, team_reminded_at: teamRemindedAt,
+});
+const mockCounts = (...counts: number[]) => counts.forEach(n => dbMock.user_tickets.count.mockResolvedValueOnce(n));
+const mockWaits = (waits: ReturnType<typeof wait>[]) => dbMock.user_tickets.findMany
+  .mockResolvedValueOnce(waits as unknown as Waits);
 
 describe('getTripSitStatistics', () => {
   it('summarises ticket counts and signs the differences', async () => {
-    dbMock.user_tickets.findMany
-      .mockResolvedValueOnce(tickets(5))
-      .mockResolvedValueOnce(tickets(3))
-      .mockResolvedValueOnce(tickets(10))
-      .mockResolvedValueOnce(tickets(12));
+    mockCounts(5, 3, 10, 12);
+    mockWaits([]);
     const out = await getTripSitStatistics('session');
     expect(out).toContain('Tickets this month: 5');
     expect(out).toContain('Tickets last month: 3 (+2)');
     expect(out).toContain('Tickets last year: 12 (-2)');
+    expect(out).toContain('- No tracked sessions yet.');
+  });
+
+  it('counts last year up to the first instant of this year', async () => {
+    mockCounts(0, 0, 0, 0);
+    mockWaits([]);
+    await getTripSitStatistics('session');
+    const lastYear = dbMock.user_tickets.count.mock.calls[3][0] as { where: { created_at: { gte: Date; lt: Date } } };
+    const { gte, lt } = lastYear.where.created_at;
+    expect(lt.getFullYear()).toBe(gte.getFullYear() + 1);
+    expect([lt.getMonth(), lt.getDate(), lt.getHours(), lt.getMinutes(), lt.getSeconds()]).toEqual([0, 1, 0, 0, 0]);
+  });
+
+  it('reports response times from timestamps only', async () => {
+    mockCounts(0, 0, 0, 0);
+    mockWaits([
+      wait(at(1)),
+      wait(at(3)),
+      wait(at(8), at(5)),
+      wait(null, at(5)),
+    ]);
+    const out = await getTripSitStatistics('session');
+    expect(dbMock.user_tickets.findMany).toHaveBeenLastCalledWith({
+      where: { type: 'TRIPSIT', response_due_at: { gte: expect.any(Date), lte: expect.any(Date) } },
+      select: { response_due_at: true, responded_at: true, team_reminded_at: true },
+    });
+    expect(out).toContain('Response times (TripSit sessions, last 30 days):');
+    expect(out).toContain('- Sessions tracked: 4');
+    expect(out).toContain('- Answered: 3 (median 3m 0s, average 4m 0s)');
+    expect(out).toContain('- Answered within 5 minutes: 2 (50%)');
+    expect(out).toContain('- Team pinged after 5 minutes: 2 (50%)');
+    expect(out).toContain('- No response recorded: 1');
+  });
+
+  it('takes the middle pair for an even number of answers and formats short and long waits', async () => {
+    mockCounts(0, 0, 0, 0);
+    mockWaits([wait(at(0, 20)), wait(at(0, 40))]);
+    expect(await getTripSitStatistics('session')).toContain('- Answered: 2 (median 30s, average 30s)');
+
+    mockCounts(0, 0, 0, 0);
+    mockWaits([wait(new Date(at(0).getTime() + 75 * 60 * 1000))]);
+    expect(await getTripSitStatistics('session')).toContain('- Answered: 1 (median 1h 15m, average 1h 15m)');
+  });
+
+  it('reports tracked sessions that nobody answered', async () => {
+    mockCounts(0, 0, 0, 0);
+    mockWaits([wait(null, at(5))]);
+    const out = await getTripSitStatistics('session');
+    expect(out).toContain('- Answered: 0\n');
+    expect(out).toContain('- Answered within 5 minutes: 0 (0%)');
+    expect(out).toContain('- No response recorded: 1');
   });
 
   it('reports when no commands were used, with filters', async () => {
@@ -57,7 +112,7 @@ describe('getTripSitStatistics', () => {
 
   it('falls back on unknown features and database errors', async () => {
     expect(await getTripSitStatistics('bogus')).toBe('No stats found.');
-    dbMock.user_tickets.findMany.mockRejectedValueOnce(new Error('db'));
+    dbMock.user_tickets.count.mockRejectedValueOnce(new Error('db'));
     expect(await getTripSitStatistics('session')).toBe('No stats found.');
   });
 });
