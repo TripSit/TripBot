@@ -1,7 +1,4 @@
-// import {
-//   Client,
-//   Interaction,
-// } from 'discord.js';
+import { ChatInputCommandInteraction, MessageComponentInteraction } from 'discord.js';
 import {
   InteractionType,
   MessageFlags,
@@ -13,11 +10,49 @@ import { commandRun } from '../utils/commandRun';
 import { autocomplete } from './autocomplete';
 import { buttonClick } from './buttonClick';
 import { selectMenu } from './selectMenu';
-// import { Users } from '../../global/@types/database';
 import { botBannedUsers } from '../utils/populateBotBans';
-import modalSubmit from './modalSubmit';
+import { getOrCreateUser } from '../../global/utils/dbRecords';
+import { touchLastSeen } from '../../global/utils/lastSeen';
+import { dataSensitiveCommands } from '../utils/commandStats';
 
 const F = f(__filename);  // eslint-disable-line
+
+async function recordCommandUsage(interaction: ChatInputCommandInteraction): Promise<void> {
+  const subcommand = interaction.options.getSubcommand(false);
+  const commandName = subcommand ? `${interaction.commandName} ${subcommand}` : interaction.commandName;
+
+  // Only TripSit guild members get a user record just for using the bot; other guilds' users aren't tracked
+  // Privacy deletion runs concurrently with accounting; never recreate the account it is removing.
+  const deletingProfile = interaction.commandName === 'privacy' && subcommand === 'delete';
+  if (interaction.guildId === env.DISCORD_GUILD_ID && !deletingProfile) {
+    touchLastSeen(await getOrCreateUser(interaction.user.id));
+  }
+
+  // Personal doses, moderation and reports are never kept, not even as stats.
+  if (dataSensitiveCommands.includes(interaction.commandName)) return;
+
+  // Usage stats must never break the command that already ran.
+  try {
+    const usedAt = new Date();
+    await db.command_usage.upsert({
+      where: { command: commandName },
+      create: { command: commandName, usage_count: 1, last_used_at: usedAt },
+      update: { usage_count: { increment: 1 }, last_used_at: usedAt },
+    });
+  } catch (error) {
+    log.error(F, `Failed to record command usage: ${error}`);
+  }
+}
+
+function routeComponent(interaction: MessageComponentInteraction): void {
+  if (interaction.isContextMenuCommand()) {
+    commandRun(interaction, discordClient);
+  } else if (interaction.isAnySelectMenu()) {
+    selectMenu(interaction);
+  } else if (interaction.isButton()) {
+    buttonClick(interaction, discordClient);
+  }
+}
 
 export const interactionCreate: InteractionCreateEvent = {
   name: 'interactionCreate',
@@ -39,42 +74,7 @@ export const interactionCreate: InteractionCreateEvent = {
       // log.debug(F, `Interaction isChatInputCommand!`);
       // log.info(F, `Decided to run slash command in ${new Date().getTime() - startTime}ms`);
       commandRun(interaction, discordClient);
-      const subcommand = interaction.options.getSubcommand(false);
-      const commandName = subcommand ? `${interaction.commandName} ${subcommand}` : interaction.commandName;
-
-      // Get all options passed to the command
-      const options = interaction.options.data;
-
-      await db.users.upsert({
-        where: { discord_id: interaction.user.id },
-        update: {},
-        create: {
-          discord_id: interaction.user.id,
-        },
-      });
-
-      const commandUsage = await db.command_usage.create({
-        data: {
-          command: commandName,
-          created_at: new Date(),
-          channel_id: interaction.channel?.id ?? '0',
-          guild_id: interaction.guild?.id ?? null,
-        },
-      });
-
-      // Now create the parameters linked to the command_usage entry
-      const parameterEntries = options
-        .filter(opt => opt.name !== subcommand) // optional: skip subcommand if already part of the command name
-        .map(opt => ({
-          name: opt.name,
-          value: String(opt.value ?? ''), // Prisma expects string
-          usage_id: commandUsage.id, // Use the command_usage ID to link to command_parameters
-        }));
-
-      // Create the parameters in the database
-      await db.command_usage_parameter.createMany({
-        data: parameterEntries,
-      });
+      await recordCommandUsage(interaction);
 
       return;
     }
@@ -82,7 +82,6 @@ export const interactionCreate: InteractionCreateEvent = {
     if (interaction.type === InteractionType.ApplicationCommand
       // Right click command
       && interaction.isContextMenuCommand()) {
-      // log.debug(F, `interaction.isContextMenuCommand(): ${interaction.isContextMenuCommand()}`);
       commandRun(interaction, discordClient);
       return;
     }
@@ -93,22 +92,7 @@ export const interactionCreate: InteractionCreateEvent = {
     }
 
     if (interaction.type === InteractionType.MessageComponent) {
-      if (interaction.isContextMenuCommand()) {
-        commandRun(interaction, discordClient);
-        return;
-      }
-      if (interaction.isAnySelectMenu()) {
-        selectMenu(interaction);
-        return;
-      }
-      if (interaction.isButton()) {
-        buttonClick(interaction, discordClient);
-      }
-      // log.debug(F, `Unknown interaction!`);
-    }
-
-    if (interaction.type === InteractionType.ModalSubmit) {
-      modalSubmit(interaction);
+      routeComponent(interaction);
     }
   },
 };

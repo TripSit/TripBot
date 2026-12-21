@@ -84,7 +84,7 @@ export async function getUserRoleMappings(identifier:string):Promise<any | false
  * @param {String} identifier can be a username, email or UUID.
  * @param  {String} roleName human-readable name of the role (case sensitive!)
  */
-export async function hasRole(identifier:string, roleName:string):Promise<Boolean> {
+export async function hasRole(identifier:string, roleName:string):Promise<boolean> {
   await ensureAuthentication();
   const userRoleMappings = await getUserRoleMappings(identifier);
   if (!userRoleMappings) return false;
@@ -126,7 +126,7 @@ export async function setUserAttribute(
   identifier:string,
   attributeName:string,
   attributeValue:string,
-):Promise<Boolean> {
+):Promise<boolean> {
   await ensureAuthentication();
   try {
     await kcAdminClient.users.update(
@@ -150,7 +150,7 @@ export async function setUserAttribute(
  *
  * @returns {UserAttribute}
  */
-// eslint-disable-next-line max-len
+// eslint-disable-next-line @stylistic/max-len
 export async function getUserAttribute(identifier:string, attributeName:string): Promise<{ name: string, value: string } | false> {
   await ensureAuthentication();
   const user = await findUser(identifier);

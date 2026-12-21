@@ -1,5 +1,7 @@
 import {
   Colors,
+  DiscordAPIError,
+  RESTJSONErrorCodes,
   SlashCommandBuilder,
   TextChannel,
   MessageFlags,
@@ -34,15 +36,31 @@ let maxBusynessDetails = {
   density: 0,
 };
 
+/**
+ * Spamminess is the Gini coefficient of the per-user message counts: 0 when everyone sent the same number of
+ * messages, approaching 1 when one person sent nearly all of them.
+ */
+export function calculateSpamminess(messageCounts: number[]): number {
+  const n = messageCounts.length;
+  const total = messageCounts.reduce((sum, count) => sum + count, 0);
+  if (n === 0 || total === 0) return 0;
+
+  // The rank-weighted sum only measures inequality when the counts are in ascending order
+  const sorted = [...messageCounts].sort((a, b) => a - b);
+  const rankWeighted = sorted.reduce((sum, count, index) => sum + (index + 1) * count, 0);
+  const gini = (2 * rankWeighted) / (n * total) - (n + 1) / n;
+  return Math.min(Math.max(gini, 0), 1);
+}
+
 async function calculateBusyness(
   channel: TextChannel,
 ): Promise<{
-    busynessScore: number;
-    messageCount: number;
-    userCount: number;
-    spamminess: number;
-    density: number;
-  }> {
+  busynessScore: number;
+  messageCount: number;
+  userCount: number;
+  spamminess: number;
+  density: number;
+}> {
   const now = Date.now();
   const oneMinuteAgo = now - 60 * 1000;
 
@@ -56,7 +74,7 @@ async function calculateBusyness(
   recentMessages.forEach(message => {
     userMessageCounts.set(
       message.author.id,
-      (userMessageCounts.get(message.author.id) || 0) + 1,
+      (userMessageCounts.get(message.author.id) ?? 0) + 1,
     );
   });
 
@@ -64,23 +82,7 @@ async function calculateBusyness(
   const userCount = uniqueUsers.size;
 
   // Calculate the Spamminess (S)
-  const messageCounts = Object.values(userMessageCounts);
-  const n = messageCounts.length;
-  const totalMessages = messageCounts.reduce((sum, count) => sum + count, 0);
-
-  let spamminess = 0;
-  if (n > 0 && totalMessages > 0) {
-    let cumulativeSum = 0;
-    let magicNumerator = 0;
-
-    messageCounts.forEach((count, index) => {
-      cumulativeSum += count;
-      magicNumerator += (index + 1) * count; // Adjust index logic if needed
-    });
-
-    spamminess = 1 - (2 * magicNumerator) / (n * cumulativeSum);
-    spamminess = Math.min(Math.max(spamminess, 0), 1);
-  }
+  const spamminess = calculateSpamminess([...userMessageCounts.values()]);
 
   // Calculate the Density (D)
   const density = userCount > 0 ? messageCount / userCount : 0;
@@ -102,19 +104,14 @@ async function calculateBusyness(
 
 let loungeChannel: TextChannel | null = null; // Cache the channel object
 
-async function checkBusyness() {
+async function updateBusyness() {
   const startTime = Date.now(); // Start timing
   const now = startTime; // Use a single `now` variable for consistency
 
   // Fetch the channel only once and reuse it
   if (!loungeChannel) {
-    try {
-      loungeChannel = (await msg.client.channels.fetch(env.CHANNEL_LOUNGE)) as TextChannel;
-      log.debug(F, 'Fetched lounge channel.');
-    } catch (error) {
-      log.error(F, 'Failed to fetch lounge channel');
-      return;
-    }
+    loungeChannel = (await msg.client.channels.fetch(env.CHANNEL_LOUNGE)) as TextChannel;
+    log.debug(F, 'Fetched lounge channel.');
   }
 
   const fetchStart = now;
@@ -133,7 +130,6 @@ async function checkBusyness() {
 
   if (recentMessages.size === 0) {
     log.debug(F, 'No new messages in the last minute. Skipping busyness check.');
-    setTimeout(checkBusyness, interval); // Schedule the next check
     return;
   }
 
@@ -194,14 +190,23 @@ async function checkBusyness() {
     )
     .setColor(Colors.Blurple);
 
-  try {
-    await msg.edit({ embeds: [embed] });
-  } catch (error) {
-    log.debug(F, 'Failed to update embed. Embed might have been deleted.');
-    return; // Stop the process if the embed cannot be updated
-  }
+  await msg.edit({ embeds: [embed] });
+}
 
-  setTimeout(checkBusyness, interval);
+async function checkBusyness() {
+  let keepChecking = true;
+  try {
+    await updateBusyness();
+  } catch (error) {
+    if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMessage) {
+      keepChecking = false;
+      log.debug(F, 'Busyness embed was deleted; stopping its updates.');
+    } else {
+      log.error(F, 'Busyness check failed; retrying on the next interval.');
+    }
+  } finally {
+    if (keepChecking) setTimeout(checkBusyness, interval);
+  }
 }
 
 export const dBusyness: SlashCommand = {
@@ -211,9 +216,10 @@ export const dBusyness: SlashCommand = {
     .addSubcommand(subcommand => subcommand
       .setName('post')
       .setDescription('Post the busyness embed')
+      // Posting the live busyness display is public by default.
       .addBooleanOption(option => option
         .setName('ephemeral')
-        .setDescription('Set to "True" to show the response only to you')))
+        .setDescription('Set to False to show the response to everyone')))
     .addSubcommand(subcommand => subcommand
       .setName('set')
       .setDescription('Update the busyness configuration')
@@ -231,7 +237,10 @@ export const dBusyness: SlashCommand = {
       .addNumberOption(option => option
         .setName('value')
         .setDescription('The new value for the configuration key')
-        .setRequired(true))) as SlashCommandBuilder,
+        .setRequired(true))
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription('Set to False to show the response to everyone'))) as SlashCommandBuilder,
   async execute(interaction) {
     log.debug(F, await commandContext(interaction));
 
@@ -261,7 +270,7 @@ export const dBusyness: SlashCommand = {
       });
 
       // Start the busyness check loop
-      checkBusyness();
+      await checkBusyness();
     } else if (subcommand === 'set') {
       // Handle the "set" subcommand
       const key = interaction.options.getString('key', true);
@@ -272,7 +281,7 @@ export const dBusyness: SlashCommand = {
 
       await interaction.reply({
         content: `Updated \`${key}\` to \`${value}\`.`,
-        ephemeral: true,
+        flags: (interaction.options.getBoolean('ephemeral') ?? true) ? MessageFlags.Ephemeral : undefined,
       });
 
       log.debug(F, `Updated busynessConfig: ${key} = ${value}`);

@@ -14,8 +14,6 @@ const F = f(__filename);
 
 // https://discordjs.guide/popular-topics/audit-logs.html#who-deleted-a-message
 
-export default emojiUpdate;
-
 export const emojiUpdate: EmojiUpdateEvent = {
   name: 'emojiUpdate',
   async execute(oldEmoji, newEmoji) {
@@ -66,12 +64,14 @@ export const emojiUpdate: EmojiUpdateEvent = {
 
     if (auditLog.executor) {
       response = `Emoji **${newEmoji.toString()}** was updated by ${auditLog.executor.tag}:`;
-      response += `\n${changes.join('\n')}`; // eslint-disable-line max-len
+      response += `\n${changes.join('\n')}`; // eslint-disable-line @stylistic/max-len
     } else {
       response = `Emoji ${newEmoji.toString()} was updated, but the audit log was inconclusive.`;
-      response += `\n${changes.join('\n')}`; // eslint-disable-line max-len
+      response += `\n${changes.join('\n')}`; // eslint-disable-line @stylistic/max-len
     }
 
     await channel.send(response);
   },
 };
+
+export default emojiUpdate;

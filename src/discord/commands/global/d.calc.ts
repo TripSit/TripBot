@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { stripIndents } from 'common-tags';
 import {
   ChatInputCommandInteraction,
@@ -22,7 +22,7 @@ import {
 } from '../../../global/utils/opioids';
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
-import { embedTemplate } from '../../utils/embedTemplate';
+import { embedTemplate, errorEmbed } from '../../utils/embedTemplate';
 
 const F = f(__filename);
 
@@ -72,6 +72,8 @@ async function dCalcBenzo(
   const embedDescription = stripIndents`
       **Research and test your substances before using them.**
       Start with a lower dose than the calculator shows. Everybody reacts differently.
+
+      More about these substances: \`/drug substance:${drugA}\` and \`/drug substance:${drugB}\`
       `;
   return buildCalcEmbed(embedTitle, embedDescription, Colors.Red, isError);
 }
@@ -95,11 +97,11 @@ async function dCalcDXM(
   const taking = interaction.options.getString('taking', true);
 
   const results = await calcDxm(givenWeight, weightUnits, taking);
-  const dosageData = results.data as DxmDataType;
+  const dosageData = results.data;
   const { units } = results;
 
   const embedTitle = 'DXM Dosages';
-  const embedDescription = `For a ${givenWeight}${weightUnits} individual taking ${taking}`;
+  const embedDescription = `For a ${givenWeight}${weightUnits} individual taking ${taking}\n\nMore about DXM: \`/drug substance:dxm\``;
   const embed = await buildCalcEmbed(embedTitle, embedDescription);
   let header = true;
   Object.keys(dosageData).forEach(key => {
@@ -137,6 +139,7 @@ async function dCalcKetamine(
 
   const data = await calcKetamine(givenWeight, weightUnits);
 
+  embed.setDescription('More about ketamine: `/drug substance:ketamine`');
   embed.addFields(
     {
       name: 'Insufflated',
@@ -183,6 +186,7 @@ async function dCalcMDMA(
     As dosage increases, so does the likelihood of experiencing negative side effects. \
     Keeping doses in the light to medium range can help maximize pleasurable effects while minimizing discomfort. \
     For more information check out [RollSafe](https://rollsafe.org/mdma-dosage/).`;
+  description += '\n\nMore about MDMA: `/drug substance:mdma`';
   embed.setDescription(description);
   return embed;
 }
@@ -216,15 +220,12 @@ async function dCalcNasal(
     .setImage(imageUrl);
 
   if (calculationType === 'solvent') {
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     // log.debug(F, `amount: ${amount}`);
     // log.debug(F, `desired_mg_per_push: ${desiredMgPerPush}`);
     // log.debug(F, `ml_per_push: ${mlPerPush}`);
     embed.setDescription(`You'll need ~${await calcSolvent(amount, desiredMgPerPush, mlPerPush)}ml of solvent (water)`);
   } else if (calculationType === 'substance') {
-    // log.debug(F, `amount: ${amount}`);
-    // log.debug(F, `desired_mg_per_push: ${desiredMgPerPush}`);
-    // log.debug(F, `ml_per_push: ${mlPerPush}`);
     embed.setDescription(`You'll need ~${await calcSubstance(amount, desiredMgPerPush, mlPerPush)}mg of the substance`);
   }
   return embed;
@@ -256,18 +257,17 @@ async function dCalcPsychedelics(
   const drug = (drugType === 'lsd') ? 'LSD' : 'Mushrooms';
   const units = (drugType === 'lsd') ? 'ug' : 'g';
 
-  let title = `${result} ${units} of ${drug} is needed to feel the same effects as`;
-  if (desiredDose) {
-    title = `${title} ${desiredDose} ${units} of ${drug} when ${lastDose} ${units} were taken ${days} days ago.`;
-  } else {
-    title = `${title} ${lastDose} ${units} of ${drug} taken ${days} days ago.`;
-  }
+  // desiredDose is at least 1 here (smaller values were rejected above)
+  const title = `${result} ${units} of ${drug} is needed to feel the same effects as `
+    + `${desiredDose} ${units} of ${drug} when ${lastDose} ${units} were taken ${days} days ago.`;
 
   return buildCalcEmbed(
     title,
     stripIndents`
     This ESTIMATE only works for lysergamides such as LSD and tryptamines such as Magic Mushrooms.
     As all bodies and brains are different, results may vary. 
+    More about this substance: \`/drug substance:${drugType === 'lsd' ? 'lsd' : 'mushrooms'}\`
+
     [Credit to cyberoxide's Codepen](https://codepen.io/cyberoxide/pen/BaNarGd) and [AdmiralAcid's post on reddit](https://www.reddit.com/r/LSD/comments/4dzh9s/lsd_tolerance_calculator_improved/) `,
     Colors.Red,
   );
@@ -296,66 +296,15 @@ function fitOpioidTitle(text: string): string {
   return text.length > 256 ? `${text.slice(0, 253)}...` : text;
 }
 
-/**
- * Renders an opioid conversion. The maths is in g.calc; this only decides how it reads.
- * @param interaction
- * @returns {Promise<EmbedBuilder>}
- */
-async function dCalcOpioid(
-  interaction:ChatInputCommandInteraction,
-):Promise<EmbedBuilder> {
-  const dosage = interaction.options.getNumber('i_have', true);
-  const drugA = interaction.options.getString('mg_of', true);
-  const drugB = interaction.options.getString('and_i_want_the_dose_of', true);
-  const levelOfDetail = interaction.options.getString('level_of_detail', true);
+type OpioidField = { name: string, value: string, inline?: boolean };
+type OpioidConversion = Extract<Awaited<ReturnType<typeof calcOpioid>>, { ok: true }>;
 
-  const result = await calcOpioid(dosage, drugA, drugB);
-
-  if (!result.ok) {
-    return embedTemplate()
-      .setColor(Colors.Red)
-      .setTitle('I could not run that conversion')
-      .setDescription(stripIndents`
-        ${result.message}
-
-        Doses go in as milligrams (mg), and both opioids should be picked from the autocomplete list so they match the table exactly.`);
-  }
-
+function buildOpioidFields(result: OpioidConversion, unit: ReturnType<typeof doseUnit>): OpioidField[] {
   const {
-    from, to, fromRoute, toRoute, morphineEquivalent, equianalgesic, cautiousStart, otherRoutes, sameDrug,
+    from, to, toRoute, equianalgesic, cautiousStart, otherRoutes, sameDrug,
   } = result;
 
-  const fromPotency = from.potency[fromRoute];
-  const toPotency = to.potency[toRoute];
-  // Pick one unit for the whole reply, so the headline is not in mg while the reduced figure is in mcg.
-  const unit = doseUnit(equianalgesic);
-  const fromDesc = `${ROUTE_SHORT[fromRoute]} ${from.name}`;
-  const toDesc = `${ROUTE_SHORT[toRoute]} ${to.name}`;
-
-  // Saying "via oral morphine" is noise when morphine is already one of the two sides.
-  const viaMorphine = from.name !== MORPHINE_NAME && to.name !== MORPHINE_NAME;
-  const potencyLine = `Potency vs oral morphine: ${from.name} ${fromPotency ? formatPotency(fromPotency) : 'unknown'}, ${to.name} ${toPotency ? formatPotency(toPotency) : 'unknown'}.`;
-  const morphineStep = viaMorphine ? `Converted via **${formatDose(morphineEquivalent)} oral morphine**. ` : '';
-
-  const embed = embedTemplate()
-    .setColor(Colors.Red)
-    .setTitle(fitOpioidTitle(`${dosage} mg ${fromDesc} is ~${formatDose(equianalgesic, unit)} ${toDesc}`))
-    .setDescription(`${morphineStep}${potencyLine} [Source](${OPIOID_SOURCE_URL})`);
-
-  // Unnamed block so it reads as running text, the way /calc benzo presents the same advice.
-  const closing = { name: '\u200B', value: fitOpioidField(OPIOID_CLOSING) };
-
-  // Short mode: just the answer, how we got there, and the standing advice.
-  if (levelOfDetail === OPIOID_DETAIL_SHORT) return embed.addFields([closing]);
-
-  const fields: { name: string, value: string, inline?: boolean }[] = [];
-
-  if (cautiousStart) {
-    fields.push({
-      name: 'Start low',
-      value: fitOpioidField(`**${formatDose(cautiousStart, unit)}**`),
-    });
-  }
+  const fields: OpioidField[] = [];
 
   const routeLines = otherRoutes.map(route => `**${ROUTE_LABELS[route.roa]}** - ${formatDose(route.dose, unit)}${route.estimated ? ' \\*' : ''}`);
   // One footnote beats repeating the same caveat on every line.
@@ -370,9 +319,15 @@ async function dCalcOpioid(
     });
   }
 
-  if (to.onset) fields.push({ name: 'Onset', value: fitOpioidField(to.onset), inline: true });
-  if (to.duration) fields.push({ name: 'Duration', value: fitOpioidField(to.duration), inline: true });
-  if (to.halfLife) fields.push({ name: 'Half-life', value: fitOpioidField(to.halfLife), inline: true });
+  if (to.onset) {
+    fields.push({ name: 'Onset', value: fitOpioidField(to.onset), inline: true });
+  }
+  if (to.duration) {
+    fields.push({ name: 'Duration', value: fitOpioidField(to.duration), inline: true });
+  }
+  if (to.halfLife) {
+    fields.push({ name: 'Half-life', value: fitOpioidField(to.halfLife), inline: true });
+  }
 
   if (isMicrogramScale(equianalgesic)) {
     fields.push({
@@ -398,12 +353,69 @@ async function dCalcOpioid(
     ]),
   ].slice(0, OPIOID_MAX_NOTES);
 
-  // This explains the Start low figure, so it leads and does not count against the cap.
   const notes = cautiousStart ? [OPIOID_CROSS_TOLERANCE, ...drugNotes] : drugNotes;
 
   if (notes.length > 0) {
     fields.push({ name: 'Worth knowing', value: fitOpioidField(notes.map(note => `• ${note}`).join('\n')) });
   }
+
+  return fields;
+}
+
+/**
+ * Renders an opioid conversion. The maths is in g.calc; this only decides how it reads.
+ * @param interaction
+ * @returns {Promise<EmbedBuilder>}
+ */
+async function dCalcOpioid(
+  interaction:ChatInputCommandInteraction,
+):Promise<EmbedBuilder> {
+  const dosage = interaction.options.getNumber('i_have', true);
+  const drugA = interaction.options.getString('mg_of', true);
+  const drugB = interaction.options.getString('and_i_want_the_dose_of', true);
+  const levelOfDetail = interaction.options.getString('level_of_detail', true);
+
+  const result = await calcOpioid(dosage, drugA, drugB);
+
+  if (!result.ok) {
+    return errorEmbed(stripIndents`
+        ${result.message}
+
+        Doses go in as milligrams (mg), and both opioids should be picked from the autocomplete list so they match the table exactly.`).setTitle('I could not run that conversion');
+  }
+
+  const {
+    from, to, fromRoute, toRoute, morphineEquivalent, equianalgesic, cautiousStart,
+  } = result;
+
+  const fromPotency = from.potency[fromRoute];
+  const toPotency = to.potency[toRoute];
+  // Pick one unit for the whole reply, so the headline is not in mg while the reduced figure is in mcg.
+  const unit = doseUnit(equianalgesic);
+  const fromDesc = `${ROUTE_SHORT[fromRoute]} ${from.name}`;
+  const toDesc = `${ROUTE_SHORT[toRoute]} ${to.name}`;
+
+  // Saying "via oral morphine" is noise when morphine is already one of the two sides.
+  const viaMorphine = from.name !== MORPHINE_NAME && to.name !== MORPHINE_NAME;
+  const potencyLine = `Potency vs oral morphine: ${from.name} ${fromPotency ? formatPotency(fromPotency) : 'unknown'}, ${to.name} ${toPotency ? formatPotency(toPotency) : 'unknown'}.`;
+  const morphineStep = viaMorphine ? `Converted via **${formatDose(morphineEquivalent)} oral morphine**. ` : '';
+
+  const embed = errorEmbed(`${morphineStep}${potencyLine} [Source](${OPIOID_SOURCE_URL})`)
+    .setTitle(fitOpioidTitle(`${dosage}mg ${fromDesc} is ~${formatDose(equianalgesic, unit)} ${toDesc}`));
+
+  // Unnamed block so it reads as running text, the way /calc benzo presents the same advice.
+  const closing = { name: '\u200B', value: fitOpioidField(OPIOID_CLOSING) };
+
+  // Short mode: just the answer, how we got there, and the standing advice.
+  if (levelOfDetail === OPIOID_DETAIL_SHORT) {
+    return embed.addFields([closing]);
+  }
+
+  if (cautiousStart) {
+    embed.setDescription(`${embed.data.description}\n### Start low and check usual dosing ranges.`);
+  }
+
+  const fields = buildOpioidFields(result, unit);
 
   // Reserved up front so a drug with long notes can never crowd the advice out.
   let used = (embed.data.title?.length ?? 0) + (embed.data.description?.length ?? 0)
@@ -411,7 +423,9 @@ async function dCalcOpioid(
 
   const affordable = fields.filter(field => {
     const cost = field.name.length + field.value.length;
-    if (used + cost > OPIOID_EMBED_BUDGET) return false;
+    if (used + cost > OPIOID_EMBED_BUDGET) {
+      return false;
+    }
     used += cost;
     return true;
   });
@@ -458,7 +472,7 @@ export const dCalc: SlashCommand = {
         )
         .setRequired(true))
       .addStringOption(option => option.setName('taking')
-        // eslint-disable-next-line max-len
+        // eslint-disable-next-line @stylistic/max-len
         .setDescription('What are you taking? All products (except RoboTablets) contain DXM hBr.')
         .addChoices(
           { name: 'RoboTablets (30 mg freebase tablets)', value: 'RoboTablets (30 mg tablets)' },

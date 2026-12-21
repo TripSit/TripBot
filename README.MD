@@ -9,6 +9,9 @@
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for branch/PR conventions and how to run checks before opening a pull request.
 
+Follow the [PR to production walkthrough](docs/pr-to-production.md) for automatic UAT queueing,
+deployment verification, UAT testing, and production sign-off.
+
 ## About
 TripBot is multi-platform open-source bot that is a major part of the **[TripSit](https://tripsit.me)** project.
 It is primarily a discord bot, but has been built modularly to allow for easy expansion to other platforms such as IRC, Matrix, and Telegram.
@@ -29,11 +32,16 @@ Want to help out?
 Contributing to TripBot is super appreciated, and it's easy to get involved: [Join our Discord guild](https://discord.gg/tripsit) and check out the Development sections to get started.
 
 ### Features
+
+Administrators can use `/team roster create` to publish a roster that updates when configured roles change.
+The bot checks current server roles and stores the linked message and role IDs without keeping a separate member list.
+See [team roster setup](docs/team-roster.md) for the role order and channel requirements.
+
 Fully Typescript
 Postgres Relational Database
 Prisma ORM and Client
 Discord.js
-Jest Testing
+Vitest Testing
 SonarQube Code Quality
 Docker Containerized
 ESlint Linting
@@ -66,8 +74,9 @@ host machine or inside the container show up in both places.
 
 **Start the bot**
 
-Nothing to do here — the devcontainer's `postStartCommand` runs `npm run tripbot:dev` automatically once the
-container is up, compiling with `tsc-watch` and running the bot in a `tmux` session.
+Nothing to do here — the devcontainer's `postStartCommand` runs `npm run tripbot:start` automatically once the
+container is up, compiling with `tsc-watch` and running the bot in a detached `tmux` session. (`npm run tripbot:dev`
+does the same and then attaches to the logs; `npm run tripbot:restart` stops, starts and attaches.)
 
 **View logs**
 
@@ -77,8 +86,9 @@ This attaches to the `tmux` session and shows you the bot's live output. Detach 
 
 **Deploy commands**
 
-Registering slash commands with Discord is *not* automatic — run this once after first setup, and again any time you
-add a command or change an existing command's options:
+The bot registers its slash commands with Discord automatically every time it starts, and skips the Discord call when
+the definitions have not changed since the last deploy, so restarting the bot after you add a command or change its
+options is enough. To deploy them manually (for example from outside the container), run:
 
 ```npm run tripbot:deployCommands```
 
@@ -90,15 +100,29 @@ cross the Windows/Mac-to-Linux bind mount) and rebuilds/restarts the bot when yo
 **Lint**
 
 It's /highly/ recommended to use the eslint extension, and allow vscode the auto-fix your linting errors.
-Jest tests are a WIP.
 
 ```npm run tripbot:lint```
 
 **Test**
 
-Jest tests are a WIP and while appreciated it's not required to add tests to your code
+Tests run with [Vitest](https://vitest.dev). Behavior you add or change needs tests, and CI enforces a coverage
+threshold (see `vitest.config.mts`), so new code paths should be covered.
 
 ```npm run tripbot:test```
+
+Run one file with `npx vitest run path/to/file.test.ts` and coverage with `npx vitest run --coverage`. Tests live next
+to the layer they cover:
+
+```
+src/vitest/              : Shared test infrastructure (the Discord.js mock and a mocked Prisma client)
+src/discord/tests/       : Discord command, event and util tests (global/ and guild/ mirror src/discord/commands)
+src/global/tests/        : Business-logic (g.*) and util tests
+src/irc/tests/           : IRC connection and bridge tests
+src/api/*.test.ts        : API route tests
+```
+
+Add a `tsconfig.json` that extends `tsconfig.vitest.json` to any new test folder, and check test code with
+`npx tsc --noEmit --project tsconfig.vitest.json`.
 
 ### Folder Structure ##
 ```
@@ -110,7 +134,7 @@ src/discord  : Discord specific code, see "How commands work" below
 src/docker   : Dockerfiles for the various containers
 src/global   : Global functions that are used by multiple commands. See "How commands work" below
 src/irc      : IRC specific code, see "How commands work" below.
-src/jest     : Jest testing code.
+src/vitest   : Shared Vitest test infrastructure (tests themselves live in each layer's tests/ folder).
 src/matrix   : Matrix specific code, see "How commands work" below.
 src/pgadmin4 : PGAdmin4 webserver, used in database development, see "Database Development" below.
 src/postgres : Postgres startup script, used in database development, see "Database Development" below.
@@ -143,21 +167,7 @@ To use moderation commands in your TripBot instance, you must have the Moderator
 
 If you need this role, please ask Moonbear.
 
-**AI Features**:
-
-To use AI features in your TripBot instance, you need to do a few things.
-
-First, you will need the Developer role on the development server.
-
-Once again, if you need this role, please ask Moonbear.
-
-Second, you must set the OpenAI key/org and the Gemini key in the .env file. If you're using ChatGPT, you will still need the Gemini key set, but it can be a placeholder, e.g "abc". Since the ChatGPT API isn't free, you will need either a ChatGPT Pro subscription or ChatGPT credits to use their API.
-
-Lastly, you'll need to go into a channel and use /ai setup. This is what the Developer role is needed for.
-
-Go into a channel, preferably #bot-spam, and after using /ai setup, accept the ToS in the help tab. Then, add a persona in the persona tab and proceed to the setup tab to finish your setup and select a channel.
-
-That's it. You're done! Your TripBot instance should be able to be pinged for an AI response now.
+TripBot has no AI features. RPG flair is reviewed locally with the keyword filter, and no message content is sent to an AI provider.
 
 ### Database Development ###
 
@@ -248,3 +258,21 @@ modify, and distribute the code (including forks) for any noncommercial purpose.
 to provide a commercial product or service, is not permitted.
 
 V2 : the new prisma api that interacts with postgres for the appeal system.
+
+## Guest webchat
+
+Guest support replies are relayed between the TripSit website and a private Discord support thread, using Discord incoming webhooks. Staff discussion threads are never shown to guests. Session names, hashed access secrets and delivery IDs are stored until ticket cleanup; transcripts remain in Discord, with a short-lived in-memory display cache. Guests can inspect or delete their conversation from webchat; deleting it removes the support thread and the guest's name, while the staff discussion and the session's network record are kept for moderation until the ticket is removed on its normal schedule. Guests may opt to share a resettable browser-reported request number and local time in their intake. These are unverified context, retained only with that Discord conversation. The browser only reads or updates the counter after opt-in, counts only opted-in requests, and clears it when the option is disabled or reset; deleting a conversation clears the local name/count too. The local name and count have no automatic expiry. Volunteers' images are shown to the guest through TripBot, which fetches them from Discord without storing them; guests send text only. See [guest webchat setup](docs/guest-webchat.md).
+
+Webchat abuse protection requires a stable `WEBCHAT_ABUSE_SECRET` (32 random bytes encoded as 64 hex characters).
+Sessions hold a keyed network hash, not a raw IP address in the moderation database. Bans (by moderators, or by
+tripsitters from a guest thread's **Ban from webchat** button) keep the hash, the banner's Discord ID, their reason
+and creation time until manually removed, including after conversation deletion. Each ban is announced to moderators
+(moderators' room and mod log) with the guest's chosen name, the reason and the ban ID. IPv4 bans
+cover one address; IPv6 bans cover a /64. Shared networks may affect other visitors; VPNs and changing networks can
+bypass a network ban. For that, a guest thread's **Pause webchat** button lets tripsitters pause new requests (or all
+of webchat) for up to 24 hours, ending by itself, and moderator `/webchat` commands pause either way, timed or until
+resumed. Every pause also alerts moderators.
+
+## Website team access
+
+Website sign-in: TripBot reads your linked Discord account's current TeamTripSit role in the TripSit server to direct team members to the website team area. Only a membership yes/no is returned to the signed-in browser; this check does not save a role history or share data with outside services.

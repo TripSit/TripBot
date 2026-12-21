@@ -2,11 +2,13 @@ import {
   ChannelType,
   GuildMember,
   MessageFlags,
+  PermissionFlagsBits,
   SlashCommandBuilder,
   TextChannel,
 } from 'discord.js';
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context'; // eslint-disable-line @typescript-eslint/no-unused-vars
+import { replyGuildOnly, GUILD_ONLY_TEXT } from '../../utils/guildOnly';
 
 const F = f(__filename);
 
@@ -25,7 +27,7 @@ export const dSay: SlashCommand = {
     log.info(F, await commandContext(interaction));
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     if (!interaction.guild) {
-      await interaction.editReply({ content: 'This command can only be used in a server!' });
+      await replyGuildOnly(interaction);
       return false;
     }
 
@@ -35,7 +37,7 @@ export const dSay: SlashCommand = {
 
     const say = interaction.options.getString('say', true);
 
-    let channel = interaction.options.getChannel('channel')
+    const channel = interaction.options.getChannel('channel')
       ? interaction.options.getChannel('channel')
       : interaction.channel;
 
@@ -62,25 +64,43 @@ export const dSay: SlashCommand = {
       && channel.type !== ChannelType.GuildAnnouncement
       && channel.type !== ChannelType.GuildForum
     ) {
-      await interaction.editReply({ content: 'This command can only be used in a server!' });
+      await interaction.editReply({ content: GUILD_ONLY_TEXT });
       return false;
     }
 
-    // Set the type so it's not an API channel
-    channel = channel as TextChannel;
+    // The bot may be allowed to send where the caller is not, so check the caller's own permissions in the destination.
+    // A channel picked through the option can be a partial API object, so resolve the full channel first.
+    const destination = 'permissionsFor' in channel
+      ? channel as TextChannel
+      : await interaction.guild.channels.fetch(channel.id).catch(() => null);
+    const isThread = channel.type === ChannelType.PublicThread || channel.type === ChannelType.PrivateThread;
+    const callerPermissions = destination?.permissionsFor(member);
+    if (
+      !callerPermissions?.has(PermissionFlagsBits.ViewChannel)
+      || !callerPermissions.has(isThread ? PermissionFlagsBits.SendMessagesInThreads : PermissionFlagsBits.SendMessages)
+    ) {
+      await interaction.editReply({ content: 'You do not have permission to send messages there!' });
+      return false;
+    }
 
-    await channel.sendTyping(); // This method automatically stops typing after 10 seconds, or when a message is sent.
-    setTimeout(async () => (channel as TextChannel).send({
+    // Send through the resolved channel, which (unlike a partial API channel) can actually send
+    const target = destination as TextChannel;
+
+    await target.sendTyping(); // This method automatically stops typing after 10 seconds, or when a message is sent.
+    setTimeout(async () => target.send({
       content: say,
       allowedMentions: { parse: ['users'] },
     }), 3000);
 
-    await interaction.editReply({ content: `I said '${say}' in ${channel.name}` }); // eslint-disable-line max-len
+    await interaction.editReply({ content: `I said '${say}' in ${target.name}` }); // eslint-disable-line @stylistic/max-len
 
     const channelBotlog = await interaction.guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
     if (channelBotlog) {
-      await channelBotlog.send(`${member.displayName} made me say '${say}' \
-        in ${channel.name}`);
+      // What was said can contain pings, which must not fire in the log channel
+      await channelBotlog.send({
+        content: `${member.displayName} made me say '${say}' in ${target.name}`,
+        allowedMentions: { parse: [] },
+      });
     }
 
     return true;

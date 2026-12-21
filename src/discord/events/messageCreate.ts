@@ -1,27 +1,22 @@
-// import {
-//   ChannelType,
-// } from 'discord-api-types/v10';
 import { TextChannel } from 'discord.js';
 import { experience_category, experience_type } from '@db/tripbot';
 import {
   MessageCreateEvent,
 } from '../@types/eventDef';
-// import {thoughtPolice} from '../utils/d.thoughtPolice';
 import { experience } from '../../global/utils/experience';
 import { announcements } from '../utils/announcements';
 import { messageCommand } from '../utils/messageCommand';
 import { youAre } from '../utils/youAre';
-// import { modmailDMInteraction, modmailThreadInteraction } from '../commands/guild/modmail';
 import { karma } from '../utils/karma';
 import { imagesOnly } from '../utils/imagesOnly';
 import { countMessage } from '../commands/guild/d.counting';
-import { bridgeMessage } from '../utils/bridge';
+import { relayDiscordMessage } from '../utils/chatBridge';
 import { helperActivityUpdate } from '../utils/helperActivityUpdate';
 import { nightsWatch } from '../../global/commands/g.watchuser';
-// import { monitorToxicity } from '../utils/moderateHatespeech';
-// import { awayMessage } from '../utils/awayMessage';
-// import log from '../../global/utils/log';
-// import {parse} from 'path';
+import { getOrCreateUser } from '../../global/utils/dbRecords';
+import { touchLastSeen } from '../../global/utils/lastSeen';
+import { botBannedUsers } from '../utils/populateBotBans';
+import { recordTripSitResponse } from '../utils/tripsitResponseReminder';
 
 const F = f(__filename); // eslint-disable-line
 
@@ -36,7 +31,6 @@ const ignoredRoles = Object.values({
 async function getCategory(channel:TextChannel):Promise<experience_category> {
   let experienceCategory = '';
   if (channel.parent) {
-    // log.debug(F, `parent: ${channel.parent.name} ${channel.parent.id}`);
     if (channel.parent.id === env.CATEGORY_TEAMTRIPSIT) {
       experienceCategory = 'TEAM' as experience_category;
     } else if (channel.parent.id === env.CATEGORY_DEVELOPMENT) {
@@ -57,29 +51,28 @@ async function getCategory(channel:TextChannel):Promise<experience_category> {
 export const messageCreate: MessageCreateEvent = {
   name: 'messageCreate',
   async execute(message) {
-    messageCommand(message);
-    bridgeMessage(message);
+    // Guest webhook text is conversation content, never a bot command or a bridge input.
+    if (message.webhookId && message.channel.isThread() && await db.webchat_sessions.findFirst({
+      where: { ticket: { thread_id: message.channelId } }, select: { id: true },
+    })) return;
+    // Bot-banned users get no message commands (~tripsit pings helper roles, ~ replies); the cached list needs no DB read
+    if (!botBannedUsers.includes(message.author.id)) messageCommand(message);
+    relayDiscordMessage(message);
     // awayMessage(message);
     // Only run on Tripsit or DM, we don't want to snoop on other guilds ( ͡~ ͜ʖ ͡°)
     if (message.guild && message.guild.id !== env.DISCORD_GUILD_ID) {
       return;
     }
 
-    const userData = await db.users.upsert({
-      where: {
-        discord_id: message.author.id,
-      },
-      create: {
-        discord_id: message.author.id,
-      },
-      update: {},
+    const userData = await getOrCreateUser(message.author.id);
+    if (!message.author.bot) touchLastSeen(userData);
+    await recordTripSitResponse(message).catch(error => {
+      log.error(F, `Failed to track a help-thread response: ${error}`);
     });
 
-    if (userData && userData.discord_bot_ban) {
+    if (userData?.discord_bot_ban) {
       return;
     }
-
-    // log.debug(F, `Message: ${JSON.stringify(message, null, 2)}`);
 
     // This needs to run here because the widget bot peeps will use this and they are "bot users"
     // This handles ~ commands
@@ -91,20 +84,10 @@ export const messageCreate: MessageCreateEvent = {
     karma(message);
     imagesOnly(message);
     helperActivityUpdate(message);
-    // discordAiModerate(message);
     nightsWatch(message);
-    /*
-    if ('parentId' in message.channel && message.channel.parentId !== env.CATEGORY_TEAMTRIPSIT) {
-      monitorToxicity(message);
-    } */
 
     // Disabled for testing
     // thoughtPolice(message);
-
-    // // If this is a DM, run the modmail function.
-    // if (message.channel.type === ChannelType.DM) {
-    //   await modmailDMInteraction(message);
-    // }
 
     // Determine if the bot should give exp
     if (
@@ -121,10 +104,6 @@ export const messageCreate: MessageCreateEvent = {
     }
 
     // Check if the message came in a thread in the helpdesk channel
-
-    // if (message.channel.isThread()) {
-    //   modmailThreadInteraction(message);
-    // }
 
     announcements(message);
   },

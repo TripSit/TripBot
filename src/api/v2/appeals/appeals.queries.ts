@@ -51,7 +51,7 @@ export default {
     solution: string;
     future: string;
     extra?: string;
-  }): Promise<{ success: boolean; error?: string }> {
+  }): Promise<{ success: boolean; error?: string; appealId?: string }> {
     try {
       // Get or create user by discord_id to get their UUID
       const user = await db.users.upsert({
@@ -69,42 +69,60 @@ export default {
         ? 30 * 1000 // 30 seconds
         : 90 * 24 * 60 * 60 * 1000; // 3 months
 
-      const latestAppeal = await db.appeals.findFirst({
-        where: {
-          user_id: user.id,
-          guild_id: data.guild_id,
-          created_at: {
-            gte: new Date(Date.now() - cooldownPeriod),
+      // The cooldown check and the insert run in one transaction that first locks the user's row, so two quick
+      // submissions (a double-clicked form) are handled one after the other and the second sees the first
+      const outcome = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
+
+        const latestAppeal = await tx.appeals.findFirst({
+          where: {
+            user_id: user.id,
+            guild_id: data.guild_id,
+            created_at: {
+              gte: new Date(Date.now() - cooldownPeriod),
+            },
           },
-        },
-        orderBy: {
-          created_at: 'desc',
-        },
+          orderBy: {
+            created_at: 'desc',
+          },
+        });
+
+        if (latestAppeal) return null;
+
+        // Create the new appeal
+        return tx.appeals.create({
+          data: {
+            guild_id: data.guild_id,
+            user_id: user.id, // Use the UUID
+            reason: data.reason,
+            solution: data.solution,
+            future: data.future,
+            extra: data.extra,
+            status: 'RECEIVED', // Received, Accepted, Denied
+          },
+        });
       });
 
-      if (latestAppeal) {
+      if (!outcome) {
         log.info(F, `User ${data.discord_id} tried to create appeal before 90 day cooldown`);
         return { success: false, error: 'COOLDOWN' };
       }
-
-      // Create the new appeal
-      await db.appeals.create({
-        data: {
-          guild_id: data.guild_id,
-          user_id: user.id, // Use the UUID
-          reason: data.reason,
-          solution: data.solution,
-          future: data.future,
-          extra: data.extra,
-          status: 'RECEIVED', // Received, Accepted, Denied
-        },
-      });
+      const created = outcome;
 
       log.info(F, `Appeal created successfully for discord_id ${data.discord_id} (user_id: ${user.id})`);
-      return { success: true };
+      return { success: true, appealId: created.id };
     } catch (error) {
       log.error(F, `Error creating appeal: ${error}`);
       return { success: false, error: 'DATABASE_ERROR' };
+    }
+  },
+
+  /** Removes an appeal whose moderator notification failed, so it does not start the resubmission cooldown. */
+  async rollbackAppeal(appealId: string): Promise<void> {
+    try {
+      await db.appeals.deleteMany({ where: { id: appealId, status: 'RECEIVED' } });
+    } catch (error) {
+      log.error(F, `Error rolling back appeal ${appealId}: ${error}`);
     }
   },
 
@@ -165,15 +183,18 @@ export default {
         }
       }
 
-      // Update reminded_at timestamp
-      await db.appeals.update({
-        where: { id: appeal.id },
-        data: { reminded_at: new Date() },
-      });
+      const reminder = await appealReminder(appeal);
 
-      log.info(F, `Appeal reminder sent for discord_id ${discordId}, appeal_id ${appeal.id}`);
+      // Only a reminder that was actually delivered starts the wait before the next one.
+      if (reminder.success) {
+        await db.appeals.update({
+          where: { id: appeal.id },
+          data: { reminded_at: new Date() },
+        });
+        log.info(F, `Appeal reminder sent for discord_id ${discordId}, appeal_id ${appeal.id}`);
+      }
 
-      return await appealReminder(appeal);
+      return reminder;
     } catch (error) {
       log.error(F, `Error reminding appeal: ${error}`);
       return { success: false, message: 'Internal error' };

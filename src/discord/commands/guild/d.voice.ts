@@ -1,19 +1,22 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import {
   // Guild,
+  ChannelType,
   Colors,
   EmbedBuilder,
   GuildMember,
   MessageFlags,
   PermissionsBitField,
   SlashCommandBuilder,
+  SlashCommandSubcommandBuilder,
+  SlashCommandSubcommandsOnlyBuilder,
   TextChannel,
   VoiceBasedChannel,
 } from 'discord.js';
 import { bigBrother } from '../../../global/utils/thoughtPolice';
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
-import { embedTemplate } from '../../utils/embedTemplate';
+import { embedTemplate, errorEmbed } from '../../utils/embedTemplate';
 import { levelRoles, updateTentStatus } from '../../utils/tents';
 
 const F = f(__filename);
@@ -35,21 +38,69 @@ function hasExplicitPermission(channel: VoiceBasedChannel, member: GuildMember, 
   return null; // No explicit permission overwrite for this permission
 }
 
+// Discord caps channel names at 100 characters, and the `⛺│` prefix takes two of them. Leaving extra room keeps
+// the name valid however Discord counts the emoji.
+export const TENT_NAME_MAX_LENGTH = 90;
+// Discord allows two renames per channel every 10 minutes, and discord.js holds a rate-limited rename until the
+// window opens. Wait this long for the rename before telling the user it is queued instead of leaving them hanging.
+export const TENT_RENAME_WAIT_MS = 5000;
+
+type RenameOutcome = 'renamed' | 'queued';
+
+async function renameTent(voiceChannel: VoiceBasedChannel, newName: string): Promise<RenameOutcome> {
+  let answered = false;
+  let timer: NodeJS.Timeout | undefined;
+  const rename = voiceChannel.setName(`⛺│${newName}`).then((): RenameOutcome => 'renamed');
+  // A rename that fails after we have already answered must still be handled, or it becomes an unhandled rejection.
+  rename.catch(error => {
+    if (answered) log.error(F, `Queued tent rename failed: ${(error as Error).message}`);
+  });
+  const queued = new Promise<RenameOutcome>(resolve => {
+    timer = setTimeout(() => resolve('queued'), TENT_RENAME_WAIT_MS);
+  });
+  try {
+    return await Promise.race([rename, queued]);
+  } finally {
+    answered = true;
+    clearTimeout(timer);
+  }
+}
+
 async function tentName(
   voiceChannel: VoiceBasedChannel,
-  newName: string,
+  rawName: string,
 ):Promise<EmbedBuilder> {
+  const newName = rawName.trim();
+  // The option is capped too, but check here as well so an outdated command registration cannot get past it.
+  if (newName.length === 0 || newName.length > TENT_NAME_MAX_LENGTH) {
+    return errorEmbed(`Tent names must be between 1 and ${TENT_NAME_MAX_LENGTH} characters long.`)
+      .setTitle('Tent not renamed');
+  }
+
   // Run the new name through the same keyword automod used on chat messages (bigBrother).
   // If it flags the name, keep the current name and tell the user why.
   const nameCategory = await bigBrother(newName.toLowerCase());
   if (['offensive', 'harm', 'horny', 'pg13'].includes(nameCategory)) {
-    return embedTemplate()
-      .setTitle('Tent not renamed')
-      .setColor(Colors.Red)
-      .setDescription('That name contains banned words or phrases, so your tent was not renamed.');
+    return errorEmbed('That name contains banned words or phrases, so your tent was not renamed.')
+      .setTitle('Tent not renamed');
   }
 
-  voiceChannel.setName(`⛺│${newName}`);
+  let outcome: RenameOutcome;
+  try {
+    outcome = await renameTent(voiceChannel, newName);
+  } catch (error) {
+    log.error(F, `Tent rename failed: ${(error as Error).message}`);
+    return errorEmbed('Discord would not accept that name, so your tent was not renamed.')
+      .setTitle('Tent not renamed');
+  }
+
+  if (outcome === 'queued') {
+    return embedTemplate()
+      .setTitle('Tent rename queued')
+      .setColor(Colors.Yellow)
+      .setDescription(`Discord only allows two renames every 10 minutes, so ${voiceChannel} will be renamed to `
+        + `"${newName}" when that limit resets.`);
+  }
 
   // Send the tent update message
   const embed = new EmbedBuilder()
@@ -87,7 +138,6 @@ async function tentLimit(
       ? 'There is now no user limit.'
       : `The tent now has a max user limit of ${limit}.`);
   await voiceChannel.send({ embeds: [embed] });
-  // log.debug(F, `Channel limit set to ${limit}`);
   return embedTemplate()
     .setTitle(title)
     .setColor(Colors.Green)
@@ -198,17 +248,15 @@ async function tentHost(
   let title = '';
   let description = '';
   // Add new host permissions
-  if (newHost && newHost.voice.channel === voiceChannel) {
+  if (newHost?.voice.channel === voiceChannel) {
     voiceChannel.permissionOverwrites.edit(newHost.id, {
       Connect: true,
       MoveMembers: true,
     });
   } else {
-    return embedTemplate()
-      .setTitle('User not connected')
-      .setColor(Colors.Red)
-      .setDescription(`The new host must be in the tent to be set as the host.
-        Please pick a user that is currently in the tent.`);
+    return errorEmbed(`The new host must be in the tent to be set as the host.
+        Please pick a user that is currently in the tent.`)
+      .setTitle('User not connected');
   }
   // Remove the host permissions
   if (oldHost) {
@@ -219,7 +267,6 @@ async function tentHost(
   }
   title = 'Host transferred';
   description = `The new host is ${newHost}.`;
-  // log.debug(F, `${oldHost.displayName} is now ${verb}`);
   const embed = new EmbedBuilder()
     .setTitle('Tent updated')
     .setColor(Colors.Blue)
@@ -255,10 +302,8 @@ async function tentAdd(
   }
   // Check if the user is a mod
   if (target.roles.cache.has(env.ROLE_MODERATOR) === true) {
-    return embedTemplate()
-      .setTitle('User is a moderator')
-      .setColor(Colors.Red)
-      .setDescription('Moderators are already able to join all tents.');
+    return errorEmbed('Moderators are already able to join all tents.')
+      .setTitle('User is a moderator');
   }
   if (hasExplicitPermission(voiceChannel, target, PermissionsBitField.Flags.Connect) === null) {
     voiceChannel.permissionOverwrites.create(target, { Connect: true, ViewChannel: true });
@@ -269,7 +314,6 @@ async function tentAdd(
     title = 'User un-added';
     description = `${target}'s permissions are reset to default.`;
   }
-  // log.debug(F, `${target.displayName} is now ${verb}`);
   return embedTemplate()
     .setTitle(title)
     .setColor(Colors.Green)
@@ -285,10 +329,8 @@ async function tentBan(
 
   // Check if the user is a mod
   if (target.roles.cache.has(env.ROLE_MODERATOR) === true) {
-    return embedTemplate()
-      .setTitle('User is a moderator')
-      .setColor(Colors.Red)
-      .setDescription('You cannot ban a moderator! They can join all tents.');
+    return errorEmbed('You cannot ban a moderator! They can join all tents.')
+      .setTitle('User is a moderator');
   }
 
   // Check if the user is already banned using the ViewChannel permission and the hasExplicitPermission function
@@ -308,8 +350,6 @@ async function tentBan(
     title = 'User banned';
     description = `${target} has been banned from the tent. They can no longer view or join this channel.`;
   }
-
-  // log.debug(F, `${target.displayName} is now ${verb}`);
 
   return embedTemplate()
     .setTitle(title)
@@ -334,20 +374,16 @@ async function tentPing(
 
     // Check if the user used the command less than the user cooldown
     if (userTentPingTimes[userId] && now - userTentPingTimes[userId] < userCooldown) {
-      return embedTemplate()
-        .setTitle('Cooldown')
-        .setColor(Colors.Red)
-        .setDescription(`You already used this command <t:${Math.floor(userTentPingTimes[userId] / 1000)}:R>.
-        You can use it again <t:${Math.floor((userTentPingTimes[userId] + userCooldown) / 1000)}:R>.`);
+      return errorEmbed(`You already used this command <t:${Math.floor(userTentPingTimes[userId] / 1000)}:R>.
+        You can use it again <t:${Math.floor((userTentPingTimes[userId] + userCooldown) / 1000)}:R>.`)
+        .setTitle('Cooldown');
     }
 
     // Check if the command was used less than the global cooldown
     if (now - lastTentPingTime < globalCooldown) {
-      return embedTemplate()
-        .setTitle('Cooldown')
-        .setColor(Colors.Red)
-        .setDescription(`This command is on cooldown.
-        It can next be used <t:${Math.floor((lastTentPingTime + globalCooldown) / 1000)}:R>.`);
+      return errorEmbed(`This command is on cooldown.
+        It can next be used <t:${Math.floor((lastTentPingTime + globalCooldown) / 1000)}:R>.`)
+        .setTitle('Cooldown');
     }
 
     // Update the last usage times
@@ -357,14 +393,12 @@ async function tentPing(
     // Ping the role
     // Get the lounge channel
     const channelID = env.CHANNEL_LOUNGE;
-    const channel = member.guild.channels.cache.get(channelID) as TextChannel | undefined;
+    const channel = member.guild.channels.cache.get(channelID);
     if (!channel || !(channel instanceof TextChannel)) {
-      return embedTemplate()
-        .setTitle('BAD ERROR')
-        .setColor(Colors.Red)
-        .setDescription(
-          'The lounge channel could not be found. This should not have happened, please contact a developer.',
-        );
+      return errorEmbed(
+        'The lounge channel could not be found. This should not have happened, please contact a developer.',
+      )
+        .setTitle('BAD ERROR');
     }
 
     // Send the ping
@@ -376,14 +410,46 @@ async function tentPing(
       .setDescription(`The Join VC role has been pinged in <#${env.CHANNEL_LOUNGE}>.`);
   }
 
-  return embedTemplate()
-    .setTitle('BAD ERROR')
-    .setColor(Colors.Red)
-    .setDescription('The Join VC role could not be found. This should not have happened, please contact a developer.');
+  return errorEmbed('The Join VC role could not be found. This should not have happened, please contact a developer.')
+    .setTitle('BAD ERROR');
+}
+
+const tentError = (message: string): EmbedBuilder => errorEmbed(message).setTitle('Error');
+
+/** Returns why the command cannot run for this member/target in this channel, or undefined when it can. */
+function tentProblem(
+  voiceChannel: VoiceBasedChannel | null,
+  member: GuildMember,
+  target: GuildMember | null,
+): string | undefined {
+  // If no voice channel is determined, return an error
+  if (!voiceChannel) return 'You must be in a voice channel to use this command.';
+  // Check if user is in a Tent
+  if (!voiceChannel.name.includes('⛺')) return 'You can only use this command in a Tent.';
+  // Check if a user is the current host or mod/admin, only users with MoveMembers permission can do this
+  if (!voiceChannel.permissionsFor(member).has(PermissionsBitField.Flags.MoveMembers)) {
+    return 'You must be the host or a moderator to use this command.';
+  }
+  // Check the user is trying to act on themselves
+  if (target === member) return 'Stop playing with yourself!';
+  // Check if the target is a bot
+  if (target?.user.bot) return 'You cannot interact with bots.';
+  return undefined;
+}
+
+/** Every subcommand gets an optional `tent`, so moderators can act on a Tent without being in it. */
+function withTentOption(builder: SlashCommandSubcommandsOnlyBuilder): SlashCommandSubcommandsOnlyBuilder {
+  builder.options.forEach(subcommand => {
+    (subcommand as SlashCommandSubcommandBuilder).addChannelOption(option => option
+      .setName('tent')
+      .setDescription('Moderators only: the Tent to act on, instead of the one you are in')
+      .addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice));
+  });
+  return builder;
 }
 
 export const dVoice: SlashCommand = {
-  data: new SlashCommandBuilder()
+  data: withTentOption(new SlashCommandBuilder()
     .setName('tent')
     .setDescription('Control your Campfire Tent')
     .addSubcommand(subcommand => subcommand
@@ -392,6 +458,7 @@ export const dVoice: SlashCommand = {
       .addStringOption(option => option
         .setName('name')
         .setDescription('The new name for your Tent')
+        .setMaxLength(TENT_NAME_MAX_LENGTH)
         .setRequired(true)))
     .addSubcommand(subcommand => subcommand
       .setName('limit')
@@ -448,7 +515,7 @@ export const dVoice: SlashCommand = {
         .setRequired(true)))
     .addSubcommand(subcommand => subcommand
       .setName('ping')
-      .setDescription('Ping the Join VC role')),
+      .setDescription('Ping the Join VC role'))),
 
   async execute(interaction) {
     log.info(F, await commandContext(interaction));
@@ -461,110 +528,46 @@ export const dVoice: SlashCommand = {
     const limit = interaction.options.getInteger('limit') as number;
     const level = interaction.options.getString('level') as string;
 
-    let embed = embedTemplate()
-      .setTitle('Error')
-      .setColor(Colors.Red)
-      .setDescription('You can only use this command in a voice channel Tent that you own!');
-
     // Determine the voice channel
     let voiceChannel = member.voice.channel;
-    if (!voiceChannel && member.roles.cache.has(env.ROLE_MODERATOR)) {
+    const chosenTent = interaction.options.getChannel('tent');
+    const isModerator = member.roles.cache.has(env.ROLE_MODERATOR);
+    // Naming the Tent you are already in is the same as leaving the option out, so hosts can still fill it in.
+    const otherTent = chosenTent && chosenTent.id !== voiceChannel?.id ? chosenTent : null;
+    if (otherTent && !isModerator) {
+      await interaction.editReply({ embeds: [tentError('Only moderators can act on a Tent they are not in.')] });
+      return false;
+    }
+    if (otherTent) {
+      voiceChannel = otherTent as VoiceBasedChannel;
+    } else if (!voiceChannel && isModerator) {
       // If the user is a moderator and not in a voice channel, use the channel where the command was executed
-      if (interaction.channel?.isVoiceBased()) {
-        voiceChannel = interaction.channel as VoiceBasedChannel;
-      } else {
-        embed = embedTemplate()
-          .setTitle('Error')
-          .setColor(Colors.Red)
-          .setDescription(
-            'You must be in a voice channel or use this command in a voice channel\'s text chat as a moderator.',
-          );
-        await interaction.editReply({ embeds: [embed] });
+      if (!interaction.channel?.isVoiceBased()) {
+        await interaction.editReply({
+          embeds: [tentError('You must be in a voice channel or use this command in a voice channel\'s text chat as a moderator.')],
+        });
         return false;
       }
+      voiceChannel = interaction.channel;
     }
 
-    // If no voice channel is determined, return an error
-    if (!voiceChannel) {
-      embed = embedTemplate()
-        .setTitle('Error')
-        .setColor(Colors.Red)
-        .setDescription('You must be in a voice channel to use this command.');
-      await interaction.editReply({ embeds: [embed] });
+    const problem = tentProblem(voiceChannel, member, target);
+    if (problem || !voiceChannel) {
+      await interaction.editReply({ embeds: [tentError(problem as string)] });
       return false;
     }
 
-    // Check if user is in a Tent
-    if (!voiceChannel.name.includes('⛺')) {
-      embed = embedTemplate()
-        .setTitle('Error')
-        .setColor(Colors.Red)
-        .setDescription('You can only use this command in a Tent.');
-      await interaction.editReply({ embeds: [embed] });
-      return false;
-    }
-
-    // Check if a user is the current host or mod/admin, only users with MoveMembers permission can do this
-    if (!voiceChannel.permissionsFor(member).has(PermissionsBitField.Flags.MoveMembers)) {
-      embed = embedTemplate()
-        .setTitle('Error')
-        .setColor(Colors.Red)
-        .setDescription('You must be the host or a moderator to use this command.');
-      await interaction.editReply({ embeds: [embed] });
-      return false;
-    }
-
-    // Check the user is trying to act on themselves
-    if (target === member) {
-      embed = embedTemplate()
-        .setTitle('Error')
-        .setColor(Colors.Red)
-        .setDescription('Stop playing with yourself!');
-      await interaction.editReply({ embeds: [embed] });
-      return false;
-    }
-
-    // Check if the target is a bot
-    if (target && target.user.bot) {
-      embed = embedTemplate()
-        .setTitle('Error')
-        .setColor(Colors.Red)
-        .setDescription('You cannot interact with bots.');
-      await interaction.editReply({ embeds: [embed] });
-      return false;
-    }
-
-    if (command === 'name') {
-      embed = await tentName(voiceChannel, newName);
-    }
-
-    if (command === 'lock') {
-      embed = await tentLock(voiceChannel);
-    }
-
-    if (command === 'limit') {
-      embed = await tentLimit(voiceChannel, limit);
-    }
-
-    if (command === 'host') {
-      embed = await tentHost(voiceChannel, target, member);
-    }
-
-    if (command === 'level') {
-      embed = await tentLevel(voiceChannel, level);
-    }
-
-    if (command === 'add') {
-      embed = await tentAdd(voiceChannel, target);
-    }
-
-    if (command === 'ban') {
-      embed = await tentBan(voiceChannel, target);
-    }
-
-    if (command === 'ping') {
-      embed = await tentPing(voiceChannel, member);
-    }
+    const actions: Record<string, () => Promise<EmbedBuilder>> = {
+      name: () => tentName(voiceChannel, newName),
+      lock: () => tentLock(voiceChannel),
+      limit: () => tentLimit(voiceChannel, limit),
+      host: () => tentHost(voiceChannel, target, member),
+      level: () => tentLevel(voiceChannel, level),
+      add: () => tentAdd(voiceChannel, target),
+      ban: () => tentBan(voiceChannel, target),
+      ping: () => tentPing(voiceChannel, member),
+    };
+    const embed = await actions[command]();
 
     // Only these commands change something the status line actually shows.
     if (['lock', 'level', 'limit'].includes(command)) {

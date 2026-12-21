@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 
 import {
   experience_category, experience_type, user_experience,
@@ -10,6 +10,7 @@ import {
   TextChannel,
   VoiceChannel,
 } from 'discord.js';
+import { getOrCreateUser } from './dbRecords';
 
 const F = f(__filename); // eslint-disable-line
 
@@ -18,10 +19,10 @@ export default experience;
 export const MIN_EXPERIENCE_LEVEL = 0;
 export const MAX_EXPERIENCE_LEVEL = 100;
 
-// Get random value between 15 and 25
-const expPoints = env.NODE_ENV === 'production'
+// A random value between 15 and 25 for every award (a fixed 30 outside production), not one value per process
+const rollExpPoints = () => (env.NODE_ENV === 'production'
   ? Math.floor(Math.random() * (25 - 15 + 1)) + 15
-  : 30;
+  : 30);
 
 // Value in milliseconds (1000 * 60 = 1 minute)
 const textExpInterval = env.NODE_ENV === 'production' ? 1000 * 60 * 1 : 1000 * 1;
@@ -70,15 +71,11 @@ export async function getTotalLevel(
   let levelPoints = totalExp;
   let expToLevel = await expForNextLevel(level);
   while (levelPoints >= expToLevel) {
-    // log.debug(F, `Level ${level} with ${levelPoints} experience points has ${expToLevel} points to level up`);
     level += 1;
-    // log.debug(F, `Incremented level to ${level}`);
     const newExpToLevel = await expForNextLevel(level); // eslint-disable-line no-await-in-loop
     levelPoints -= expToLevel;
-    // log.debug(F, `Now needs ${newExpToLevel} to get level ${level} and has ${levelPoints} experience points`);
     expToLevel = newExpToLevel;
   }
-  // log.debug(F, `END: totalLevel: ${level} | levelPoints: ${levelPoints} | expToLevel: ${expToLevel}`);
 
   return { level, level_points: levelPoints };
 }
@@ -102,15 +99,7 @@ export async function getUserTotalLevel(discordId: string): Promise<number> {
 export async function giveMilestone(
   member:GuildMember,
 ) {
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: member.id,
-    },
-    create: {
-      discord_id: member.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(member.id);
 
   const allExpData = await db.user_experience.findMany({
     where: {
@@ -131,11 +120,9 @@ export async function giveMilestone(
   // Get the total level (always the TRUE level — a level freeze is display-only and must never
   // affect VIP roles, which also gate level-locked tent access).
   const totalData = await getTotalLevel(totalExp);
-  // log.debug(F, `${member.displayName} is total Text level ${totalData.level}`);
 
   // Determine the first digit of the level
   const levelTier = Math.floor(totalData.level / 10);
-  // log.debug(F, `levelTier: ${levelTier}`);
 
   const roleDefs = {
     0: {
@@ -184,9 +171,11 @@ export async function giveMilestone(
     },
   };
 
-  // log.debug(F, `LevelTier: ${levelTier}`);
   const role = await member.guild?.roles.fetch(roleDefs[levelTier as keyof typeof roleDefs].role) as Role;
-  // log.debug(F, `Role: ${role.name} (${role.id})`);
+
+  // A member who rejoined holds no level role at all, and getting their tier back is not a level-up to celebrate.
+  // Checked before the lower roles below are removed.
+  const hadLevelRole = Object.values(roleDefs).some(def => member.roles.cache.has(def.role));
 
   if (levelTier >= 1) {
     // Get a list of roleDefs below the users current tier
@@ -198,7 +187,6 @@ export async function giveMilestone(
     previousRoles.forEach(async previousRole => {
       const removeRole = await member.guild?.roles.fetch(previousRole) as Role;
       if (member.roles.cache.has(removeRole.id)) {
-        // log.debug(F, `Removing ${member.displayName} role ${removeRole.name} (${removeRole.id})`);
         member.roles.remove(removeRole);
       }
     });
@@ -214,9 +202,8 @@ export async function giveMilestone(
     // Check if the member already has the resulting role, and if not, add it
   }
   if (!member.roles.cache.has(role.id)) {
-    // log.debug(F, `Giving ${member.displayName} role ${role.name} (${role.id})`);
     await member.roles.add(role);
-    if (levelTier >= 2) {
+    if (levelTier >= 2 && hadLevelRole) {
       const channel = await member.guild?.channels.fetch(env.CHANNEL_VIPLOUNGE) as TextChannel;
       await channel.send(`${emojis} **${member} has reached Total level ${levelTier}0!** ${emojis}`);
     }
@@ -241,6 +228,37 @@ async function sendMilestoneAnnouncement(
   );
 }
 
+// Looked up at call time so the environment is read when it is needed
+const milestoneChannel = (category: experience_category): string => ({
+  GENERAL: env.CHANNEL_LOUNGE,
+  TRIPSITTER: env.CHANNEL_TRIPSITMETA,
+  DEVELOPER: env.CHANNEL_DEVELOPMENT,
+  TEAM: env.CHANNEL_TEAMTRIPSIT,
+  IGNORED: env.CHANNEL_BOTSPAM,
+} as Partial<Record<experience_category, string>>)[category] ?? '';
+
+/** Tells the bot log about a level-up, and the community on every tenth level. Never throws. */
+async function announceLevelUp(
+  member: GuildMember,
+  channel: TextChannel | VoiceChannel,
+  category: experience_category,
+  type: experience_type,
+  level: number,
+) {
+  const categoryName = category.charAt(0).toUpperCase() + category.slice(1).toLowerCase();
+  const typeName = type.charAt(0).toUpperCase() + type.slice(1).toLowerCase();
+  try {
+    const channelTripbotLogs = await channel.guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
+    await channelTripbotLogs.send(stripIndents`${member.displayName} has leveled up to ${categoryName} ${typeName} level ${level}!`);
+  } catch (err) {
+    log.error(F, `Could not announce a level-up: ${err}`);
+  }
+
+  if (level % 10 === 0) {
+    sendMilestoneAnnouncement(member, milestoneChannel(category), level, categoryName, typeName);
+  }
+}
+
 /**
  * This takes a message and gives the user experience
  * @param {Message} message The message object to check
@@ -251,17 +269,7 @@ export async function experience(
   type:experience_type,
   channel: TextChannel | VoiceChannel,
 ) {
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: member.id,
-    },
-    create: {
-      discord_id: member.id,
-    },
-    update: {},
-  });
-
-  // log.debug(F, `userData: ${JSON.stringify(userData, null, 2)}`);
+  const userData = await getOrCreateUser(member.id);
 
   const experienceData = await db.user_experience.findFirst({
     where: {
@@ -273,34 +281,20 @@ export async function experience(
 
   // If the user has no experience, insert it, and we're done here
   if (!experienceData) {
-    // const expToLevel = await expForNextLevel(0);
-
-    // log.debug(F, 'Inserting new experience');
-    // log.debug(F, `experienceDataInsert: ${JSON.stringify(experienceData, null, 2)}`);
+    const points = rollExpPoints();
     const newUser = {
       user_id: userData.id,
       category,
       type,
       level: 0,
-      level_points: expPoints,
-      total_points: expPoints,
+      level_points: points,
+      total_points: points,
       last_message_at: new Date(),
       last_message_channel: channel.id,
     } as user_experience;
-    // log.debug(F, `Adding new user to voice exp table: ${JSON.stringify(newUser)}`);
-    // log.debug(
-    //   F,
-    //   `[${channel.name}] ${member.displayName}: 0 + ${expPoints} = ${expPoints} / ${expToLevel} > 1`, // eslint-disable-line max-len
-    // );
-    // await experienceUpdate(newUser);
     await db.user_experience.create({
       data: newUser,
     });
-    if (type === 'TEXT') {
-      // Give the user the VIP 0 role the first time they talk
-      const role = await channel.guild?.roles.fetch(env.ROLE_VIP_0) as Role;
-      await member.roles.add(role);
-    }
     return;
   }
 
@@ -314,51 +308,29 @@ export async function experience(
 
   // If the user has been awarded voice exp in the last 5 minutes, do nothing
   if (experienceData.last_message_at.getTime() + expInterval > new Date().getTime()) {
-    // log.debug(F, `[${channel.name}] ${member.displayName} has already been given experience recently!`);
     return;
   }
-  const categoryName = category.charAt(0).toUpperCase() + category.slice(1).toLowerCase(); // eslint-disable-line max-len
-  const typeName = type.charAt(0).toUpperCase() + type.slice(1).toLowerCase();
-
   // If the time diff is over one bufferTime, increase the experience points
-  experienceData.level_points += expPoints;
-  experienceData.total_points += expPoints;
+  const points = rollExpPoints();
+  experienceData.level_points += points;
+  experienceData.total_points += points;
 
-  // log.debug(F, `${member.displayName} earned ${expPoints} ${experienceData.type} exp, has ${experienceData.level_points} of ${expToLevel} to reach lvl ${experienceData.level + 1}`);
-
-  if (expToLevel <= experienceData.level_points) {
+  const leveledUp = expToLevel <= experienceData.level_points;
+  if (leveledUp) {
     experienceData.level += 1;
-    const channelTripbotLogs = await channel.guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
-    await channelTripbotLogs.send(stripIndents`${member.displayName} has leveled up to ${categoryName} ${typeName} level ${experienceData.level}!`);
-    // log.debug(F, `${member.displayName} has leveled up to ${categoryName} ${typeName} level ${experienceData.level}!`);
     experienceData.level_points -= expToLevel;
-
-    if (experienceData.level % 10 === 0) {
-      let id = '' as string;
-      // log.debug(F, `category: ${category}`);
-      // log.debug(F, `experienceCategory: ${experienceCategory}`);
-      if (category === 'GENERAL' as experience_category) {
-        id = env.CHANNEL_LOUNGE;
-      } else if (category === 'TRIPSITTER' as experience_category) {
-        id = env.CHANNEL_TRIPSITMETA;
-      } else if (category === 'DEVELOPER' as experience_category) {
-        id = env.CHANNEL_DEVELOPMENT;
-      } else if (category === 'TEAM' as experience_category) {
-        id = env.CHANNEL_TEAMTRIPSIT;
-      } else if (category === 'IGNORED' as experience_category) {
-        id = env.CHANNEL_BOTSPAM;
-      }
-      // log.debug(F, `id: ${id}`);
-      sendMilestoneAnnouncement(member, id, experienceData.level, categoryName, typeName);
-    }
   }
 
+  const previousAwardAt = experienceData.last_message_at;
   experienceData.last_message_at = new Date();
   experienceData.last_message_channel = channel.id;
 
-  await db.user_experience.update({
+  // Only the first of several simultaneous messages may award: the write is guarded on the timestamp that was read,
+  // so a second message that read the same row matches nothing and neither double-awards nor re-announces
+  const saved = await db.user_experience.updateMany({
     where: {
       id: experienceData.id,
+      last_message_at: previousAwardAt,
     },
     data: {
       level: experienceData.level,
@@ -368,6 +340,12 @@ export async function experience(
       last_message_channel: experienceData.last_message_channel,
     },
   });
+  if (saved.count !== 1) return;
+
+  // Saved first: an announcement that cannot be sent must never cost the user their points or level
+  if (leveledUp) {
+    await announceLevelUp(member, channel, category, type, experienceData.level);
+  }
 
   // Try to give the appropriate role
   await giveMilestone(member);
@@ -481,15 +459,7 @@ export async function awardGitHubXP(
   channel: TextChannel,
   issueType?: string,
 ) {
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: member.id,
-    },
-    create: {
-      discord_id: member.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(member.id);
 
   // Get or create developer experience record
   let experienceData = await db.user_experience.findFirst({
@@ -503,20 +473,18 @@ export async function awardGitHubXP(
   const isNewUser = !experienceData;
 
   // If user has no developer experience, create it
-  if (!experienceData) {
-    experienceData = await db.user_experience.create({
-      data: {
-        user_id: userData.id,
-        category: 'DEVELOPER' as experience_category,
-        type: 'TEXT' as experience_type,
-        level: 0,
-        level_points: 0,
-        total_points: 0,
-        last_message_at: new Date(),
-        last_message_channel: channel.id,
-      },
-    });
-  }
+  experienceData ??= await db.user_experience.create({
+    data: {
+      user_id: userData.id,
+      category: 'DEVELOPER' as experience_category,
+      type: 'TEXT' as experience_type,
+      level: 0,
+      level_points: 0,
+      total_points: 0,
+      last_message_at: new Date(),
+      last_message_channel: channel.id,
+    },
+  });
 
   // Calculate new totals
   const newLevelPoints = experienceData.level_points + xpAmount;

@@ -1,7 +1,6 @@
 /* eslint-disable no-await-in-loop */
 /* eslint-disable no-restricted-syntax */
-/* eslint-disable max-len */
-import OpenAI from 'openai';
+/* eslint-disable @stylistic/max-len */
 import {
   Colors,
   SlashCommandBuilder,
@@ -23,6 +22,7 @@ import {
   TextChannel,
   ActionRow,
   MessageActionRowComponent,
+  LabelBuilder,
 } from 'discord.js';
 import {
   APIEmbed,
@@ -40,8 +40,12 @@ import commandContext from '../../utils/context';
 import getAsset from '../../utils/getAsset';
 import { customButton } from '../../utils/emoji';
 import { getProfilePreview } from './d.profile';
-import { aiFlairMod } from '../../../global/commands/g.ai';
+import { refundRpgItem } from '../../../global/commands/g.rpgRefund';
 import { bigBrother } from '../../../global/utils/thoughtPolice';
+import { getOrCreatePersona, getOrCreateUser } from '../../../global/utils/dbRecords';
+import { randomItem } from '../../../global/utils/random';
+import { sleep } from '../../utils/sleep';
+import { awaitModal } from '../../utils/awaitModal';
 
 const tripSitProfileImage = 'tripsit-profile-image.png';
 const tripSitProfileImageAttachment = 'attachment://tripsit-profile-image.png';
@@ -1207,12 +1211,6 @@ const text = {
   ],
 };
 
-function sleep(ms:number):Promise<void> {
-  return new Promise(resolve => {
-    setTimeout(resolve, ms);
-  });
-}
-
 export type GameName = 'Coinflip' | 'Roulette' | 'Blackjack' | 'Slots';
 
 const wagers = {} as {
@@ -1222,10 +1220,6 @@ const wagers = {} as {
   },
 };
 
-function rand(array:string[]):string {
-  return array[Math.floor(Math.random() * array.length)];
-}
-
 function getLastMonday(d:Date) {
   const day = d.getDay();
   const diff = d.getDate() - day + (day === 0 ? -6 : 1); // adjust when day is sunday
@@ -1234,29 +1228,31 @@ function getLastMonday(d:Date) {
   return new Date(d);
 }
 
+type BountyType = 'quest' | 'dungeon' | 'raid';
+
+// A bounty is already claimed if the last claim came after its current window opened: the top of this hour for
+// quests, midnight today for dungeons, Monday midnight for raids. These match the reset times rpgBounties shows.
+// Comparing only the hour or the day of the month also matched claims from an earlier day or month.
+function claimedThisWindow(command: BountyType, lastClaim: Date | null): boolean {
+  if (!lastClaim) {
+    return false;
+  }
+  const now = new Date();
+  const windowStart = {
+    quest: new Date(now).setMinutes(0, 0, 0),
+    dungeon: new Date(now).setHours(0, 0, 0, 0),
+    raid: getLastMonday(new Date(now)).getTime(),
+  };
+  return lastClaim.getTime() >= windowStart[command];
+}
+
 export async function rpgBounties(
   interaction: MessageComponentInteraction | ChatInputCommandInteraction,
   command: 'quest' | 'dungeon' | 'raid' | null,
 ): Promise<InteractionEditReplyOptions | InteractionUpdateOptions> {
   // Check if the user has a persona
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
 
   // Get the existing inventory data
   const inventoryData = await db.rpg_inventory.findMany({
@@ -1264,8 +1260,6 @@ export async function rpgBounties(
       persona_id: personaData.id,
     },
   });
-
-  // log.debug(F, `Persona inventory: ${JSON.stringify(inventoryData, null, 2)}`);
 
   const rowBounties = new ActionRowBuilder<ButtonBuilder>()
     .addComponents(
@@ -1279,7 +1273,7 @@ export async function rpgBounties(
     quest: {
       success: {
         title: `${emojiGet('buttonQuest')} Quest Success (Hourly)`,
-        description: stripIndents`${rand(text.quest)}`,
+        description: stripIndents`${randomItem(text.quest)}`,
         color: Colors.Green,
       },
       fail: {
@@ -1293,7 +1287,7 @@ export async function rpgBounties(
     dungeon: {
       success: {
         title: `${emojiGet('buttonDungeon')} Dungeon Success (Daily)`,
-        description: stripIndents`${rand(text.dungeon)}`,
+        description: stripIndents`${randomItem(text.dungeon)}`,
         color: Colors.Green,
       },
       fail: {
@@ -1332,22 +1326,7 @@ export async function rpgBounties(
   if (command !== null) {
     const dbKey = `last_${command}`;
     const lastBounties = personaData[dbKey as 'last_quest' | 'last_dungeon' | 'last_raid'] as Date;
-    let timeout = false;
-
-    if (lastBounties) {
-      // Check if the user has already completed the bounty type today, hourly, or weekly
-      const currentDate = new Date();
-
-      const timeComparison = {
-        quest: () => lastBounties.getHours() === currentDate.getHours(),
-        dungeon: () => lastBounties.getDate() === currentDate.getDate(),
-        raid: () => lastBounties.getTime() > getLastMonday(currentDate).getTime(),
-      };
-
-      if (timeComparison[command] && timeComparison[command]()) {
-        timeout = true;
-      }
-    }
+    const timeout = claimedThisWindow(command, lastBounties);
 
     // Including all reset times in the response
     const resetTimesMessage = stripIndents`
@@ -1394,14 +1373,13 @@ export async function rpgBounties(
 
     // Award tokens to the user
     personaData.tokens += tokens;
-    personaData[dbKey as 'last_quest' | 'last_dungeon' | 'last_raid'] = new Date();
-
-    await db.personas.upsert({
-      where: {
-        id: personaData.id,
+    // Only the changed columns are written, and the reward is added to the live balance
+    await db.personas.update({
+      where: { id: personaData.id },
+      data: {
+        tokens: { increment: tokens },
+        [dbKey as 'last_quest' | 'last_dungeon' | 'last_raid']: new Date(),
       },
-      create: personaData,
-      update: personaData,
     });
 
     return {
@@ -1433,31 +1411,15 @@ export async function rpgBounties(
 export async function rpgMarketInventory(
   interaction:MessageComponentInteraction | ChatInputCommandInteraction,
 ):Promise<{
-    marketInventory:SelectMenuComponentOptionData[];
-    personaTokens:number;
-    personaInventory:string;
-    personaDiscounts:string;
-    personaDiscount:number;
-  }> {
+  marketInventory: SelectMenuComponentOptionData[];
+  personaTokens: number;
+  personaInventory: string;
+  personaDiscounts: string;
+  personaDiscount: number;
+}> {
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
 
   // Get the existing inventory data
   const inventoryData = await db.rpg_inventory.findMany({
@@ -1465,7 +1427,6 @@ export async function rpgMarketInventory(
       persona_id: personaData.id,
     },
   });
-  // log.debug(F, `Persona inventory: ${JSON.stringify(inventoryData, null, 2)}`);
 
   // Get a string display of the user's discounts
   // Check if they have the Premium Member role
@@ -1505,10 +1466,6 @@ export async function rpgMarketInventory(
       ${inventoryList}
       `
     : '';
-
-  interface MarketItem extends SelectMenuComponentOptionData {
-    category: string;
-  }
 
   // Go through items.general and items.backgrounds and create a new object of items that the user doesn't have yet
   const marketInventory: MarketItem[] = [];
@@ -1556,10 +1513,6 @@ export async function rpgMarket(
 
   // Everyone gets the town button, but only people with purchased items get the items select menu
   const componentList = [rowMarket] as ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[];
-
-  interface MarketItem extends SelectMenuComponentOptionData {
-    category: string;
-  }
 
   // Group marketInventory items by their category property
   const groups = (marketInventory as MarketItem[]).reduce((groupData: Record<string, MarketItem[]>, item) => {
@@ -1612,6 +1565,99 @@ export async function rpgMarket(
   };
 }
 
+interface MarketItem extends SelectMenuComponentOptionData {
+  category: string;
+}
+
+/** The option marked as default in any select menu of the message, if there is one. */
+function defaultMenuOption(interaction: MessageComponentInteraction): APISelectMenuOption | undefined {
+  return interaction.message.components
+    .flatMap(component => (component.type === ComponentType.ActionRow && 'components' in component ? component.components : []))
+    .flatMap(subComponent => (subComponent.type === ComponentType.StringSelect ? subComponent.options : []))
+    .find((o:APISelectMenuOption) => o.default === true);
+}
+
+type MarketItemData = {
+  label: string;
+  value: string;
+  description: string;
+  quantity: number;
+  weight: number;
+  cost: number;
+  equipped: boolean;
+  consumable: boolean;
+  effect: string;
+  effect_value: string;
+  emoji: string;
+};
+
+const findMarketItemData = (value: string | undefined): MarketItemData => (
+  [...Object.values(items.general), ...Object.values(items.fonts), ...Object.values(items.backgrounds)]
+    .find(item => item.value === value) as MarketItemData
+);
+
+/** Finds the item selected in the market: the default option of the menu on a button click, or the chosen value. */
+function selectedMarketChoice(interaction: MessageComponentInteraction): string {
+  if (interaction.isButton()) {
+    return defaultMenuOption(interaction)?.value ?? '';
+  }
+  if (interaction.isStringSelectMenu()) {
+    return interaction.values[0];
+  }
+  return '';
+}
+
+/** One select menu per group of items, split into chunks of 25 (the most a menu holds). */
+function marketSelectRows(marketInventory: MarketItem[], userId: string): ActionRowBuilder<StringSelectMenuBuilder>[] {
+  const groups = marketInventory.reduce((groupData: Record<string, MarketItem[]>, item) => {
+    const { category } = item;
+    const newGroupData = { ...groupData };
+    newGroupData[category] = newGroupData[category] ? [...newGroupData[category], item] : [item];
+    return newGroupData;
+  }, {});
+
+  const rows: ActionRowBuilder<StringSelectMenuBuilder>[] = [];
+  // For each group, split the group into chunks of 25 items each and create a new rowItems for each chunk
+  for (const [group, itemsData] of Object.entries(groups)) { // eslint-disable-line no-restricted-syntax
+    // Create chunks of 25 items each
+    const chunks = [];
+    for (let i = 0; i < itemsData.length; i += 25) {
+      chunks.push(itemsData.slice(i, i + 25));
+    }
+
+    // Create a new rowItems for each chunk
+    const groupName = group.charAt(0).toUpperCase() + group.slice(1);
+    for (const [index, chunk] of chunks.entries()) { // eslint-disable-line no-restricted-syntax
+      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>()
+        .addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(`rpgGeneralSelect,user:${userId},group:${group},chunk:${index}`)
+            .setPlaceholder(chunks.length === 1 ? groupName : `${groupName} ${index + 1}`)
+            .addOptions(chunk),
+        ));
+    }
+  }
+  return rows;
+}
+
+/** Renders what the profile would look like with the chosen item, for items that change it. */
+async function marketPreviewImage(
+  itemData: { effect: string; effect_value: string } | undefined,
+  target: GuildMember,
+): Promise<Buffer | null> {
+  if (itemData?.effect === 'background') {
+    const imagePath = await getAsset(itemData.effect_value);
+    return getProfilePreview(target, 'background', imagePath);
+  }
+  if (itemData?.effect === 'font') {
+    return getProfilePreview(target, 'font', undefined, itemData.effect_value);
+  }
+  if (itemData?.effect === 'userflair') {
+    return getProfilePreview(target, 'userflair');
+  }
+  return null;
+}
+
 export async function rpgMarketChange(
   interaction:MessageComponentInteraction,
 ):Promise<InteractionUpdateOptions> {
@@ -1624,33 +1670,7 @@ export async function rpgMarketChange(
   } = await rpgMarketInventory(interaction);
 
   // Get the item the user selected
-  let choice = '' as string;
-  if (interaction.isButton()) {
-    // const itemComponent = interaction.message.components[0].components[0];
-    let selectedItem: APISelectMenuOption | undefined;
-    for (const component of interaction.message.components) {
-      if (component.type === ComponentType.ActionRow && 'components' in component) {
-        for (const subComponent of component.components) {
-          if (subComponent.type === ComponentType.SelectMenu) {
-            selectedItem = (subComponent as StringSelectMenuComponent).options.find(
-              (o:APISelectMenuOption) => o.default === true,
-            );
-            if (selectedItem) {
-              break;
-            }
-          }
-        }
-      }
-      if (selectedItem) {
-        break;
-      }
-    }
-    choice = selectedItem?.value ?? '';
-  } else if (interaction.isStringSelectMenu()) {
-    [choice] = interaction.values;
-  }
-
-  // log.debug(F, `choice: ${choice}`);
+  const choice = selectedMarketChoice(interaction);
 
   // Get a list of marketInventory where the value does not equal the choice
   // const filteredItems = Object.values(marketInventory).filter(item => item.value !== choice);
@@ -1691,7 +1711,6 @@ export async function rpgMarketChange(
       effect_value: string;
       emoji: string;
     };
-  // log.debug(F, `itemData (change): ${JSON.stringify(itemData, null, 2)}`);
   }
 
   const rowMarket = new ActionRowBuilder<ButtonBuilder>()
@@ -1707,37 +1726,7 @@ export async function rpgMarketChange(
 
   const components = [rowMarket] as ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[];
 
-  interface MarketItem extends SelectMenuComponentOptionData {
-    category: string;
-  }
-
-  const groups = (marketInventory as MarketItem[]).reduce((groupData: Record<string, MarketItem[]>, item) => {
-    const { category } = item;
-    const newGroupData = { ...groupData };
-    newGroupData[category] = newGroupData[category] ? [...newGroupData[category], item] : [item];
-    return newGroupData;
-  }, {});
-
-  // For each group, split the group into chunks of 25 items each and create a new rowItems for each chunk
-  for (const [group, itemsData] of Object.entries(groups)) {
-    // Create chunks of 25 items each
-    const chunks = [];
-    for (let i = 0; i < itemsData.length; i += 25) {
-      chunks.push(itemsData.slice(i, i + 25));
-    }
-
-    // Create a new rowItems for each chunk
-    for (const [index, chunk] of chunks.entries()) {
-      const rowItems = new ActionRowBuilder<StringSelectMenuBuilder>()
-        .addComponents(
-          new StringSelectMenuBuilder()
-            .setCustomId(`rpgGeneralSelect,user:${interaction.user.id},group:${group},chunk:${index}`)
-            .setPlaceholder(chunks.length === 1 ? `${group.charAt(0).toUpperCase() + group.slice(1)}` : `${group.charAt(0).toUpperCase() + group.slice(1)} ${index + 1}`)
-            .addOptions(chunk),
-        );
-      components.push(rowItems);
-    }
-  }
+  components.push(...marketSelectRows(marketInventory as MarketItem[], interaction.user.id));
 
   const embed = embedTemplate()
     .setAuthor(null)
@@ -1757,33 +1746,10 @@ export async function rpgMarketChange(
     .setColor(Colors.Gold);
 
   const imageFiles = [] as AttachmentBuilder[];
-  // if the option is a background, run profile preview as the embed image
-  if (itemData && itemData.effect === 'background') {
-    const imagePath = await getAsset(itemData.effect_value);
-    const target = interaction.member as GuildMember;
-    const option = 'background';
-    const previewImage = await getProfilePreview(target, option, imagePath);
-    const attachment = new AttachmentBuilder(previewImage, { name: tripSitProfileImage });
-    imageFiles.push(attachment);
-    embed.setImage(tripSitProfileImageAttachment);
-  }
-  // if the option is a font, run profile preview as the embed image
-  if (itemData && itemData.effect === 'font') {
-    const target = interaction.member as GuildMember;
-    const fontName = itemData.effect_value;
-    const option = 'font';
-    const previewImage = await getProfilePreview(target, option, undefined, fontName);
-    const attachment = new AttachmentBuilder(previewImage, { name: tripSitProfileImage });
-    imageFiles.push(attachment);
-    embed.setImage(tripSitProfileImageAttachment);
-  }
-  // if the option is a userflair, run profile preview as the embed image
-  if (itemData && itemData.effect === 'userflair') {
-    const target = interaction.member as GuildMember;
-    const option = 'userflair';
-    const previewImage = await getProfilePreview(target, option);
-    const attachment = new AttachmentBuilder(previewImage, { name: tripSitProfileImage });
-    imageFiles.push(attachment);
+  // if the option is a background, font or userflair, run profile preview as the embed image
+  const previewImage = await marketPreviewImage(itemData, interaction.member as GuildMember);
+  if (previewImage) {
+    imageFiles.push(new AttachmentBuilder(previewImage, { name: tripSitProfileImage }));
     embed.setImage(tripSitProfileImageAttachment);
   }
 
@@ -1809,41 +1775,9 @@ export async function rpgMarketPreview(
   // log.debug(F, `personaData (Accept): ${JSON.stringify(personaData, null, 2)}`);
 
   // If the user confirms the information, save the persona information
-  let selectedItem: APISelectMenuOption | undefined;
-  for (const component of interaction.message.components) {
-    if (component.type === ComponentType.ActionRow && 'components' in component) {
-      for (const subComponent of component.components) {
-        if (subComponent.type === ComponentType.SelectMenu) {
-          selectedItem = (subComponent as StringSelectMenuComponent).options.find(
-            (o:APISelectMenuOption) => o.default === true,
-          );
-          if (selectedItem) {
-            break;
-          }
-        }
-      }
-    }
-    if (selectedItem) {
-      break;
-    }
-  }
-  // log.debug(F, `selectedItem (accept): ${JSON.stringify(selectedItem, null, 2)}`);
+  const selectedItem = defaultMenuOption(interaction);
 
-  const allItems = [...Object.values(items.general), ...Object.values(items.fonts), ...Object.values(items.backgrounds)];
-  const itemData = allItems.find(item => item.value === selectedItem?.value) as {
-    label: string;
-    value: string;
-    description: string;
-    quantity: number;
-    weight: number;
-    cost: number;
-    equipped: boolean;
-    consumable: boolean;
-    effect: string;
-    effect_value: string;
-    emoji: string;
-  };
-  // log.debug(F, `itemData (accept): ${JSON.stringify(itemData, null, 2)}`);
+  const itemData = findMarketItemData(selectedItem?.value);
 
   const { embeds, components } = await rpgMarketChange(interaction);
 
@@ -1860,7 +1794,7 @@ export async function rpgMarketPreview(
     .setColor(Colors.Gold);
 
   const imageFiles = [] as AttachmentBuilder[];
-  if (itemData && itemData.effect === 'background') {
+  if (itemData?.effect === 'background') {
     const imagePath = await getAsset(itemData.effect_value);
     const target = interaction.member as GuildMember;
     const option = 'background';
@@ -1868,7 +1802,7 @@ export async function rpgMarketPreview(
     const attachment = new AttachmentBuilder(previewImage, { name: tripSitProfileImage });
     imageFiles.push(attachment);
     embed.setImage(tripSitProfileImageAttachment);
-  } else if (itemData && itemData.effect === 'font') {
+  } else if (itemData?.effect === 'font') {
     const target = interaction.member as GuildMember;
     const fontName = itemData.effect_value;
     const option = 'font';
@@ -1886,73 +1820,93 @@ export async function rpgMarketPreview(
   };
 }
 
+/** The market with a message above it, used when a purchase can't go ahead. */
+async function marketBlockedReply(
+  interaction: MessageComponentInteraction,
+  headline: string,
+  previewItem?: MarketItemData,
+): Promise<InteractionUpdateOptions> {
+  const { embeds, components } = await rpgMarketChange(interaction);
+
+  // This grossness takes the APIEmbed object, turns it into a JSON object, and pulls the description
+  const { description } = JSON.parse(JSON.stringify((embeds as APIEmbed[])[0]));
+
+  const embed = embedTemplate()
+    .setAuthor(null)
+    .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
+    .setTitle(`${emojiGet('buttonMarket')} Market`)
+    .setDescription(stripIndents`${headline}
+
+    ${description}`)
+    .setColor(Colors.Red);
+  const imageFiles = [] as AttachmentBuilder[];
+  if (previewItem?.effect === 'background') {
+    const imagePath = await getAsset(previewItem.effect_value);
+    imageFiles.push(new AttachmentBuilder(imagePath));
+    embed.setImage(`attachment://${previewItem.effect_value}.png`);
+  }
+
+  return {
+    embeds: [embed],
+    components,
+    files: imageFiles,
+  };
+}
+
+/** Marks a bought item as equipped (unequipping others of its type) and returns the note to show the buyer. */
+async function equipBoughtItem(personaId: string, itemData: MarketItemData): Promise<string> {
+  const isBackgroundOrFont = itemData.effect === 'background' || itemData.effect === 'font';
+  if (!isBackgroundOrFont && itemData.effect !== 'userflair') return '';
+
+  const inventory = await db.rpg_inventory.findMany({
+    where: {
+      persona_id: personaId,
+    },
+  });
+  const itemIndex = inventory.findIndex(i => i.value === itemData.value);
+
+  // Unequip all items of the same type (flair is only ever one item, so nothing to unequip)
+  if (isBackgroundOrFont) {
+    const unequipItems = inventory.filter(i => i.effect === itemData.effect && i.equipped === true);
+    for (const item of unequipItems) { // eslint-disable-line no-restricted-syntax
+      item.equipped = false;
+      await db.rpg_inventory.upsert({ // eslint-disable-line no-await-in-loop
+        where: {
+          id: item.id,
+        },
+        create: item,
+        update: item,
+      });
+    }
+  }
+
+  // Equip the new item
+  const equipItem = inventory[itemIndex];
+  equipItem.equipped = true;
+  await db.rpg_inventory.upsert({
+    where: {
+      id: equipItem.id,
+    },
+    create: equipItem,
+    update: equipItem,
+  });
+  return isBackgroundOrFont
+    ? `Your ${itemData.effect} has been equipped! Head home to unequip it or change ${itemData.effect}s.`
+    : 'Your flair has been equipped! Use `/rpg flair` to change your flair, or head Home to unequip it.';
+}
+
 export async function rpgMarketAccept(
   interaction:MessageComponentInteraction,
 ):Promise<InteractionUpdateOptions> {
-  // Get the info used in the market
-  // const {
-  //   marketInventory,
-  //   personaTokens,
-  //   personaInventory,
-  // } = await rpgMarketInventory(interaction);
-
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
-  // log.debug(F, `personaData (Accept): ${JSON.stringify(personaData, null, 2)}`);
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
 
   // If the user confirms the information, save the persona information
-  let selectedItem: APISelectMenuOption | undefined;
-  for (const component of interaction.message.components) {
-    if (component.type === ComponentType.ActionRow && 'components' in component) {
-      for (const subComponent of component.components) {
-        if (subComponent.type === ComponentType.SelectMenu) {
-          selectedItem = (subComponent as StringSelectMenuComponent).options.find(
-            (o:APISelectMenuOption) => o.default === true,
-          );
-          if (selectedItem) {
-            break;
-          }
-        }
-      }
-    }
-    if (selectedItem) {
-      break;
-    }
-  }
+  const selectedItem = defaultMenuOption(interaction);
   log.debug(F, `selectedItem (accept): ${JSON.stringify(selectedItem, null, 2)}`);
 
-  const allItems = [...Object.values(items.general), ...Object.values(items.fonts), ...Object.values(items.backgrounds)];
-  const itemData = allItems.find(item => item.value === selectedItem?.value) as {
-    label: string;
-    value: string;
-    description: string;
-    quantity: number;
-    weight: number;
-    cost: number;
-    equipped: boolean;
-    consumable: boolean;
-    effect: string;
-    effect_value: string;
-    emoji: string;
-  };
-  // log.debug(F, `itemData (accept): ${JSON.stringify(itemData, null, 2)}`);
+  const itemData = findMarketItemData(selectedItem?.value);
 
   // Check that the user has less than 25 items in their inventory
   const inventoryData = await db.rpg_inventory.findMany({
@@ -1962,26 +1916,10 @@ export async function rpgMarketAccept(
   });
 
   if (inventoryData.length >= 20 && (itemData.value !== 'PremiumMembership')) {
-    const { embeds, components } = await rpgMarketChange(interaction);
-
-    // This grossness takes the APIEmbed object, turns it into a JSON object, and pulls the description
-    const { description } = JSON.parse(JSON.stringify((embeds as APIEmbed[])[0]));
-
-    const embed = embedTemplate()
-      .setAuthor(null)
-      .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
-      .setTitle(`${emojiGet('buttonMarket')} Market`)
-      .setDescription(stripIndents`**You cannot buy this item because your inventory is full. Sell some items from your home inventory to make room!**
-    
-    ${description}`)
-      .setColor(Colors.Red);
-    const imageFiles = [] as AttachmentBuilder[];
-
-    return {
-      embeds: [embed],
-      components,
-      files: imageFiles,
-    };
+    return marketBlockedReply(
+      interaction,
+      '**You cannot buy this item because your inventory is full. Sell some items from your home inventory to make room!**',
+    );
   }
 
   const {
@@ -1989,48 +1927,21 @@ export async function rpgMarketAccept(
   } = await rpgMarketInventory(interaction);
 
   const itemCost = (itemData.cost - (itemData.cost * personaDiscount));
-  let embedInfoText = '';
 
   // Check if the user has enough tokens to buy the item
   if (personaData.tokens < itemCost) {
-  // log.debug(F, 'Not enough tokens to buy item');
-
-    const { embeds, components } = await rpgMarketChange(interaction);
-
-    // This grossness takes the APIEmbed object, turns it into a JSON object, and pulls the description
-    const { description } = JSON.parse(JSON.stringify((embeds as APIEmbed[])[0]));
-
-    const embed = embedTemplate()
-      .setAuthor(null)
-      .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
-      .setTitle(`${emojiGet('buttonMarket')} Market`)
-      .setDescription(stripIndents`**You do not have enough tokens to buy this item.**
-    
-    ${description}`)
-      .setColor(Colors.Red);
-    const imageFiles = [] as AttachmentBuilder[];
-    if (itemData.effect === 'background') {
-      const imagePath = await getAsset(itemData.effect_value);
-      // log.debug(F, `imagePath: ${imagePath}`);
-      imageFiles.push(new AttachmentBuilder(imagePath));
-      embed.setImage(`attachment://${itemData.effect_value}.png`);
-    }
-
-    return {
-      embeds: [embed],
-      components,
-      files: imageFiles,
-    };
+    return marketBlockedReply(interaction, '**You do not have enough tokens to buy this item.**', itemData);
   }
 
-  personaData.tokens -= itemCost;
-  await db.personas.upsert({
-    where: {
-      id: personaData.id,
-    },
-    create: personaData,
-    update: personaData,
+  // Charge against the live balance in one statement, so two clicks cannot both spend the same tokens
+  const charged = await db.personas.updateMany({
+    where: { id: personaData.id, tokens: { gte: itemCost } },
+    data: { tokens: { decrement: itemCost } },
   });
+  if (charged.count !== 1) {
+    return marketBlockedReply(interaction, '**You do not have enough tokens to buy this item.**', itemData);
+  }
+  personaData.tokens -= itemCost;
 
   if (itemData.value !== 'PremiumMembership') {
     // Add the item to the user's inventory
@@ -2048,88 +1959,25 @@ export async function rpgMarketAccept(
       effect_value: itemData.effect_value,
       emoji: itemData.emoji,
     } as rpg_inventory;
-    // log.debug(F, `personaInventory: ${JSON.stringify(newItem, null, 2)}`);
 
-    // await inventorySet(newItem);
     await db.rpg_inventory.create({
       data: newItem,
     });
   }
 
   // if the item is a background or font, automatically equip it and unequip the other items of the same type
-  if (itemData.effect === 'background' || itemData.effect === 'font') {
-    const inventory = await db.rpg_inventory.findMany({
-      where: {
-        persona_id: personaData.id,
-      },
-    });
-    const itemIndex = inventory.findIndex(i => i.value === itemData.value);
-    // log.debug(F, `itemIndex: ${itemIndex}`);
-
-    // Unequip all items of the same type
-    const unequipItems = inventory.filter(i => i.effect === itemData.effect && i.equipped === true);
-    // log.debug(F, `unequipItems: ${JSON.stringify(unequipItems, null, 2)}`);
-    for (const item of unequipItems) {
-      // log.debug(F, `item: ${JSON.stringify(item, null, 2)}`);
-      item.equipped = false;
-      await db.rpg_inventory.upsert({
-        where: {
-          id: item.id,
-        },
-        create: item,
-        update: item,
-      });
-    }
-
-    // Equip the new item
-    const equipItem = inventory[itemIndex];
-    // log.debug(F, `equipItem: ${JSON.stringify(equipItem, null, 2)}`);
-    equipItem.equipped = true;
-    await db.rpg_inventory.upsert({
-      where: {
-        id: equipItem.id,
-      },
-      create: equipItem,
-      update: equipItem,
-    });
-    embedInfoText = `Your ${itemData.effect} has been equipped! Head home to unequip it or change ${itemData.effect}s.`;
-  }
   // If the item is the flair item, equip it and tell them about /rpg flair
-  if (itemData.effect === 'userflair') {
-    const inventory = await db.rpg_inventory.findMany({
-      where: {
-        persona_id: personaData.id,
-      },
-    });
-    const itemIndex = inventory.findIndex(i => i.value === itemData.value);
-    // log.debug(F, `itemIndex: ${itemIndex}`);
-
-    // Equip the new item
-    const equipItem = inventory[itemIndex];
-    // log.debug(F, `equipItem: ${JSON.stringify(equipItem, null, 2)}`);
-    equipItem.equipped = true;
-    await db.rpg_inventory.upsert({
-      where: {
-        id: equipItem.id,
-      },
-      create: equipItem,
-      update: equipItem,
-    });
-    embedInfoText = 'Your flair has been equipped! Use `/rpg flair` to change your flair, or head Home to unequip it.';
-  }
+  const embedInfoText = await equipBoughtItem(personaData.id, itemData);
 
   if (itemData.value === 'PremiumMembership') {
     try {
-      (interaction.member as GuildMember)?.roles.add(env.ROLE_PREMIUM);
-    } catch (err) {
+      await (interaction.member as GuildMember)?.roles.add(env.ROLE_PREMIUM);
+    } catch {
       personaData.tokens += itemCost;
 
-      await db.personas.upsert({
-        where: {
-          id: personaData.id,
-        },
-        create: personaData,
-        update: personaData,
+      await db.personas.update({
+        where: { id: personaData.id },
+        data: { tokens: { increment: itemCost } },
       });
     }
   }
@@ -2158,29 +2006,13 @@ export async function rpgMarketAccept(
 export async function rpgHomeInventory(
   interaction:MessageComponentInteraction | ChatInputCommandInteraction,
 ):Promise<{
-    homeInventory:SelectMenuComponentOptionData[];
-    personaTokens:number;
-    personaInventory:string;
-  }> {
+  homeInventory: SelectMenuComponentOptionData[];
+  personaTokens: number;
+  personaInventory: string;
+}> {
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
 
   // Get the existing inventory data
   const inventoryData = await db.rpg_inventory.findMany({
@@ -2188,8 +2020,6 @@ export async function rpgHomeInventory(
       persona_id: personaData.id,
     },
   });
-
-  // log.debug(F, `Persona home inventory: ${JSON.stringify(inventoryData, null, 2)}`);
 
   // Get a string display of the user's inventory
   const inventoryList = inventoryData.map(item => `**${item.label}** - ${item.description}`).join('\n');
@@ -2216,7 +2046,6 @@ export async function rpgHomeInventory(
       return null;
     })
     .filter(item => item !== null) as SelectMenuComponentOptionData[];
-  // log.debug(F, `generalOptions: ${JSON.stringify(homeInventory, null, 2)}`);
   return {
     homeInventory,
     personaTokens: personaData.tokens,
@@ -2224,10 +2053,42 @@ export async function rpgHomeInventory(
   };
 }
 
+const FLAIR_ERROR_TITLE = 'Flair Error';
+
+/** A single-embed reply for the flair command. */
+function flairReply(title: string, description: string, color: number) {
+  return {
+    embeds: [embedTemplate()
+      .setAuthor(null)
+      .setTitle(`${emojiGet('itemFlair')} ${title}`)
+      .setDescription(stripIndents`${description}`)
+      .setColor(color)],
+  };
+}
+
+/** Reviews a new flair with the local keyword automod, and saves or answers accordingly. */
+async function reviewFlair(flairItem: rpg_inventory, newFlair: string) {
+  const oldFlair = flairItem.effect_value;
+
+  // Flairs are reviewed locally with the keyword automod used on chat messages (bigBrother); nothing leaves the bot.
+  // The length (<50) and @mention checks in rpgFlair still apply.
+  const flairCategory = await bigBrother(newFlair.toLowerCase());
+  if (['offensive', 'harm', 'horny', 'pg13'].includes(flairCategory)) {
+    return flairReply('Flair Rejected', 'Your flair contains language that isn\'t allowed here. Please try something else.', Colors.Red);
+  }
+
+  const updatedItem = { ...flairItem, effect_value: newFlair };
+  await db.rpg_inventory.upsert({
+    where: { id: updatedItem.id },
+    create: updatedItem,
+    update: updatedItem,
+  });
+  return flairReply('Flair Updated', `Your flair has been updated!\n\n**Old flair:** ${oldFlair}\n**New flair:** ${newFlair}`, Colors.Green);
+}
+
 export async function rpgFlair(interaction: ChatInputCommandInteraction) {
   // First check if the flair contains a @mention
   let newFlair = interaction.options.getString('flair') as string;
-  // log.debug(F, `newFlair: ${newFlair}`);
   const mentionRegex = /<@!?\d{18,}>/g;
   const mentions = newFlair.match(mentionRegex);
   log.debug(F, `mentions: ${mentions}`);
@@ -2236,12 +2097,10 @@ export async function rpgFlair(interaction: ChatInputCommandInteraction) {
 
   // If they are a mod, update the user mentioned's flair
   if (mentions && member?.roles.cache.has(env.ROLE_MODERATOR)) {
-    const targetId = mentions[0].replace(/[^0-9]/g, '');
-    // log.debug(F, `targetId: ${targetId}`);
+    const targetId = mentions[0].replace(/\D/g, '');
     const targetMember = await interaction.guild?.members.fetch(targetId);
     // Remove the mention from the flair and the space after the mention
     newFlair = newFlair.replace(mentionRegex, '').replace(' ', '');
-    // log.debug(F, `targetMember: ${JSON.stringify(targetMember, null, 2)}`);
     if (targetMember) {
     // Run rpgFlairAccept for the target member
       const targetInteraction = interaction as unknown as MessageComponentInteraction;
@@ -2251,35 +2110,12 @@ export async function rpgFlair(interaction: ChatInputCommandInteraction) {
     }
   } else if (mentions) {
     // If they are not a mod, send an error message
-    return {
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        .setTitle(`${emojiGet('itemFlair')} Flair Error`)
-        .setDescription(stripIndents`
-        You cannot use a mention in your flair!`)
-        .setColor(Colors.Red)],
-    };
+    return flairReply(FLAIR_ERROR_TITLE, 'You cannot use a mention in your flair!', Colors.Red);
   }
   // Check that the user owns the flair item
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
   // Get the existing inventory data
   const inventoryData = await db.rpg_inventory.findMany({
     where: {
@@ -2291,207 +2127,14 @@ export async function rpgFlair(interaction: ChatInputCommandInteraction) {
 
   // If the user does not own the flair item, send them an error message
   if (!flairItem) {
-    return {
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        // .setFooter({ text: `${interaction.member?.displayName}'s TripSit RPG (BETA)`, iconURL: interaction.member?.displayAvatarURL() })
-        .setTitle(`${emojiGet('itemFlair')} Flair Error`)
-        .setDescription(stripIndents`
-        You don't own the flair item! You can buy it in the \`/rpg market\`.`)
-        .setColor(Colors.Red)],
-    };
+    return flairReply(FLAIR_ERROR_TITLE, 'You don\'t own the flair item! You can buy it in the `/rpg market`.', Colors.Red);
   }
   // If the chosen flair is too long, send an error message
   if (newFlair.length > 50) {
-    return {
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        // .setFooter({ text: `${interaction.member?.displayName}'s TripSit RPG (BETA)`, iconURL: interaction.member?.displayAvatarURL() })
-        .setTitle(`${emojiGet('itemFlair')} Flair Rejected`)
-        .setDescription(stripIndents`
-        Your flair is too long! Please keep it under 50 characters.`)
-        .setColor(Colors.Red)],
-    };
+    return flairReply('Flair Rejected', 'Your flair is too long! Please keep it under 50 characters.', Colors.Red);
   }
   // If the user does own the flair item, get the old flair and continue
-  const oldFlair = flairItem.effect_value;
-
-  let aiApproved = 'rejected';
-  // eslint-disable-next-line sonarjs/no-duplicate-string
-  let adjustmentReason = 'No reason given';
-
-  const messageList = [{
-    role: 'user',
-    content: newFlair,
-  }] as OpenAI.Chat.ChatCompletionMessageParam[];
-
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { response, promptTokens, completionTokens } = await aiFlairMod(messageList);
-  log.debug(F, `aiResponse: ${JSON.stringify(response, null, 2)}`);
-
-  // AI moderation is unavailable (OpenAI errored, no key, or AI turned off), so aiFlairMod returns
-  // an empty response. Fall back to the same keyword automod used on chat messages (bigBrother):
-  // if it flags the flair, reject it; otherwise save it as-is. The length (<50) and @mention
-  // checks above still apply.
-  if (!response) {
-    const flairCategory = await bigBrother(newFlair.toLowerCase());
-    if (['offensive', 'harm', 'horny', 'pg13'].includes(flairCategory)) {
-      return {
-        embeds: [embedTemplate()
-          .setAuthor(null)
-          .setTitle(`${emojiGet('itemFlair')} Flair Rejected`)
-          .setDescription(stripIndents`
-          Your flair contains language that isn't allowed here. Please try something else.`)
-          .setColor(Colors.Red)],
-      };
-    }
-
-    flairItem.effect_value = newFlair;
-    await db.rpg_inventory.upsert({
-      where: { id: flairItem.id },
-      create: flairItem,
-      update: flairItem,
-    });
-    return {
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        .setTitle(`${emojiGet('itemFlair')} Flair Updated`)
-        .setDescription(stripIndents`
-        Your flair has been updated!
-
-        **Old flair:** ${oldFlair}
-        **New flair:** ${newFlair}`)
-        .setColor(Colors.Green)],
-    };
-  }
-
-  // Regex to see the approval status
-  if (response.match(/Status: Approved/g)) {
-    aiApproved = 'approved';
-  } else if (response.match(/Status: Adjusted/g)) {
-    aiApproved = 'adjusted';
-  } else if (response.match(/Status: Rejected/g)) {
-    aiApproved = 'rejected';
-  }
-
-  const aiAdjusted = response.match(/Adjusted: (.*)/g)?.[0].replace('Adjusted: ', '');
-  log.debug(F, `aiAdjusted: ${aiAdjusted}`);
-
-  // If the flair is approved or the same as what the user entered, update the flair and send the user a confirmation message
-  // Also regex to see if the flair is the same as what the user entered but ignoring capitalization
-  if (newFlair.toLowerCase() === aiAdjusted?.toLowerCase()) {
-    // Update the flair
-    if (aiAdjusted) {
-      flairItem.effect_value = aiAdjusted;
-      newFlair = aiAdjusted;
-    } else {
-      flairItem.effect_value = newFlair;
-    }
-    await db.rpg_inventory.upsert({
-      where: {
-        id: flairItem.id,
-      },
-      create: flairItem,
-      update: flairItem,
-    });
-    // Send the user a confirmation message
-    return {
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        // .setFooter({ text: `${interaction.member?.displayName}'s TripSit RPG (BETA)`, iconURL: interaction.member?.displayAvatarURL() })
-        .setTitle(`${emojiGet('itemFlair')} Flair Updated`)
-        .setDescription(stripIndents`
-        Your flair has been updated!
-
-        **Old flair:** ${oldFlair}
-        **New flair:** ${newFlair}`)
-        .setColor(Colors.Green)],
-    };
-  }
-
-  // If the flair needed to be adjusted, ask the user if they want to use the adjusted flair
-  // Also check if the flair was set as approved but the flair is actually different than what the user entered
-  if ((aiApproved === 'adjusted' || newFlair.toLowerCase() !== aiAdjusted?.toLowerCase()) && aiApproved !== 'rejected') {
-  // If the flair is null, send an error message
-    if (!aiAdjusted) {
-      return {
-        embeds: [embedTemplate()
-          .setAuthor(null)
-        // .setFooter({ text: `${interaction.member?.displayName}'s TripSit RPG (BETA)`, iconURL: interaction.member?.displayAvatarURL() })
-          .setTitle(`${emojiGet('itemFlair')} Flair Error`)
-          .setDescription(stripIndents`
-        Oops!
-
-        Something went wrong with TripBot's AI.
-
-        Please try again later or contact a moderator to have your flair manually reviewed.`)
-          .setColor(Colors.Red)],
-      };
-    }
-    // Regex to get the reason for adjustment from the AI response where it says "Reason: "
-    // If it doesn't exist, set it to "No reason given"
-    adjustmentReason = response.match(/Reason: (.*)/g)?.[0].replace('Reason: ', '') || 'No reason given';
-    // log.debug(F, `adjustmentReason: ${adjustmentReason}`);
-
-    return {
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        // .setFooter({ text: `${interaction.member?.displayName}'s TripSit RPG (BETA)`, iconURL: interaction.member?.displayAvatarURL() })
-        .setTitle(`${emojiGet('itemFlair')} Flair Adjusted`)
-        .setDescription(stripIndents`
-
-        Your flair has been adjusted by TripBot to meet our guidelines.
-
-        **Original:** ${newFlair}
-        **TripBot Adjusted:** ${aiAdjusted}
-
-        **Adjustment Reason:** ${adjustmentReason}
-        
-        Please confirm that you want to use the adjusted flair, or try something else.`)
-        .setColor(Colors.Gold)],
-      components: [
-        new ActionRowBuilder<ButtonBuilder>()
-          .addComponents(
-            customButton(`rpgFlairAccept,user:${interaction.user.id}`, 'Accept', 'buttonAccept', ButtonStyle.Success),
-            customButton(`rpgFlairDecline,user:${interaction.user.id}`, 'Reject', 'buttonQuit', ButtonStyle.Danger),
-          ),
-      ],
-    };
-  }
-
-  if (aiApproved === 'rejected') {
-    adjustmentReason = response.match(/Reason: (.*)/g)?.[0].replace('Reason: ', '') || 'No reason given';
-
-    // Send the user a rejection message
-    return {
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        // .setFooter({ text: `${interaction.member?.displayName}'s TripSit RPG (BETA)`, iconURL: interaction.member?.displayAvatarURL() })
-        .setTitle(`${emojiGet('itemFlair')} Flair Rejected`)
-        .setDescription(stripIndents`
-        Your flair has been rejected by TripBot.
-        
-        **Rejection Reason:** ${adjustmentReason}
-        
-        Please try something else.`)
-        .setColor(Colors.Red)],
-    };
-  }
-
-  // If this code runs, something went wrong with TripBot's AI
-  return {
-    embeds: [embedTemplate()
-      .setAuthor(null)
-      // .setFooter({ text: `${interaction.member?.displayName}'s TripSit RPG (BETA)`, iconURL: interaction.member?.displayAvatarURL() })
-      .setTitle(`${emojiGet('itemFlair')} Flair Error`)
-      .setDescription(stripIndents`
-      Oops!
-
-      Something went wrong with TripBot's AI.
-
-      Please try again later or contact a moderator to have your flair manually reviewed.`)
-      .setColor(Colors.Red)],
-  };
+  return reviewFlair(flairItem, newFlair);
 }
 
 export async function rpgFlairAccept(
@@ -2499,24 +2142,8 @@ export async function rpgFlairAccept(
   overrideFlair:string,
 ):Promise<InteractionUpdateOptions> {
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
 
   // Get the existing inventory data
   let inventoryData = await db.rpg_inventory.findMany({
@@ -2542,9 +2169,7 @@ export async function rpgFlairAccept(
       effect_value: 'Use /rpg flair to set',
       emoji: 'itemFlair',
     } as rpg_inventory;
-    // log.debug(F, `personaInventory: ${JSON.stringify(newItem, null, 2)}`);
 
-    // await inventorySet(newItem);
     await db.rpg_inventory.create({
       data: newItem,
     });
@@ -2657,49 +2282,30 @@ export async function rpgHomeNameChange(
   interaction: MessageComponentInteraction,
 ):Promise<void> {
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
   // When this button is clicked, a modal appears where the user can enter their name
   // Create the modal
   const modal = new ModalBuilder()
     .setCustomId(`rpgNameModal~${interaction.id}`)
     .setTitle('Setup your TripSit room!');
 
-  const body = new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder()
-    .setLabel('What do you want to name your persona?')
+  const body = new LabelBuilder().setLabel('What do you want to name your persona?').setTextInputComponent(new TextInputBuilder()
+
     .setStyle(TextInputStyle.Short)
     .setRequired(true)
     .setCustomId(`rpgNewName,user:${interaction.user.id}`));
-  modal.addComponents([body]);
+  modal.addLabelComponents(body);
   await interaction.showModal(modal);
 
   // Collect a modal submit interaction
   const modalFilter = (i:ModalSubmitInteraction) => (i.customId.startsWith('rpgNameModal')
     && i.customId.split('~')[1] === interaction.id
     && i.guild !== null);
-  await interaction.awaitModalSubmit({ filter: modalFilter, time: 0 })
+  await awaitModal(interaction, modalFilter)
     .then(async i => {
-      if (i.customId.split('~')[1] !== interaction.id) return;
       const choice = i.fields.getTextInputValue('rpgNewName');
       await i.deferReply({ flags: MessageFlags.Ephemeral });
-
-      // log.debug(F, `name: ${choice}`);
 
       new StringSelectMenuBuilder()
         .setCustomId(`rpgNameDisplay,user:${interaction.user.id}`)
@@ -2732,14 +2338,18 @@ export async function rpgHomeNameChange(
             }]),
         );
 
+      // A stale class, species or guild value on the persona must not stop the editor from rendering
       const selectedClassList = { ...genome.classes };
-      selectedClassList[personaData.class as keyof typeof selectedClassList].default = true;
+      const selectedClass = selectedClassList[personaData.class as keyof typeof selectedClassList];
+      if (selectedClass) selectedClass.default = true;
 
       const selectedSpeciesList = { ...genome.species };
-      selectedSpeciesList[personaData.species as keyof typeof selectedSpeciesList].default = true;
+      const selectedSpecies = selectedSpeciesList[personaData.species as keyof typeof selectedSpeciesList];
+      if (selectedSpecies) selectedSpecies.default = true;
 
-      const selectedGuildList = { ...genome.guild };
-      selectedGuildList[personaData.guild as keyof typeof selectedGuildList].default = true;
+      const selectedGuildList = { ...genome.guilds };
+      const selectedGuild = selectedGuildList[personaData.guild as keyof typeof selectedGuildList];
+      if (selectedGuild) selectedGuild.default = true;
 
       const rowChangeClass = new ActionRowBuilder<StringSelectMenuBuilder>()
         .addComponents(
@@ -2783,6 +2393,25 @@ export async function rpgHomeNameChange(
     });
 }
 
+/** The item selected in the home menu: the menu's default on a button click, the chosen value on a menu change. */
+function homeSelectedOption(
+  interaction: MessageComponentInteraction | ChatInputCommandInteraction,
+  equippedValue: string,
+): string {
+  if (interaction.isButton()) {
+    const row = interaction.message.components[0] as ActionRow<MessageActionRowComponent>;
+    const backgroundComponent = row.components[0] as StringSelectMenuComponent;
+    const selectedItem = backgroundComponent.options?.find(
+      (o:APISelectMenuOption) => o.default === true,
+    );
+    return selectedItem ? selectedItem.value : equippedValue;
+  }
+  if (interaction.isStringSelectMenu() && interaction.values) {
+    return interaction.values[0];
+  }
+  return equippedValue;
+}
+
 export async function rpgHome(
   interaction: MessageComponentInteraction | ChatInputCommandInteraction,
   message: string,
@@ -2794,25 +2423,8 @@ export async function rpgHome(
   } = await rpgHomeInventory(interaction);
 
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
-  // log.debug(F, `personaData home (Change) ${JSON.stringify(personaData, null, 2)}`);
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
 
   // Get the existing inventory data
   // const inventoryData = await inventoryGet(personaData.id);
@@ -2822,34 +2434,9 @@ export async function rpgHome(
     },
   });
 
-  // log.debug(F, `Persona home inventory (change): ${JSON.stringify(inventoryData, null, 2)}`);
-
-  let defaultOption = '' as string;
-  // Get the equipped background
+  // Get the equipped background, then the item the user selected
   const equippedBackground = inventoryData.find(item => item.equipped === true && item.effect === 'background');
-  // log.debug(F, `equippedBackground: ${JSON.stringify(equippedBackground, null, 2)} `);
-  if (equippedBackground) {
-    defaultOption = equippedBackground.value;
-  }
-  // log.debug(F, `defaultOption1: ${defaultOption} `);
-
-  // Get the item the user selected
-  if (interaction.isButton()) {
-    const row = interaction.message.components[0] as ActionRow<MessageActionRowComponent>;
-    const backgroundComponent = row.components[0];
-    if ((backgroundComponent as StringSelectMenuComponent).options) {
-      const selectedItem = (backgroundComponent as StringSelectMenuComponent).options.find(
-        (o:APISelectMenuOption) => o.default === true,
-      );
-      if (selectedItem) {
-        defaultOption = selectedItem.value;
-      }
-    }
-  } else if (interaction.isStringSelectMenu() && interaction.values) {
-    [defaultOption] = interaction.values;
-  }
-
-  // log.debug(F, `defaultOption2: ${defaultOption}`);
+  const defaultOption = homeSelectedOption(interaction, equippedBackground?.value ?? '');
 
   // Get a list of marketInventory where the value does not equal the choice
   // If there is no choice, it will return all items the user has
@@ -2893,7 +2480,6 @@ export async function rpgHome(
       newItem.emoji = `<:${emojiGet('itemBackground').identifier}>`;
       return item;
     });
-    // log.debug(F, `allItems: ${JSON.stringify(allItems, null, 2)}`);
     backgroundData = allItems.find(item => item.value === chosenItem?.value) as {
       label: string;
       value: string;
@@ -2910,7 +2496,6 @@ export async function rpgHome(
     sellPrice = (allItems.find(item => item.value === chosenItem?.value)?.cost as number) / 4;
     log.debug(F, `equipped: ${equipped}`);
     log.debug(F, `sellPrice: ${sellPrice}`);
-  // log.debug(F, `backgroundData (home change): ${JSON.stringify(backgroundData, null, 2)}`);
   }
   log.debug(F, `chosenItem: ${JSON.stringify(chosenItem, null, 2)}`);
 
@@ -2925,9 +2510,9 @@ export async function rpgHome(
     .setAuthor(null)
     .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
     .setTitle(`${emojiGet('buttonHome')} Home`)
-    .setDescription(stripIndents`${message !== null ? message : ''}
+    .setDescription(stripIndents`${message ?? ''}
 
-      You ${rand(text.enter)} your home.
+      You ${randomItem(text.enter)} your home.
       
       You can equip an item by selecting it from the menu below.
 
@@ -2940,7 +2525,7 @@ export async function rpgHome(
   // If the select item has the 'background' effect, add the image to the embed
   const files = [] as AttachmentBuilder[];
 
-  if (interaction.isStringSelectMenu() && backgroundData && backgroundData.effect === 'background') {
+  if (interaction.isStringSelectMenu() && backgroundData?.effect === 'background') {
     const imagePath = await getAsset(backgroundData.effect_value);
     const target = interaction.member as GuildMember;
     const option = 'background';
@@ -2948,11 +2533,10 @@ export async function rpgHome(
     const attachment = new AttachmentBuilder(previewImage, { name: tripSitProfileImage });
     files.push(attachment);
     embed.setImage(tripSitProfileImageAttachment);
-  // log.debug(F, 'Set image!');
   }
 
   // If the select item has the 'font' effect, add the image to the embed
-  if (interaction.isStringSelectMenu() && backgroundData && backgroundData.effect === 'font') {
+  if (interaction.isStringSelectMenu() && backgroundData?.effect === 'font') {
     const target = interaction.member as GuildMember;
     const fontName = backgroundData.effect_value;
     const option = 'font';
@@ -2964,7 +2548,7 @@ export async function rpgHome(
   }
 
   // If the select item has the 'userflair' effect, add the image to the embed
-  if (interaction.isStringSelectMenu() && backgroundData && backgroundData.effect === 'userflair') {
+  if (interaction.isStringSelectMenu() && backgroundData?.effect === 'userflair') {
     const target = interaction.member as GuildMember;
     const option = 'userflair';
     const previewImage = await getProfilePreview(target, option);
@@ -3006,30 +2590,6 @@ export async function rpgHome(
     components,
     files,
   };
-  // const filteredItems = Object.values(genome.species).filter(item => item.value !== choice);
-
-  // // Reset the options menu to be empty
-  // new StringSelectMenuBuilder()
-  // .setCustomId('rpgSpecies,user:${interaction.user.id}')
-  // .setPlaceholder('Pick a species').setOptions();
-
-  // new StringSelectMenuBuilder()
-  // .setCustomId('rpgSpecies,user:${interaction.user.id}')
-  // .setPlaceholder('Pick a species').addOptions(filteredItems);
-
-  // new StringSelectMenuBuilder()
-  // .setCustomId('rpgSpecies,user:${interaction.user.id}')
-  // .setPlaceholder('Pick a species').addOptions([
-  //   {
-  //     label: { ...genome.species }[choice as keyof typeof genome.species].label,
-  //     value: { ...genome.species }[choice as keyof typeof genome.species].value,
-  //     description: { ...genome.species }[choice as keyof typeof genome.species].description,
-  //     emoji: { ...genome.species }[choice as keyof typeof genome.species].emoji,
-  //     default: true,
-  //   },
-  // ]);
-
-  // selectSpecies.addOptions(Object.values(speciesDef).filter(s => s.value !== choice));
 
   //       new StringSelectMenuBuilder()
   // .setCustomId('rpgNameDisplay,user:${interaction.user.id}')
@@ -3057,27 +2617,10 @@ export async function rpgHome(
   //   default: true,
   // }]););
 
-  // log.debug(F, `classDef: ${JSON.stringify(classDef, null, 2)}`);
-  // const selectedClassList = { ...genome.classes };
-  // log.debug(F, `selectedClassList1: ${JSON.stringify(selectedClassList, null, 2)}`);
-  // selectedClassList[personaData.class as keyof typeof selectedClassList].default = true;
-  // log.debug(F, `selectedClassList2: ${JSON.stringify(selectedClassList, null, 2)}`);
-
-  // new StringSelectMenuBuilder()
-  // .setCustomId('rpgClass,user:${interaction.user.id}')
-  // .setPlaceholder('Select a class').setOptions(Object.values({ ...selectedClassList }));
-
   // const rowChangeClass = new ActionRowBuilder<StringSelectMenuBuilder>()
   // //   .setComponents(new StringSelectMenuBuilder()
   // .setCustomId('rpgClass,user:${interaction.user.id}')
   // .setPlaceholder('Select a class'));
-
-  // log.debug(F, `speciesDef: ${JSON.stringify(genome.species, null, 2)}`);
-  // const selectedSpeciesList = { ...genome.species };
-  // log.debug(F, `selectedSpeciesList1: ${JSON.stringify(selectedSpeciesList, null, 2)}`);
-  // selectedSpeciesList[personaData.species as keyof typeof selectedSpeciesList].default = true;
-  // log.debug(F, `selectedSpeciesList2: ${JSON.stringify(selectedSpeciesList, null, 2)}`);
-  // log.debug(F, `speciesDef2: ${JSON.stringify(genome.species, null, 2)}`);
 
   // new StringSelectMenuBuilder()
   //   .setCustomId('rpgSpecies,user:${interaction.user.id}')
@@ -3087,10 +2630,6 @@ export async function rpgHome(
   // .setCustomId('rpgSpecies,user:${interaction.user.id}')
   // .setPlaceholder('Pick a species'));
 
-  // const selectedGuildList = { ...genome.guilds };
-  // selectedGuildList[personaData.guild as keyof typeof selectedGuildList].default = true;
-  // log.debug(F, `Selected guild list: ${JSON.stringify(selectedGuildList, null, 2)}`);
-
   // new StringSelectMenuBuilder()
   //   .setCustomId('rpgGuild,user:${interaction.user.id}')
   //   .setPlaceholder('Select a guild').setOptions(Object.values(selectedGuildList));
@@ -3098,68 +2637,20 @@ export async function rpgHome(
   // //   .addComponents(new StringSelectMenuBuilder()
   //   .setCustomId('rpgGuild,user:${interaction.user.id}')
   //   .setPlaceholder('Select a guild'));
-
-  // const { embeds, components } = await rpgHomeChange(interaction);
-
-  // // The user has clicked the home button, send them the home embed
-  // return {
-  //   embeds,
-  //   components,
-  // };
 }
 
 export async function rpgHomeAccept(
   interaction: MessageComponentInteraction,
 ):Promise<InteractionUpdateOptions> {
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
   // If the user confirms the information, save the persona information
   const row = interaction.message.components[0] as ActionRow<MessageActionRowComponent>;
   const backgroundComponent = row.components[0];
   const selectedItem = (backgroundComponent as StringSelectMenuComponent).options.find(
     (o:APISelectMenuOption) => o.default === true,
   );
-
-  // // If the user confirms the information, save the persona information
-  // const nameComponent = interaction.message.components[0].components[0];
-  // const selectedName = (nameComponent as StringSelectMenuComponent).options.find(
-  //   (o:APISelectMenuOption) => o.default === true,
-  // );
-  // const speciesComponent = interaction.message.components[1].components[0];
-  // const selectedSpecies = (speciesComponent as StringSelectMenuComponent).options.find(
-  //   (o:APISelectMenuOption) => o.default === true,
-  // );
-  // const classComponent = interaction.message.components[2].components[0];
-  // const selectedClass = (classComponent as StringSelectMenuComponent).options.find(
-  //   (o:APISelectMenuOption) => o.default === true,
-  // );
-  // const guildComponent = interaction.message.components[3].components[0];
-  // const selectedGuild = (guildComponent as StringSelectMenuComponent).options.find(
-  //   (o:APISelectMenuOption) => o.default === true,
-  // );
-
-  // log.debug(F, `selectedItem (accept home): ${JSON.stringify(selectedItem, null, 2)}`);
-  // log.debug(F, `selectedName: ${JSON.stringify(selectedName, null, 2)}`);
-  // log.debug(F, `selectedSpecies: ${JSON.stringify(selectedSpecies, null, 2)}`);
-  // log.debug(F, `selectedClass: ${JSON.stringify(selectedClass, null, 2)}`);
-  // log.debug(F, `selectedGuild: ${JSON.stringify(selectedGuild, null, 2)}`);
 
   // Get the existing inventory data
   // const inventoryData = await inventoryGet(personaData.id);
@@ -3168,7 +2659,6 @@ export async function rpgHomeAccept(
       persona_id: personaData.id,
     },
   });
-  // log.debug(F, `Persona home inventory (accept): ${JSON.stringify(inventoryData, null, 2)}`);
 
   // Find the selectedItem in the inventoryData
   const chosenItem = inventoryData.find(item => item.value === selectedItem?.value);
@@ -3178,7 +2668,6 @@ export async function rpgHomeAccept(
   // Equip the item
   if (chosenItem) {
     chosenItem.equipped = true;
-    // await inventorySet(chosenItem);
     await db.rpg_inventory.upsert({
       where: {
         id: chosenItem.id,
@@ -3211,9 +2700,6 @@ export async function rpgHomeAccept(
   // personaData.guild = selectedGuild?.value ?? 'guildless';
   // personaData.tokens = 0;
 
-  // log.debug(F, `Setting Persona data: ${JSON.stringify(personaData, null, 2)}`);
-
-  // await personaSet(personaData);
   const { embeds, components, files } = await rpgHome(interaction, `**You have equipped ${chosenItem?.label}!**\n`);
   return {
     embeds,
@@ -3226,24 +2712,8 @@ export async function rpgHomeDecline(
   interaction: MessageComponentInteraction,
 ):Promise<InteractionUpdateOptions> {
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
   const row = interaction.message.components[0] as ActionRow<MessageActionRowComponent>;
   const itemComponent = row.components[0];
   const selectedItem = (itemComponent as StringSelectMenuComponent).options.find(
@@ -3278,24 +2748,8 @@ export async function rpgHomeSell(
   interaction: MessageComponentInteraction,
 ):Promise<InteractionUpdateOptions> {
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  let personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
   const inventoryData = await db.rpg_inventory.findMany({
     where: {
       persona_id: personaData.id,
@@ -3320,12 +2774,9 @@ export async function rpgHomeSell(
 
   personaData.tokens += sellPrice;
 
-  personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: personaData,
-    update: personaData,
+  await db.personas.update({
+    where: { id: personaData.id },
+    data: { tokens: { increment: sellPrice } },
   });
   log.debug(F, `itemName: ${JSON.stringify(itemName, null, 2)}`);
   const { embeds, components, files } = await rpgHome(interaction, `**You have sold ${itemName} for ${sellPrice} TripTokens!**\n`);
@@ -3345,7 +2796,7 @@ export async function rpgArcade(
       .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
       .setTitle(`${emojiGet('buttonArcade')} Arcade`)
       .setDescription(stripIndents`
-        You ${rand(text.enter)} the arcade and see a variety of games.
+        You ${randomItem(text.enter)} the arcade and see a variety of games.
 
         ***More games coming soon!***
       `)
@@ -3365,17 +2816,6 @@ export async function rpgArcadeAnimate(
   interaction: MessageComponentInteraction | ChatInputCommandInteraction,
   gameName: GameName,
 ) {
-  // if (env.NODE_ENV === 'development') {
-  //   await (interaction as MessageComponentInteraction).editReply({
-  //     embeds: [embedTemplate()
-  //       .setAuthor(null)
-  //       .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
-  //       .setTitle(gameName),
-  //     ],
-  //   });
-  //   return;
-  // }
-
   if (gameName === 'Coinflip') {
     await (interaction as MessageComponentInteraction).editReply({ // eslint-disable-line no-await-in-loop
       embeds: [],
@@ -3384,76 +2824,6 @@ export async function rpgArcadeAnimate(
     });
 
     await sleep(4 * 1000);
-
-    // const spaceField = { name: '\u200B', value: '\u200B' };
-    // const embed = embedTemplate()
-    //   .setAuthor(null)
-    //   .setFooter(null)
-    //   .setFields([
-    //     { name: '🪙', value: '🫱' },
-    //   ]);
-
-    // await (interaction as MessageComponentInteraction).editReply({ // eslint-disable-line no-await-in-loop
-    //   embeds: [embed],
-    //   components: [],
-    // });
-
-    // await sleep(1 * 1000);
-
-    // await (interaction as MessageComponentInteraction).editReply({ // eslint-disable-line no-await-in-loop
-    //   embeds: [embed.setFields([
-    //     { name: '🪙', value: '👍' },
-    //   ])],
-    // });
-
-    // await sleep(0.5 * 1000);
-
-    // let height = 1;
-    // const ceiling = 3;
-    // while (height < ceiling) {
-    //   await sleep(0.25 * 1000); // eslint-disable-line no-await-in-loop
-    //   embed.setFields([{ name: '\u200B', value: '🪙' }]);
-    //   const spaceArray = Array(height).fill(spaceField);
-    //   if (spaceArray && spaceArray.length > 0) {
-    //     embed.addFields(spaceArray);
-    //   }
-    //   embed.addFields([{ name: '\u200B', value: '🫴' }]);
-
-    //   await (interaction as MessageComponentInteraction).editReply({ // eslint-disable-line no-await-in-loop
-    //     embeds: [embed],
-    //   });
-    //   height += 1;
-    //   // log.debug(F, `height up: ${height}`);
-    // }
-    // while (height > 0) {
-    //   await sleep(0.25 * 1000); // eslint-disable-line no-await-in-loop
-    //   embed.setFields([{ name: '\u200B', value: '🪙' }]);
-    //   const spaceArray = Array(height).fill({ name: '\u200B', value: '\u200B' });
-    //   if (spaceArray && spaceArray.length > 0) {
-    //     embed.addFields(spaceArray);
-    //   }
-    //   embed.addFields([{ name: '\u200B', value: '🫴' }]);
-
-    //   await (interaction as MessageComponentInteraction).editReply({ // eslint-disable-line no-await-in-loop
-    //     embeds: [embed],
-    //   });
-    //   height -= 1;
-    //   // log.debug(F, `height down: ${height}`);
-    // }
-
-    // await (interaction as MessageComponentInteraction).editReply({ // eslint-disable-line no-await-in-loop
-    //   embeds: [embed.setFields([
-    //     { name: '🪙', value: '🫴' },
-    //   ])],
-    // });
-    // await sleep(0.5 * 1000);
-
-    // await (interaction as MessageComponentInteraction).editReply({ // eslint-disable-line no-await-in-loop
-    //   embeds: [embed.setFields([
-    //     { name: '🪙', value: '🫴', inline: true },
-    //   ])],
-    // });
-    // await sleep(1 * 1000);
   }
 
   if (gameName === 'Roulette') {
@@ -3465,45 +2835,53 @@ export async function rpgArcadeAnimate(
 
     await sleep(4 * 1000);
     //   // Make an animation out of embeds that shows an arrow spinning
-
-    //   const wheelTop = [
-    //     { name: '\u200B', value: '⬛', inline: true },
-    //     { name: '\u200B', value: '🟥', inline: true },
-    //     { name: '\u200B', value: '⬛', inline: true },
-    //     { name: '🟥', value: '⬛', inline: true },
-    //   ];
-    //   const wheelBottom = [
-    //     { name: '🟥', value: '⬛', inline: true },
-    //     // { name: '🟥', value: '\u200B', inline: true },
-    //     // { name: '⬛', value: '\u200B', inline: true },
-    //     // { name: '🟥', value: '\u200B', inline: true },
-    //   ];
-
-    //   const embed = embedTemplate()
-    //     .setAuthor(null)
-    //     .setFooter(null)
-    //     .setFields(
-    //       ...wheelTop,
-    //       { name: '⬆️', value: '🟥', inline: true },
-    //       ...wheelBottom,
-    //     );
-    //   await (interaction as MessageComponentInteraction).editReply({ embeds: [embed] }); // eslint-disable-line no-await-in-loop
-    //   await sleep(0.5 * 1000); // eslint-disable-line no-await-in-loop
-
-    //   const arrows = ['↗️', '➡️', '↘️', '⬇️', '↙️', '⬅️', '↖️', '⬆️', '↗️', '➡️', '↘️'];
-    //   for (const arrow of arrows) { // eslint-disable-line no-restricted-syntax
-    //     embed.setFields(
-    //       ...wheelTop,
-    //       { name: arrow, value: '🟥', inline: true },
-    //       ...wheelBottom,
-    //     );
-    //     await (interaction as MessageComponentInteraction).editReply({ embeds: [embed], components: [] }); // eslint-disable-line no-await-in-loop
-    //     // await sleep(0.1 * 1000); // eslint-disable-line no-await-in-loop
-    //   }
-
-  //   await sleep(2 * 1000);
   }
 }
+
+const ROULETTE_ROWS = {
+  first: [1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34],
+  second: [2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35],
+  third: [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36],
+};
+
+// How a roulette bet wins, and what multiple of the bet it pays
+export const ROULETTE_BETS: Record<string, { wins: (number: number) => boolean; multiple: number }> = {
+  0: { wins: number => number === 0, multiple: 17 },
+  // The zero outcomes ('0' and '00') lose every bet below, as on a real wheel.
+  red: { wins: number => number >= 1 && number % 2 === 0, multiple: 1 },
+  evens: { wins: number => number >= 1 && number % 2 === 0, multiple: 1 },
+  black: { wins: number => number % 2 !== 0, multiple: 1 },
+  odds: { wins: number => number % 2 !== 0, multiple: 1 },
+  high: { wins: number => number > 18, multiple: 1 },
+  low: { wins: number => number >= 1 && number <= 18, multiple: 1 },
+  '1-12': { wins: number => number >= 1 && number < 13, multiple: 2 },
+  '13-24': { wins: number => number > 12 && number < 25, multiple: 2 },
+  '25-36': { wins: number => number > 24, multiple: 2 },
+  first: { wins: number => ROULETTE_ROWS.first.includes(number), multiple: 2 },
+  second: { wins: number => ROULETTE_ROWS.second.includes(number), multiple: 2 },
+  third: { wins: number => ROULETTE_ROWS.third.includes(number), multiple: 2 },
+};
+
+/** How many tokens the bet pays out (0 when it lost) for the result of a game. */
+function arcadePayout(gameName: GameName, choice: string, result: string, currentBet: number): number {
+  if (gameName === 'Coinflip') {
+    return result === choice ? currentBet : 0;
+  }
+  const bet = Object.hasOwn(ROULETTE_BETS, choice) ? ROULETTE_BETS[choice] : undefined;
+  return bet?.wins(parseInt(result, 10)) ? currentBet * bet.multiple : 0;
+}
+
+const arcadeEmbed = (
+  interaction: MessageComponentInteraction | ChatInputCommandInteraction,
+  title: string,
+  description: string,
+  color: number,
+) => embedTemplate()
+  .setAuthor(null)
+  .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
+  .setTitle(title)
+  .setDescription(stripIndents`${description}`)
+  .setColor(color);
 
 export async function rpgArcadeGame(
   interaction: MessageComponentInteraction | ChatInputCommandInteraction,
@@ -3514,7 +2892,6 @@ export async function rpgArcadeGame(
   | '1-12' | '13-24' | '25-36',
   message?: string,
 ):Promise<InteractionEditReplyOptions | InteractionUpdateOptions> {
-  // log.debug(F, `Started rpgArcadeGame(${gameName}, ${choice}, ${message})`);
   const gameData = {
     Coinflip: {
       gameName: 'Coinflip' as GameName,
@@ -3547,8 +2924,8 @@ export async function rpgArcadeGame(
       **Odds**
       Red / Black / Even / Odd / High / Low - 1:1
       First / Second / Third - 2:1
-      1-2 / 3-4 / 5-6 / 7-8 - 3:1
-      0 -  8:1
+      1-12 / 13-24 / 25-36 - 2:1
+      0 / 00 - 17:1
     `,
       object: 'wheel',
       bets: [
@@ -3592,27 +2969,10 @@ export async function rpgArcadeGame(
   const rowBetsC = new ActionRowBuilder<ButtonBuilder>()
     .addComponents(...bets.slice(10, 15));
 
-  const rowBetsD = new ActionRowBuilder<ButtonBuilder>()
-    .addComponents(...bets.slice(15, 20));
+  const components = [rowWagers, rowBetsA, rowBetsB, rowBetsC]
+    .filter(row => row.components.length > 0);
 
-  // log.debug(F, `rowWagers: ${JSON.stringify(rowWagers, null, 2)}`);
-  // log.debug(F, `rowBetsA: ${JSON.stringify(rowBetsA, null, 2)}`);
-
-  const components = [rowWagers, rowBetsA];
-  if (rowBetsB.components.length > 0) components.push(rowBetsB);
-  if (rowBetsC.components.length > 0) components.push(rowBetsC);
-  if (rowBetsD.components.length > 0) components.push(rowBetsD);
-
-  // log.debug(F, `components: ${JSON.stringify(components, null, 2)}`);
-
-  if (!wagers[interaction.user.id]) {
-    wagers[interaction.user.id] = {
-      tokens: 0,
-      gameName,
-    };
-  }
-
-  if (wagers[interaction.user.id].gameName !== gameName) {
+  if (wagers[interaction.user.id]?.gameName !== gameName) {
     wagers[interaction.user.id] = {
       tokens: 0,
       gameName,
@@ -3620,174 +2980,91 @@ export async function rpgArcadeGame(
   }
 
   // Check get fresh persona data
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
-  // log.debug(F, `personaData (Coinflip): ${JSON.stringify(personaData, null, 2)}`);
+  const userData = await getOrCreateUser(interaction.user.id);
+  const personaData = await getOrCreatePersona(userData.id);
 
   const currentBet = wagers[interaction.user.id].tokens;
-  // log.debug(F, `currentBet: ${currentBet}`);
+  const wallet = `${emojiGet('buttonBetSmall')} **Wallet:** ${personaData.tokens}`;
+  const gameTitle = `${emojiGet(emojiName)} ${gameName}`;
 
-  // log.debug(F, `choice: ${choice}`);
   if (choice && currentBet === 0) {
-    // await (interaction as MessageComponentInteraction).editReply(noBetError);
     return {
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
-        .setTitle(gameName)
-        .setDescription(stripIndents`
-          **You can't start a game without first placing a bet!**
-
-          ${emojiGet('buttonBetSmall')} **Wallet:** ${personaData.tokens}
-        `)
-        .setColor(Colors.Gold)],
+      embeds: [arcadeEmbed(interaction, gameName, `**You can't start a game without first placing a bet!**\n\n${wallet}`, Colors.Gold)],
       components,
     };
   }
 
   if (choice) {
-    await rpgArcadeAnimate(interaction, gameName);
-    const { object } = gameData[gameName as keyof typeof gameData];
-
-    const { options } = gameData[gameName as keyof typeof gameData];
-    const result = rand(options);
-    // log.debug(F, `result: ${result}`);
-
-    let payout = 0;
-    if (gameName === 'Coinflip') {
-      if (result === choice) payout = currentBet;
-    } else if (gameName === 'Roulette') {
-      const number = parseInt(result, 10);
-      if (choice === '0' && number === 0) payout = currentBet * 17;
-      else if ((choice === 'red' || choice === 'evens') && (number % 2 === 0)) payout = currentBet;
-      else if ((choice === 'black' || choice === 'odds') && (number % 2 !== 0)) payout = currentBet;
-      else if ((choice === 'high') && (number > 18)) payout = currentBet;
-      else if ((choice === 'low') && (number < 18)) payout = currentBet;
-      else if ((choice === '1-12') && (number < 13)) payout = currentBet * 2;
-      else if ((choice === '13-24') && (number > 12 && number < 25)) payout = currentBet * 2;
-      else if ((choice === '25-36') && (number > 24)) payout = currentBet * 2;
-      else if ((choice === 'first') && ([1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34].includes(number))) payout = currentBet * 2;
-      else if ((choice === 'second') && ([2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35].includes(number))) payout = currentBet * 2;
-      else if ((choice === 'third') && ([3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36].includes(number))) payout = currentBet * 2;
-    }
-
-    // log.debug(F, `result: ${result}`);
-
-    if (payout !== 0) {
-      // The user won
-      const BetOutcomeMessage = BetWinMessageList[Math.floor(Math.random() * BetWinMessageList.length)];
-      personaData.tokens += payout;
-      await db.personas.upsert({
-        where: {
-          user_id: userData.id,
-        },
-        create: personaData,
-        update: personaData,
-      });
-
-      wagers[interaction.user.id] = {
-        tokens: 0,
-        gameName,
-      };
-      return {
-        content: null,
-        embeds: [embedTemplate()
-          .setAuthor(null)
-          .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
-          .setTitle(`${emojiGet(emojiName)} ${gameName}`)
-          .setDescription(stripIndents`
-            The ${object} came up **${result}** and you chose **${choice}**!
-
-            **You won ${payout} tokens!**
-            *${BetOutcomeMessage}*
-
-            ${emojiGet('buttonBetSmall')} **Wallet:** ${personaData.tokens}
-          `)
-          .setColor(Colors.Gold)],
-        components,
-      };
-    }
-    // The user lost
-    const BetOutcomeMessage = BetLossMessageList[Math.floor(Math.random() * BetLossMessageList.length)];
-    personaData.tokens -= currentBet;
-    await db.personas.upsert({
-      where: {
-        user_id: userData.id,
-      },
-      create: personaData,
-      update: personaData,
-    });
+    // Spend the wager before animating, so clicking again while the game plays cannot play the same bet twice
     wagers[interaction.user.id] = {
       tokens: 0,
       gameName,
     };
+    await rpgArcadeAnimate(interaction, gameName);
+    const { object, options } = gameData[gameName as keyof typeof gameData];
+    const result = randomItem(options);
+
+    const payout = arcadePayout(gameName, choice, result, currentBet);
+
+    // The user won or lost
+    const won = payout !== 0;
+    const BetOutcomeMessage = randomItem(won ? BetWinMessageList : BetLossMessageList);
+    const change = won ? payout : -currentBet;
+    // Settle against the live balance in one statement: the wallet may have been spent since the bet was placed
+    const settled = await db.personas.updateMany({
+      where: { user_id: userData.id, tokens: { gte: currentBet } },
+      data: { tokens: { increment: change } },
+    });
+    if (settled.count !== 1) {
+      return {
+        content: null,
+        embeds: [arcadeEmbed(
+          interaction,
+          gameTitle,
+          '**You no longer have enough tokens for that bet, so the game was cancelled.**',
+          Colors.Grey,
+        )],
+        components,
+      };
+    }
+    personaData.tokens += change;
+
+    const outcome = won ? `**You won ${payout} tokens!**` : `**You lost ${currentBet} tokens!**`;
+    // The wallet shown is the one after the payout, so it is rebuilt from the updated persona
     return {
       content: null,
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
-        .setTitle(`${emojiGet(emojiName)} ${gameName}`)
-        .setDescription(stripIndents`
-            The ${object} came up **${result}** and you chose **${choice}**!
-
-            **You lost ${currentBet} tokens!**
-            *${BetOutcomeMessage}*
-
-            ${emojiGet('buttonBetSmall')} **Wallet:** ${personaData.tokens}
-          `)
-        .setColor(Colors.Grey)],
+      embeds: [arcadeEmbed(
+        interaction,
+        gameTitle,
+        `The ${object} came up **${result}** and you chose **${choice}**!\n\n${outcome}\n*${BetOutcomeMessage}*\n\n${emojiGet('buttonBetSmall')} **Wallet:** ${personaData.tokens}`,
+        won ? Colors.Gold : Colors.Grey,
+      )],
       components,
     };
   }
 
   // The user has clicked the market button, send them the market embed
   if (currentBet !== 0) {
-  // log.debug(F, 'No choice made, but a bet was made, return the bet screen');
     return {
       content: null,
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
-        .setTitle(`${emojiGet(emojiName)} ${gameName}`)
-        .setDescription(stripIndents`${message ?? ''}
-          You are betting ${currentBet} tokens.
-
-          ${emojiGet('buttonBetSmall')} **Wallet:** ${personaData.tokens}
-        `)
-        .setColor(Colors.Green)],
+      embeds: [arcadeEmbed(
+        interaction,
+        gameTitle,
+        `${message ?? ''}\nYou are betting ${currentBet} tokens.\n\n${wallet}`,
+        Colors.Green,
+      )],
       components,
     };
   }
 
   return {
     content: null,
-    embeds: [embedTemplate()
-      .setAuthor(null)
-      .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
-      .setTitle(`${emojiGet(emojiName)} ${gameName}`)
-      .setDescription(stripIndents`You start a game of ${gameName}.
-
-        ${instructions}
-
-        ${emojiGet('buttonBetSmall')} **Wallet:** ${personaData.tokens}
-      `)
-      .setColor(Colors.Green)],
+    embeds: [arcadeEmbed(
+      interaction,
+      gameTitle,
+      `${message ?? ''}You start a game of ${gameName}.\n\n${instructions}\n\n${wallet}`,
+      Colors.Green,
+    )],
     components,
   };
 }
@@ -3800,12 +3077,17 @@ export async function getNewTimer(seconds: number) {
 export async function rpgArcadeWager(
   interaction: MessageComponentInteraction,
 ): Promise<InteractionUpdateOptions> {
+  // Wagers live in memory, so there is none after a restart or when the buttons are from an old game screen
+  if (!wagers[interaction.user.id]) {
+    return { content: 'That game has expired, please open the arcade again.', embeds: [], components: [] };
+  }
+
   // Check if there's already an existing wager that's at max bet (1000)
-  if (wagers[interaction.user.id] && wagers[interaction.user.id].tokens >= 1000) {
+  if (wagers[interaction.user.id].tokens >= 1000) {
     return rpgArcadeGame(interaction, wagers[interaction.user.id].gameName, undefined, '**Maximum bet is 1000 tokens**\n');
   }
 
-  const currentBet = wagers[interaction.user.id] ? wagers[interaction.user.id].tokens : 0;
+  const currentBet = wagers[interaction.user.id].tokens;
   const bet = parseInt(interaction.customId.slice(8), 10);
   let newBet = currentBet + (bet || 0);
 
@@ -3819,25 +3101,9 @@ export async function rpgArcadeWager(
     newBet = 500;
   }
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
 
-  const personaData = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const personaData = await getOrCreatePersona(userData.id);
 
   if (personaData.tokens < newBet) {
     const notEnough = '**You don\'t have enough to bet that much**\n';
@@ -3864,15 +3130,13 @@ export async function rpgTown(
       customButton(`rpgHelp,user:${interaction.user.id}`, 'Help', 'buttonHelp', ButtonStyle.Primary),
     );
 
-  // log.debug(F, `RPG Town End: ${JSON.stringify(rowTown)}`);
-
   return {
     embeds: [embedTemplate()
       .setAuthor(null)
       .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
       .setTitle(`${emojiGet('buttonTown')} Town`)
       .setDescription(stripIndents`
-      You ${rand(text.enter)} TripTown, a new settlement on the edge of Triptopia, the TripSit Kingdom.
+      You ${randomItem(text.enter)} TripTown, a new settlement on the edge of Triptopia, the TripSit Kingdom.
 
       The town is still under construction with only a few buildings.
       
@@ -3893,7 +3157,7 @@ async function rpgGift(interaction: ChatInputCommandInteraction) {
   const giftAmount = interaction.options.getInteger('amount') ?? 0;
 
   if (!targetUser) throw new Error('Target user not found');
-  if (targetUser === commandUser) {
+  if (targetUser.id === commandUser.id) {
     return {
       embeds: [embedTemplate()
         .setAuthor(null)
@@ -3907,102 +3171,66 @@ async function rpgGift(interaction: ChatInputCommandInteraction) {
     };
   }
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: commandUser.id,
-    },
-    create: {
-      discord_id: commandUser.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(commandUser.id);
 
-  const userPersona = await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: {
-      user_id: userData.id,
-    },
-    update: {},
-  });
+  const userPersona = await getOrCreatePersona(userData.id);
 
-  const targetData = await db.users.upsert({
-    where: {
-      discord_id: targetUser.id,
-    },
-    create: {
-      discord_id: targetUser.id,
-    },
-    update: {},
-  });
+  const targetData = await getOrCreateUser(targetUser.id);
 
-  const targetPersona = await db.personas.upsert({
-    where: {
-      user_id: targetData.id,
-    },
-    create: {
-      user_id: targetData.id,
-    },
-    update: {},
-  });
+  const targetPersona = await getOrCreatePersona(targetData.id);
 
   // Get the current token amounts for the command user and the target user
   const commandUserTokens = userPersona.tokens;
-  // const targetUserTokens = targetData.tokens;
 
-  // Check if the amount is negative
-  if (giftAmount < 0) {
+  // Check if the amount is at least one token
+  if (giftAmount < 1) {
     return {
       embeds: [embedTemplate()
         .setAuthor(null)
         .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
         .setTitle(`${emojiGet('buttonBetHuge')} Gift Unsuccessful`)
         .setDescription(stripIndents`
-            **You can't gift negative tokens!**
+            **You have to gift at least 1 token!**
           `)
         .setColor(Colors.Red)],
       components: [],
     };
   }
+
+  const notEnough = () => ({
+    embeds: [embedTemplate()
+      .setAuthor(null)
+      .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
+      .setTitle(`${emojiGet('buttonBetHuge')} Gift Unsuccessful`)
+      .setDescription(stripIndents`
+          **You don't have enough tokens!**
+
+          ${emojiGet('buttonBetSmall')} **Wallet:** ${userPersona.tokens}
+        `)
+      .setColor(Colors.Red)],
+    components: [],
+  });
 
   // Check if the command user has enough tokens
-  if (commandUserTokens < giftAmount) {
-    return {
-      embeds: [embedTemplate()
-        .setAuthor(null)
-        .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
-        .setTitle(`${emojiGet('buttonBetHuge')} Gift Unsuccessful`)
-        .setDescription(stripIndents`
-            **You don't have enough tokens!**
+  if (commandUserTokens < giftAmount) return notEnough();
 
-            ${emojiGet('buttonBetSmall')} **Wallet:** ${userPersona.tokens}
-          `)
-        .setColor(Colors.Red)],
-      components: [],
-    };
-  }
-  // Remove the tokens from the command user
+  // Both wallets change together, and only if the sender still has the tokens at this moment
+  const moved = await db.$transaction(async tx => {
+    const debited = await tx.personas.updateMany({
+      where: { id: userPersona.id, tokens: { gte: giftAmount } },
+      data: { tokens: { decrement: giftAmount } },
+    });
+    if (debited.count !== 1) return false;
+    await tx.personas.update({
+      where: { id: targetPersona.id },
+      data: { tokens: { increment: giftAmount } },
+    });
+    return true;
+  });
+  if (!moved) return notEnough();
+
   userPersona.tokens -= giftAmount;
-  // Add the tokens to the target user
   targetPersona.tokens += giftAmount;
-  // Save the data
-
-  await db.personas.upsert({
-    where: {
-      user_id: userData.id,
-    },
-    create: userPersona,
-    update: userPersona,
-  });
-
-  await db.personas.upsert({
-    where: {
-      user_id: targetData.id,
-    },
-    create: targetPersona,
-    update: targetPersona,
-  });
 
   return {
     embeds: [embedTemplate()
@@ -4029,7 +3257,7 @@ export async function rpgHelp(
       .setFooter({ text: `${(interaction.member as GuildMember).displayName}'s TripSit RPG (BETA)`, iconURL: (interaction.member as GuildMember).displayAvatarURL() })
       .setTitle(`${emojiGet('buttonHelp')} Help`)
       .setDescription(stripIndents`
-        You ${rand(text.enter)} the information centre and walk up to the help desk.
+        You ${randomItem(text.enter)} the information centre and walk up to the help desk.
 
         ***Welcome to TripSit's RPG!***
         TripSit's RPG is a discord based RPG that plays out using discord embeds.
@@ -4054,6 +3282,26 @@ export async function rpgHelp(
   };
 }
 
+/** Bot-owner only: take a retired item out of every inventory and refund what was paid for it. */
+async function rpgRefund(interaction: ChatInputCommandInteraction): Promise<boolean> {
+  const ephemeral = interaction.options.getBoolean('ephemeral') ?? true;
+  await interaction.deferReply({ flags: ephemeral ? MessageFlags.Ephemeral : undefined });
+  if (interaction.user.id !== env.DISCORD_OWNER_ID) {
+    await interaction.editReply({ content: 'Only the bot owner can refund items.' });
+    return false;
+  }
+  const value = interaction.options.getString('item', true);
+  const { owners, tokens } = await refundRpgItem(value);
+  await interaction.editReply({
+    content: owners === 0
+      ? `Nobody owns "${value}".`
+      : `Removed "${value}" from ${owners} inventories and refunded ${tokens} tokens in total.`,
+  });
+  return true;
+}
+
+const RPG_VISIBILITY_DESCRIPTION = 'Set to False to show the response to everyone';
+
 export const dRpg: SlashCommand = {
   data: new SlashCommandBuilder()
     .setName('rpg')
@@ -4061,44 +3309,92 @@ export const dRpg: SlashCommand = {
     .setIntegrationTypes([0])
     .addSubcommand(subcommand => subcommand
       .setName('town')
-      .setDescription('Go to TripTown!'))
+      .setDescription('Go to TripTown!')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('market')
-      .setDescription('Go to the Market!'))
+      .setDescription('Go to the Market!')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('home')
-      .setDescription('Go to your Home!'))
+      .setDescription('Go to your Home!')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('bounties')
-      .setDescription('Go to the bounty board!'))
+      .setDescription('Go to the bounty board!')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('help')
-      .setDescription('Learn how to play!'))
+      .setDescription('Learn how to play!')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('quest')
-      .setDescription('Quest and earn 10 tokens!'))
+      .setDescription('Quest and earn 10 tokens!')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('dungeon')
-      .setDescription('Clear a dungeon and earn 50 tokens!'))
+      .setDescription('Clear a dungeon and earn 50 tokens!')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('raid')
-      .setDescription('Raid a boss and earn 100 tokens!'))
+      .setDescription('Raid a boss and earn 100 tokens!')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('arcade')
-      .setDescription('Go to the arcade'))
+      .setDescription('Go to the arcade')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('coinflip')
-      .setDescription('Go to the coinflip game'))
+      .setDescription('Go to the coinflip game')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('roulette')
-      .setDescription('Go to the roulette game'))
+      .setDescription('Go to the roulette game')
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('flair')
       .setDescription('Change your flair')
       .addStringOption(option => option
         .setName('flair')
         .setDescription('Flair to change to')
-        .setRequired(true)))
+        .setRequired(true))
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
     .addSubcommand(subcommand => subcommand
       .setName('gift')
       .setDescription('Gift tokens to another user')
@@ -4109,43 +3405,34 @@ export const dRpg: SlashCommand = {
       .addIntegerOption(option => option
         .setName('amount')
         .setDescription('Amount of tokens to gift')
-        .setRequired(true))),
+        .setRequired(true))
+      // RPG output is public in TripTown by default so players can share the game.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION)))
+    .addSubcommand(subcommand => subcommand
+      .setName('refund')
+      .setDescription('Bot owner only: remove a retired item from every inventory and refund it')
+      .addStringOption(option => option
+        .setName('item')
+        .setDescription('The item value to retire (for example AbrilFatFace)')
+        .setRequired(true))
+      // Owner-only refunds default to a private response.
+      .addBooleanOption(option => option
+        .setName('ephemeral')
+        .setDescription(RPG_VISIBILITY_DESCRIPTION))),
 
   async execute(interaction) {
     log.info(F, await commandContext(interaction));
+    if (interaction.options.getSubcommand() === 'refund') return rpgRefund(interaction);
     const channelRpg = await interaction.guild?.channels.fetch(env.CHANNEL_TRIPTOWN as string) as TextChannel;
-    const ephemeral = channelRpg.id !== interaction.channelId ? MessageFlags.Ephemeral : undefined;
-    await interaction.deferReply({ flags: ephemeral });
+    const ephemeral = interaction.options.getBoolean('ephemeral') ?? (channelRpg.id !== interaction.channelId);
+    await interaction.deferReply({ flags: ephemeral ? MessageFlags.Ephemeral : undefined });
     const subcommand = interaction.options.getSubcommand();
 
-    // const quietCommands = [
-    //   'quest',
-    //   'dungeon',
-    //   'raid',
-    //   'coinflip',
-    //   'roulette',
-    // ];
-
     // Get the user's persona data
-    const userData = await db.users.upsert({
-      where: {
-        discord_id: interaction.user.id,
-      },
-      create: {
-        discord_id: interaction.user.id,
-      },
-      update: {},
-    });
-    await db.personas.upsert({
-      where: {
-        user_id: userData.id,
-      },
-      create: {
-        user_id: userData.id,
-      },
-      update: {},
-    });
-    // log.debug(F, `Initial Persona data: ${JSON.stringify(personaData, null, 2)}`);
+    const userData = await getOrCreateUser(interaction.user.id);
+    await getOrCreatePersona(userData.id);
 
     if (subcommand === 'town') {
       await interaction.editReply(await rpgTown(interaction));
@@ -4181,12 +3468,6 @@ export const dRpg: SlashCommand = {
       await interaction.editReply(await rpgGift(interaction));
     }
 
-    // if (subcommand === 'blackjack') {
-    //   await interaction.editReply(await rpgArcade(interaction));
-    // }
-    // if (subcommand === 'slots') {
-    //   await interaction.editReply(await rpgArcade(interaction));
-    // }
     return true;
   },
 };

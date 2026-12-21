@@ -1,27 +1,29 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 /* eslint-disable sonarjs/no-duplicate-string */
+import { stripIndents } from 'common-tags';
 import {
   ActionRowBuilder,
   AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
-  SlashCommandBuilder,
-  MessageFlags,
   ChatInputCommandInteraction,
   Colors,
   InteractionReplyOptions,
+  MessageFlags,
+  SlashCommandBuilder,
 } from 'discord.js';
-import { stripIndents } from 'common-tags';
-import { embedTemplate } from '../../utils/embedTemplate';
-import { crisis } from '../../../global/commands/g.crisis';
-import { combochart } from '../../../global/commands/g.combochart';
 import { breathe } from '../../../global/commands/g.breathe';
-import { wikiGuides } from '../../../global/commands/g.guides';
+import { combochart } from '../../../global/commands/g.combochart';
+import { crisis } from '../../../global/commands/g.crisis';
 import { grounding } from '../../../global/commands/g.grounding';
+import { wikiGuides } from '../../../global/commands/g.guides';
+import naloxoneSources from '../../../global/commands/g.narcan';
+import { reagents } from '../../../global/commands/g.reagents';
+import { recovery } from '../../../global/commands/g.recovery';
+import { serotoninSyndrome } from '../../../global/commands/g.serotoninSyndrome';
 import testkits from '../../../global/commands/g.testkits';
 import { warmline } from '../../../global/commands/g.warmline';
-import { recovery } from '../../../global/commands/g.recovery';
-import { reagents } from '../../../global/commands/g.reagents';
+import { embedTemplate } from '../../utils/embedTemplate';
 import getAsset from '../../utils/getAsset';
 
 async function dCombochart(interaction: ChatInputCommandInteraction): Promise<boolean> {
@@ -29,7 +31,7 @@ async function dCombochart(interaction: ChatInputCommandInteraction): Promise<bo
   try {
     await interaction.editReply({ content });
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
     return false;
@@ -42,7 +44,7 @@ async function dBreathe(interaction: ChatInputCommandInteraction): Promise<boole
   try {
     await interaction.editReply({ content });
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
     return false;
@@ -54,7 +56,7 @@ async function dGrounding(interaction: ChatInputCommandInteraction): Promise<boo
   try {
     await interaction.editReply({ content });
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
     return false;
@@ -66,7 +68,7 @@ async function dRecovery(interaction: ChatInputCommandInteraction): Promise<bool
   try {
     await interaction.editReply({ content });
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
     return false;
@@ -78,7 +80,7 @@ async function dReagents(interaction: ChatInputCommandInteraction): Promise<bool
   try {
     await interaction.editReply({ content });
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
     return false;
@@ -94,16 +96,17 @@ async function dCrisis(interaction: ChatInputCommandInteraction): Promise<boolea
     const webchat = entry.webchat ? `\n[Webchat](${entry.webchat})` : '';
     const phone = entry.phone ? `\nCall: ${entry.phone}` : '';
     const text = entry.text ? `\nText: ${entry.text}` : '';
+    const details = stripIndents`${website}${webchat}${phone}${text}`;
     embed.addFields({
       name: `${entry.name} ${country}`,
-      value: stripIndents`${website}${webchat}${phone}${text}` || 'No details available.',
+      value: details.length > 0 ? details : 'No details available.',
       inline: true,
     });
   });
   try {
     await interaction.editReply({ embeds: [embed] });
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral });
     return false;
@@ -121,7 +124,7 @@ async function dGuides(interaction: ChatInputCommandInteraction): Promise<boolea
   try {
     await interaction.editReply({ embeds: [embed] });
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral });
     return false;
@@ -138,16 +141,17 @@ async function dWarmline(interaction: ChatInputCommandInteraction): Promise<bool
     const webchat = entry.webchat ? `\n[Webchat](${entry.webchat})` : '';
     const phone = entry.phone ? `\nCall: ${entry.phone}` : '';
     const text = entry.text ? `\nText: ${entry.text}` : '';
+    const details = stripIndents`${website}${webchat}${phone}${text}`;
     embed.addFields({
       name: `${entry.name} ${country}`,
-      value: stripIndents`${website}${webchat}${phone}${text}` || 'No details available.',
+      value: details.length > 0 ? details : 'No details available.',
       inline: true,
     });
   });
   try {
     await interaction.editReply({ embeds: [embed] });
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral });
     return false;
@@ -193,7 +197,7 @@ async function dDrugChecking(interaction: ChatInputCommandInteraction): Promise<
   try {
     await interaction.editReply({ embeds: [embed] });
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral });
     return false;
@@ -239,7 +243,58 @@ async function dTestKits(interaction: ChatInputCommandInteraction): Promise<bool
   try {
     await interaction.editReply({ embeds: [embed] });
     return true;
-  } catch (error) {
+  } catch {
+    await interaction.deleteReply();
+    await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    return false;
+  }
+}
+
+async function dSupplies(interaction: ChatInputCommandInteraction): Promise<boolean> {
+  const sources = await naloxoneSources();
+  const embed = embedTemplate().setTitle('Naloxone sources');
+  const fieldsPerRow = 3;
+  const totalFields = sources.length;
+  const rows = Math.ceil(totalFields / fieldsPerRow);
+
+  for (let rowIndex = 0; rowIndex < rows; rowIndex += 1) {
+    const startIndex = rowIndex * fieldsPerRow;
+    const endIndex = Math.min(startIndex + fieldsPerRow, totalFields);
+    const rowFields = sources.slice(startIndex, endIndex);
+    rowFields.forEach((entry, index) => {
+      const website = entry.website ? `\n[Website](${entry.website})` : '';
+      const description = entry.description ? `\n${entry.description}` : '';
+      let name = `${startIndex + index + 1}. ${entry.name}`;
+      if (entry.country) {
+        name += ` (${entry.country})`;
+      }
+
+      embed.addFields({
+        name,
+        value: stripIndents`${website}${description}`,
+        inline: true,
+      });
+    });
+    if (rowFields.length < fieldsPerRow) {
+      const remainingSpaces = fieldsPerRow - rowFields.length;
+      for (let i = 0; i < remainingSpaces; i += 1) {
+        embed.addFields({
+          name: '\u200b',
+          value: '\u200b',
+          inline: true,
+        });
+      }
+    }
+  }
+  embed.addFields({
+    name: '\u200b',
+    value: '**[How to use a Naloxone spray](https://narcan.com/en/resources)**',
+    inline: false,
+  });
+  try {
+    await interaction.editReply({ embeds: [embed] });
+    return true;
+  } catch {
     await interaction.deleteReply();
     await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral });
     return false;
@@ -275,10 +330,31 @@ async function dMushroomInfo(interaction: ChatInputCommandInteraction): Promise<
     const { flags, ...editReplyOptions } = reply;
     await interaction.editReply(editReplyOptions);
     return true;
-  } catch (error) {
+  } catch {
     await interaction.deleteReply();
     reply.flags = MessageFlags.Ephemeral;
     await interaction.followUp(reply);
+    return false;
+  }
+}
+
+async function dSerotoninSyndrome(interaction: ChatInputCommandInteraction): Promise<boolean> {
+  const info = serotoninSyndrome();
+  const list = (items: string[]) => items.map(item => `- ${item}`).join('\n');
+  const embed = embedTemplate()
+    .setTitle(info.title)
+    .setColor(Colors.Red)
+    .addFields(
+      { name: 'Mild to moderate symptoms', value: list(info.mild) },
+      { name: 'Severe', value: list(info.severe) },
+      { name: 'Treatment', value: info.treatment },
+    );
+  try {
+    await interaction.editReply({ embeds: [embed] });
+    return true;
+  } catch {
+    await interaction.deleteReply();
+    await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral });
     return false;
   }
 }
@@ -336,6 +412,11 @@ export const dHR = {
       .addBooleanOption(option => option.setName('ephemeral')
         .setDescription('Set to "True" to show the response only to you')))
     .addSubcommand(sub => sub
+      .setName('supplies')
+      .setDescription('Naloxone access information')
+      .addBooleanOption(option => option.setName('ephemeral')
+        .setDescription('Set to "True" to show the response only to you')))
+    .addSubcommand(sub => sub
       .setName('recovery')
       .setDescription('Information that may be helpful in a recovery situation.')
       .addBooleanOption(option => option.setName('ephemeral')
@@ -346,6 +427,11 @@ export const dHR = {
       .addBooleanOption(option => option.setName('ephemeral')
         .setDescription('Set to "True" to show the response only to you')))
     .addSubcommand(sub => sub
+      .setName('serotonin_syndrome')
+      .setDescription('Symptoms and treatment of serotonin syndrome')
+      .addBooleanOption(option => option.setName('ephemeral')
+        .setDescription('Set to False to show the response to everyone')))
+    .addSubcommand(sub => sub
       .setName('mushroom_info')
       .setDescription('Displays different potencies of mushroom strains.')
       .addBooleanOption(option => option.setName('ephemeral')
@@ -353,7 +439,9 @@ export const dHR = {
 
   async execute(interaction: ChatInputCommandInteraction) {
     const subcommand = interaction.options.getSubcommand();
-    const ephemeral = interaction.options.getBoolean('ephemeral') ? MessageFlags.Ephemeral : undefined;
+    // The older subcommands are public unless asked otherwise; serotonin_syndrome is private unless ephemeral:False
+    const ephemeralDefault = subcommand === 'serotonin_syndrome';
+    const ephemeral = (interaction.options.getBoolean('ephemeral') ?? ephemeralDefault) ? MessageFlags.Ephemeral : undefined;
     await interaction.deferReply({ flags: ephemeral });
 
     switch (subcommand) {
@@ -377,8 +465,12 @@ export const dHR = {
         return dWarmline(interaction);
       case 'testkits':
         return dTestKits(interaction);
+      case 'supplies':
+        return dSupplies(interaction);
       case 'mushroom_info':
         return dMushroomInfo(interaction);
+      case 'serotonin_syndrome':
+        return dSerotoninSyndrome(interaction);
       default:
         await interaction.editReply('Unknown subcommand.');
         return false;

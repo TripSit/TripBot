@@ -2,6 +2,7 @@ import { stripIndents } from 'common-tags';
 import {
   ChannelType,
   ChatInputCommandInteraction,
+  Guild,
   GuildMember,
   MessageFlags,
   Role,
@@ -16,10 +17,10 @@ import { getUserTotalLevel, MAX_EXPERIENCE_LEVEL, MIN_EXPERIENCE_LEVEL } from '.
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
 import { linkThread } from '../../utils/modUtils';
+import { replyGuildOnly, GUILD_ONLY_TEXT } from '../../utils/guildOnly';
 
 const F = f(__filename);
 
-const SERVER_ONLY_TEXT = 'This command can only be used in a server!';
 const EPHEMERAL_TEXT = 'Set to "True" to show the response only to you';
 
 export async function slowMode(interaction: ChatInputCommandInteraction): Promise<boolean> {
@@ -29,7 +30,7 @@ export async function slowMode(interaction: ChatInputCommandInteraction): Promis
   const verb = rateLimitNum ? 'enabled' : 'disabled';
 
   if (!(channel instanceof TextChannel)) {
-    await interaction.editReply({ content: SERVER_ONLY_TEXT });
+    await interaction.editReply({ content: GUILD_ONLY_TEXT });
     return false;
   }
 
@@ -44,42 +45,30 @@ export async function slowMode(interaction: ChatInputCommandInteraction): Promis
     });
 
     return true;
-  } catch (error) {
+  } catch {
     await interaction.editReply({ content: 'Failed to set slowmode.' });
     return false;
   }
 }
 
 async function unWatchUser(interaction: ChatInputCommandInteraction): Promise<boolean> {
-  if (!interaction.guild) {
-    await interaction.editReply({ content: SERVER_ONLY_TEXT });
-    return false;
-  }
-
   const targetUser = interaction.options.getUser('target', true);
 
   if (await deleteWatchRequest(targetUser.id, interaction.user.id)) {
     await interaction.editReply({ content: 'Done! You won\'t be notified the next time this user is active.' });
     return true;
   }
-  // eslint-disable-next-line max-len
+  // eslint-disable-next-line @stylistic/max-len
   await interaction.editReply({ content: 'Whoops, it seems like you don\'t have any watch requests on this user to cancel!' });
   return false;
 }
 
-async function watchUser(interaction: ChatInputCommandInteraction): Promise<boolean> {
-  if (!interaction.guild) {
-    await interaction.editReply({ content: SERVER_ONLY_TEXT });
-    return false;
-  }
-
+async function watchUser(interaction: ChatInputCommandInteraction, guild: Guild): Promise<boolean> {
   const targetUser = interaction.options.getUser('target', true);
 
-  let alertChannel = interaction.options.getChannel('alert_channel') as TextChannel | null;
+  let alertChannel: TextChannel | null = interaction.options.getChannel<ChannelType.GuildText>('alert_channel');
 
-  if (!alertChannel) {
-    alertChannel = interaction.guild.channels.cache.get(env.CHANNEL_MODERATORS) as TextChannel;
-  }
+  alertChannel ??= guild.channels.cache.get(env.CHANNEL_MODERATORS) as TextChannel;
 
   // Ensure that the channel used is a text channel
   if (alertChannel.type !== ChannelType.GuildText) {
@@ -92,12 +81,15 @@ async function watchUser(interaction: ChatInputCommandInteraction): Promise<bool
   if (await executeWatch(targetUser, notificationMethod, interaction.user.id, alertChannel)) {
     await interaction.editReply({ content: 'Done! You\'ll be notified when this user is next seen active.' });
 
-    const channelBotlog = await interaction.guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
+    const channelBotlog = await guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
     if (channelBotlog) {
-      await channelBotlog.send(`${(interaction.member as GuildMember).displayName} used /watch on ${targetUser}`);
+      await channelBotlog.send({
+        content: `${(interaction.member as GuildMember).displayName} used /watch on ${targetUser}`,
+        allowedMentions: { parse: [] },
+      });
     }
   } else {
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     await interaction.editReply({ content: 'Whoops, it seems like you\'re already watching this user! If you\'d like, you can cancel this or cancel and switch modes, by using /watch cancel.' });
   }
 
@@ -108,30 +100,7 @@ async function link(interaction: ChatInputCommandInteraction): Promise<boolean> 
   const targetUser = interaction.options.getUser('target', true);
   const override = interaction.options.getBoolean('override');
 
-  let result: string | null;
-  if (!targetUser) {
-    const userData = await db.users.upsert({
-      where: {
-        discord_id: targetUser,
-      },
-      create: {
-        discord_id: targetUser,
-      },
-      update: {
-      },
-    });
-
-    if (!userData) {
-      await interaction.editReply({
-        content: stripIndents`Failed to link thread, I could not find this user in the guild, \
-and they do not exist in the database!`,
-      });
-      return false;
-    }
-    result = await linkThread(targetUser, interaction.channelId, override);
-  } else {
-    result = await linkThread(targetUser.id, interaction.channelId, override);
-  }
+  const result = await linkThread(targetUser.id, interaction.channelId, override);
 
   if (result === null) {
     await interaction.editReply({ content: 'Successfully linked thread!' });
@@ -152,12 +121,13 @@ export async function lockdown(interaction: ChatInputCommandInteraction): Promis
     return false;
   }
 
-  if (!interaction.guild) {
-    await interaction.editReply({ content: 'This command can only be used in a server!' });
+  const { guild } = interaction;
+  if (!guild) {
+    await replyGuildOnly(interaction);
     return false;
   }
 
-  const currentPermissions = channel.permissionOverwrites.cache.get(interaction.guild.roles.everyone.id);
+  const currentPermissions = channel.permissionOverwrites.cache.get(guild.roles.everyone.id);
 
   const isLocked = currentPermissions?.deny.has('SendMessages');
 
@@ -170,7 +140,7 @@ export async function lockdown(interaction: ChatInputCommandInteraction): Promis
 
   if (isLocked) {
     // Unlock the channel
-    await channel.permissionOverwrites.edit(interaction.guild.roles.everyone, {
+    await channel.permissionOverwrites.edit(guild.roles.everyone, {
       SendMessages: null,
       AddReactions: null,
       Speak: null,
@@ -182,7 +152,7 @@ export async function lockdown(interaction: ChatInputCommandInteraction): Promis
 
     // Remove exempt roles from overrides
     await Promise.all(exemptRoles.map(async roleId => {
-      const role = interaction.guild ? await interaction.guild.roles.fetch(roleId) : null;
+      const role = await guild.roles.fetch(roleId);
       if (role) {
         await channel.permissionOverwrites.edit(role, {
           SendMessages: null,
@@ -200,7 +170,7 @@ export async function lockdown(interaction: ChatInputCommandInteraction): Promis
     return true;
   }
   // Lock the channel
-  await channel.permissionOverwrites.edit(interaction.guild.roles.everyone, {
+  await channel.permissionOverwrites.edit(guild.roles.everyone, {
     SendMessages: false,
     AddReactions: false,
     Speak: false,
@@ -212,7 +182,7 @@ export async function lockdown(interaction: ChatInputCommandInteraction): Promis
 
   // Exempt team roles from lockdown
   await Promise.all(exemptRoles.map(async roleId => {
-    const role = interaction.guild ? await interaction.guild.roles.fetch(roleId) : null;
+    const role = await guild.roles.fetch(roleId);
     if (role) {
       await channel.permissionOverwrites.edit(role, {
         SendMessages: true,
@@ -230,12 +200,7 @@ export async function lockdown(interaction: ChatInputCommandInteraction): Promis
   return true;
 }
 // Requested by Ruubert and yes, we actually developed it
-async function freezeLevel(interaction: ChatInputCommandInteraction): Promise<boolean> {
-  if (!interaction.guild) {
-    await interaction.editReply({ content: SERVER_ONLY_TEXT });
-    return false;
-  }
-
+async function freezeLevel(interaction: ChatInputCommandInteraction, guild: Guild): Promise<boolean> {
   const targetUser = interaction.options.getUser('target', true);
   const level = interaction.options.getInteger('level', true);
 
@@ -243,7 +208,7 @@ async function freezeLevel(interaction: ChatInputCommandInteraction): Promise<bo
     await setLevelFreeze(targetUser.id, level);
   } catch (error) {
     if (error instanceof RangeError) {
-      // eslint-disable-next-line max-len
+      // eslint-disable-next-line @stylistic/max-len
       await interaction.editReply({ content: `The level must be a whole number between ${MIN_EXPERIENCE_LEVEL} and ${MAX_EXPERIENCE_LEVEL}.` });
       return false;
     }
@@ -254,29 +219,24 @@ async function freezeLevel(interaction: ChatInputCommandInteraction): Promise<bo
 
   const nice = level === NICE_LEVEL;
   const niceBit = level === NICE_LEVEL ? ' Nice. 😏' : '';
-  // eslint-disable-next-line max-len
+  // eslint-disable-next-line @stylistic/max-len
   await interaction.editReply({ content: `Done! **${targetUser.username}**'s displayed level is now frozen at ${level}.${niceBit}` });
 
   const modName = (interaction.member as GuildMember).displayName;
-  const channelBotlog = await interaction.guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
+  const channelBotlog = await guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
   if (channelBotlog) {
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     const botlogMsg = `${modName} froze ${targetUser.username} (${targetUser.id}) at displayed level ${level}`;
     await channelBotlog.send(nice ? `${botlogMsg}. Nice. 😎` : botlogMsg);
   }
   return true;
 }
 
-async function unfreezeLevel(interaction: ChatInputCommandInteraction): Promise<boolean> {
-  if (!interaction.guild) {
-    await interaction.editReply({ content: SERVER_ONLY_TEXT });
-    return false;
-  }
-
+async function unfreezeLevel(interaction: ChatInputCommandInteraction, guild: Guild): Promise<boolean> {
   const targetUser = interaction.options.getUser('target', true);
 
   if (!await removeLevelFreeze(targetUser.id)) {
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     await interaction.editReply({ content: `**${targetUser.username}** doesn't have their displayed level frozen.` });
     return false;
   }
@@ -284,10 +244,15 @@ async function unfreezeLevel(interaction: ChatInputCommandInteraction): Promise<
   await interaction.editReply({ content: `Done! **${targetUser.username}**'s displayed level is no longer frozen.` });
 
   const modName = (interaction.member as GuildMember).displayName;
-  const channelBotlog = await interaction.guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
+  const channelBotlog = await guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
   if (channelBotlog) {
     await channelBotlog.send(`${modName} unfroze ${targetUser.username} (${targetUser.id})`);
   }
+  return true;
+}
+
+async function replyNoFrozenLevels(interaction: ChatInputCommandInteraction): Promise<boolean> {
+  await interaction.editReply({ content: 'No users currently have their displayed level frozen. ❄️' });
   return true;
 }
 
@@ -295,8 +260,7 @@ async function listFrozenLevels(interaction: ChatInputCommandInteraction): Promi
   const frozen = await getAllLevelFreezes();
 
   if (frozen.length === 0) {
-    await interaction.editReply({ content: 'No users currently have their displayed level frozen. ❄️' });
-    return true;
+    return replyNoFrozenLevels(interaction);
   }
 
   const lines = await Promise.all(frozen.map(async ({ discordId, frozenLevel }) => {
@@ -427,8 +391,9 @@ export const dMod: SlashCommand = {
       return false;
     }
 
+    const { guild } = interaction;
     const actor = interaction.member as GuildMember;
-    const roleModerator = await interaction.guild.roles.fetch(env.ROLE_MODERATOR) as Role;
+    const roleModerator = await guild.roles.fetch(env.ROLE_MODERATOR) as Role;
     const actorIsMod = actor.roles.cache.has(roleModerator.id);
 
     if (actorIsMod) {
@@ -440,7 +405,7 @@ export const dMod: SlashCommand = {
           await lockdown(interaction);
           break;
         case 'watchuser':
-          await watchUser(interaction);
+          await watchUser(interaction, guild);
           break;
         case 'unwatchuser':
           await unWatchUser(interaction);
@@ -449,10 +414,10 @@ export const dMod: SlashCommand = {
           await link(interaction);
           break;
         case 'freezelevel':
-          await freezeLevel(interaction);
+          await freezeLevel(interaction, guild);
           break;
         case 'unfreezelevel':
-          await unfreezeLevel(interaction);
+          await unfreezeLevel(interaction, guild);
           break;
         case 'frozenlevels':
           await listFrozenLevels(interaction);

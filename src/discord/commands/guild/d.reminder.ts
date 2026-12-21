@@ -1,16 +1,15 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import {
   SlashCommandBuilder,
   TextChannel,
   GuildMember,
-  Colors,
   TextBasedChannel,
   MessageFlags,
 } from 'discord.js';
 import { SlashCommand } from '../../@types/commandDef';
-import { embedTemplate } from '../../utils/embedTemplate';
+import { errorEmbed } from '../../utils/embedTemplate';
 import commandContext from '../../utils/context';
-// import log from '../../../global/utils/log'; // eslint-disable-line no-unused-vars
+import { replyGuildOnly } from '../../utils/guildOnly';
 
 const F = f(__filename);
 
@@ -62,7 +61,7 @@ export const dReminder: SlashCommand = {
     log.info(F, await commandContext(interaction));
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     if (!interaction.guild) {
-      await interaction.editReply({ content: 'This command can only be used in a server!' });
+      await replyGuildOnly(interaction);
       return false;
     }
     if (!interaction.channel || !(interaction.channel instanceof TextChannel)) {
@@ -70,31 +69,23 @@ export const dReminder: SlashCommand = {
       return false;
     }
 
-    // const { channelId } = interaction;
-    // log.debug(F, `channelId: ${channelId}`);
     const chanId = (interaction.channel as TextBasedChannel).id;
-    // log.debug(F, `chanId: ${chanId}`);
     const reminderData = reminderDict[chanId];
-    // log.debug(F, `reminderData: ${JSON.stringify(reminderData, null, 2)}`);
     if (!reminderData) {
       await interaction.editReply({ content: 'This command can only be used in a channel with a reminder!' });
       return false;
     }
     const reminderTitle = reminderData[0];
-    // log.debug(F, `reminderTitle: ${reminderTitle}`);
     const reminderText = reminderData[1];
-    // log.debug(F, `reminderText: ${reminderText}`);
 
-    const reminder = embedTemplate()
-      .setColor(Colors.Red)
-      .setTitle(`REMINDER: ${reminderTitle}`)
-      .setDescription(reminderText);
+    const reminder = errorEmbed(reminderText)
+      .setTitle(`REMINDER: ${reminderTitle}`);
 
     await interaction.channel.send({ embeds: [reminder] });
 
     const botlog = await interaction.guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
     if (botlog) {
-      await botlog.send(`${(interaction.member as GuildMember).displayName} sent a reminder to ${(interaction.channel as TextChannel).name}`);
+      await botlog.send(`${(interaction.member as GuildMember).displayName} sent a reminder to ${(interaction.channel).name}`);
     }
     await interaction.editReply({ content: 'Reminder sent!' });
     return true;

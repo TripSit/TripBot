@@ -1,6 +1,11 @@
 /* eslint-disable sonarjs/no-duplicate-string */
-import { ButtonInteraction, InteractionEditReplyOptions, ModalSubmitInteraction } from 'discord.js';
+import {
+  ButtonInteraction, DiscordAPIError, Guild, InteractionEditReplyOptions, ModalSubmitInteraction,
+  RESTJSONErrorCodes,
+} from 'discord.js';
 import { appeal_status, appeals } from '@db/tripbot';
+import { getOrCreateUser } from '../../global/utils/dbRecords';
+import { GUILD_ONLY_TEXT } from './guildOnly';
 
 const F = f(__filename);
 
@@ -14,27 +19,21 @@ function sanitizeAppealMessage(message: string): string {
 }
 
 async function updateAppeal(
-  interaction: ButtonInteraction,
+  guild: Guild,
   discordId: string,
   userMessage: string,
   appealStatus: appeal_status,
+  // Runs after the transition is validated and before the decision is saved; a returned string aborts the update.
+  beforeSave?: () => Promise<string | undefined>,
 ): Promise<{ success: boolean; message: string }> {
-  if (!interaction.guild) {
-    return { success: false, message: 'This command can only be used in a guild.' };
-  }
-
   // Get or create user by discord_id
-  const userData = await db.users.upsert({
-    where: { discord_id: discordId },
-    create: { discord_id: discordId },
-    update: {},
-  });
+  const userData = await getOrCreateUser(discordId);
 
   // Find the latest appeal (any status)
   const latestAppeal = await db.appeals.findFirst({
     where: {
       user_id: userData.id,
-      guild_id: interaction.guild.id,
+      guild_id: guild.id,
     },
     orderBy: {
       created_at: 'desc',
@@ -63,17 +62,27 @@ async function updateAppeal(
   }
   // Allow: RECEIVED → any status, DENIED → ACCEPTED
 
+  const abortMessage = await beforeSave?.();
+  if (abortMessage) {
+    return { success: false, message: abortMessage };
+  }
+
   // Update only that specific appeal
-  await db.appeals.update({
+  const updated = await db.appeals.updateMany({
     where: {
       id: latestAppeal.id,
+      status: latestAppeal.status,
     },
     data: {
-      status: appealStatus as appeal_status,
+      status: appealStatus,
       decided_at: new Date(),
       response_message: userMessage,
     },
   });
+
+  if (updated.count !== 1) {
+    return { success: false, message: 'This appeal changed while you were reviewing it. Please try again.' };
+  }
 
   return { success: true, message: 'Appeal updated successfully' };
 }
@@ -83,7 +92,7 @@ export async function appealAccept(
   modalInteraction?: ModalSubmitInteraction,
 ): Promise<InteractionEditReplyOptions> {
   if (!interaction.guild) {
-    return { content: 'This command can only be used in a guild.' };
+    return { content: GUILD_ONLY_TEXT };
   }
   // If no modal, something went wrong
   if (!modalInteraction) {
@@ -95,17 +104,30 @@ export async function appealAccept(
   // Sanitize moderator input to prevent XSS (Yes, I know. This will never be necessary, but good practice)
   const userMessage = sanitizeAppealMessage(rawUserMessage);
 
-  const result = await updateAppeal(interaction, userId, userMessage, 'ACCEPTED' as appeal_status);
+  const { guild } = interaction;
+  // Lift the ban before saving the decision, so a failed unban leaves the appeal open for a retry
+  // instead of recording an accepted appeal for a user who is still banned.
+  const unban = async (): Promise<string | undefined> => {
+    try {
+      await guild.bans.remove(userId, 'Ban appeal accepted by moderator');
+    } catch (err) {
+      // Unknown Ban means the user is already not banned, which is the outcome we want
+      if (err instanceof DiscordAPIError && err.code === RESTJSONErrorCodes.UnknownBan) {
+        return undefined;
+      }
+      log.error(F, `Error unbanning user: ${err}`);
+      return `I could not remove <@${userId}>'s ban, so the appeal was not marked accepted. `
+        + 'Check my permissions and try again.';
+    }
+    return undefined;
+  };
+
+  const result = await updateAppeal(guild, userId, userMessage, 'ACCEPTED' as appeal_status, unban);
 
   if (!result.success) {
     return { content: result.message };
   }
 
-  try {
-    await interaction.guild.bans.remove(userId, 'Ban appeal accepted by moderator');
-  } catch (err) {
-    log.error(F, `Error unbanning user: ${err}`);
-  }
   return { content: `<@${userId}> has been unbanned and their appeal approved.` };
 }
 
@@ -114,7 +136,7 @@ export async function appealReject(
   modalInteraction?: ModalSubmitInteraction,
 ): Promise<InteractionEditReplyOptions> {
   if (!interaction.guild) {
-    return { content: 'This command can only be used in a guild.' };
+    return { content: GUILD_ONLY_TEXT };
   }
   // If no modal, something went wrong
   if (!modalInteraction) {
@@ -126,7 +148,7 @@ export async function appealReject(
   // Sanitize moderator input to prevent XSS (Yes, I know. This will never be necessary, but good practice)
   const userMessage = sanitizeAppealMessage(rawUserMessage);
 
-  const result = await updateAppeal(interaction, userId, userMessage, 'DENIED' as appeal_status);
+  const result = await updateAppeal(interaction.guild, userId, userMessage, 'DENIED' as appeal_status);
 
   if (!result.success) {
     return { content: result.message };
@@ -156,7 +178,7 @@ export async function appealReminder(
     // Get the mod thread channel
     const modThread = await discordClient.channels.fetch(userData.mod_thread_id);
 
-    if (!modThread || !modThread.isThread()) {
+    if (!modThread?.isThread()) {
       log.error(F, `Mod thread not found or invalid: ${userData.mod_thread_id}`);
       return { success: false, message: 'Mod thread not found or invalid' };
     }

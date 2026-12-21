@@ -8,13 +8,9 @@ import {
 import {
   InviteDeleteEvent,
 } from '../../@types/eventDef';
-// import log from '../../global/utils/log';
-// import {parse} from 'path';
 const F = f(__filename);
 
 // https://discordjs.guide/popular-topics/audit-logs.html#who-deleted-a-message
-
-export default inviteDelete;
 
 export const inviteDelete: InviteDeleteEvent = {
   name: 'inviteDelete',
@@ -50,3 +46,5 @@ export const inviteDelete: InviteDeleteEvent = {
     global.guildInvites.get(invite.guild.id).delete(invite.code);
   },
 };
+
+export default inviteDelete;

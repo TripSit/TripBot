@@ -1,61 +1,51 @@
 import {
-  Colors,
   TextChannel,
   ThreadChannel,
 } from 'discord.js';
 import {
   GuildMemberRemoveEvent,
 } from '../@types/eventDef';
-import { embedTemplate } from '../utils/embedTemplate';
+import { errorEmbed } from '../utils/embedTemplate';
+import orDefault from '../../global/utils/orDefault';
+import { getOrCreateGuild } from '../../global/utils/dbRecords';
+import { hasRosterRole, scheduleRoster } from '../utils/teamRoster';
 
 const F = f(__filename);
+
+const DURATION_UNITS: [string, number][] = [
+  ['year', 1000 * 60 * 60 * 24 * 365],
+  ['month', 1000 * 60 * 60 * 24 * 30],
+  ['week', 1000 * 60 * 60 * 24 * 7],
+  ['day', 1000 * 60 * 60 * 24],
+  ['hour', 1000 * 60 * 60],
+  ['minute', 1000 * 60],
+  ['second', 1000],
+];
+
+// Discord did not exist before 2015; anything earlier is the placeholder a privacy scrub leaves behind
+const MIN_REAL_JOIN_TIMESTAMP = Date.UTC(2015, 0, 1);
+
+/** Builds a "1 year, 2 days, 5 seconds" style description, skipping units that are zero. */
+function describeDuration(durationMs: number): string {
+  let remaining = durationMs;
+  const parts: string[] = [];
+  DURATION_UNITS.forEach(([name, unitMs]) => {
+    const value = Math.floor(remaining / unitMs);
+    remaining %= unitMs;
+    if (value) parts.push(`${value} ${name}${value > 1 ? 's' : ''}`);
+  });
+  return parts.join(', ');
+}
 
 export const guildMemberRemove: GuildMemberRemoveEvent = {
   name: 'guildMemberRemove',
   async execute(member) {
     // Only run on Tripsit, we don't want to snoop on other guilds ( ͡~ ͜ʖ ͡°)
     if (member.guild.id !== env.DISCORD_GUILD_ID) return;
-    log.info(F, `${member} left guild: ${member.guild.name} (id: ${member.guild.id})`);
-
-    const { joinedTimestamp } = member;
-
-    // log.debug(F, `joinedTimestamp: ${joinedTimestamp}`);
-    const embed = embedTemplate()
-      .setColor(Colors.Red);
-
-    if (joinedTimestamp) {
-      const diff = Math.abs(Date.now() - joinedTimestamp);
-      // Helper to calculate units and update remaining time
-      const getUnit = (time: number, unitMs: number) => {
-        const value = Math.floor(time / unitMs);
-        return [value, time % unitMs];
-      };
-      const remaining = diff;
-      const [years, afterYears] = getUnit(remaining, 1000 * 60 * 60 * 24 * 365);
-      const [months, afterMonths] = getUnit(afterYears, 1000 * 60 * 60 * 24 * 30);
-      const [weeks, afterWeeks] = getUnit(afterMonths, 1000 * 60 * 60 * 24 * 7);
-      const [days, afterDays] = getUnit(afterWeeks, 1000 * 60 * 60 * 24);
-      const [hours, afterHours] = getUnit(afterDays, 1000 * 60 * 60);
-      const [minutes, afterMinutes] = getUnit(afterHours, 1000 * 60);
-      const [seconds] = getUnit(afterMinutes, 1000);
-      // Build duration string dynamically
-      const duration = [
-        years && `${years} year${years > 1 ? 's' : ''}`,
-        months && `${months} month${months > 1 ? 's' : ''}`,
-        weeks && `${weeks} week${weeks > 1 ? 's' : ''}`,
-        days && `${days} day${days > 1 ? 's' : ''}`,
-        hours && `${hours} hour${hours > 1 ? 's' : ''}`,
-        minutes && `${minutes} minute${minutes > 1 ? 's' : ''}`,
-        seconds && `${seconds} second${seconds > 1 ? 's' : ''}`,
-      ]
-        .filter(Boolean)
-        .join(', ');
-
-      // eslint-disable-next-line max-len
-      embed.setDescription(`${member} (${member.displayName || member.user?.tag}) has left the guild after ${duration}`);
-    } else {
-      embed.setDescription(`${member} (${member.displayName || member.user?.tag}) has left the guild`);
+    if (member.partial || !member.roles || hasRosterRole(member.guild.id, member.roles.cache.map(role => role.id))) {
+      scheduleRoster(member.guild);
     }
+    log.info(F, `${member} left guild: ${member.guild.name} (id: ${member.guild.id})`);
 
     const targetData = await db.users.upsert({
       where: {
@@ -70,24 +60,29 @@ export const guildMemberRemove: GuildMemberRemoveEvent = {
       },
     });
 
-    const guildData = await db.discord_guilds.upsert({
-      where: {
-        id: member.guild.id,
-      },
-      create: {
-        id: member.guild.id,
-      },
-      update: {},
-    });
+    // A member that was not in the cache when they left has no joinedTimestamp, so fall back to the join date the
+    // bot stored. A scrubbed record carries a 1970 placeholder, which is not a real join date.
+    const storedJoin = targetData.joined_at?.getTime() > MIN_REAL_JOIN_TIMESTAMP ? targetData.joined_at.getTime() : null;
+    const joinedTimestamp = member.joinedTimestamp ?? storedJoin;
+
+    const embed = errorEmbed();
+
+    if (joinedTimestamp) {
+      const duration = describeDuration(Math.abs(Date.now() - joinedTimestamp));
+      // eslint-disable-next-line @stylistic/max-len
+      embed.setDescription(`${member} (${orDefault(member.displayName, member.user?.tag)}) has left the guild after ${duration}`);
+    } else {
+      embed.setDescription(`${member} (${orDefault(member.displayName, member.user?.tag)}) has left the guild`);
+    }
+
+    const guildData = await getOrCreateGuild(member.guild.id);
 
     let modThread = null as ThreadChannel | null;
     if (targetData.mod_thread_id) {
-      // log.debug(F, `Mod thread id exists: ${targetData.mod_thread_id}`);
       try {
         modThread = await member.guild.channels.fetch(targetData.mod_thread_id) as ThreadChannel | null;
-        // log.debug(F, 'Mod thread exists');
-      } catch (err) {
-        // log.debug(F, 'Mod thread does not exist');
+      } catch {
+        // The mod thread may have been deleted; continue without it.
       }
 
       if (modThread) {

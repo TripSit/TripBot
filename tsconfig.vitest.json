@@ -3,6 +3,7 @@
   "compilerOptions": {
     "module": "esnext",
     "moduleResolution": "bundler",
+    "lib": ["ESNext", "DOM"],
     "types": ["node", "vitest/globals"],
     "noEmit": true
   },
@@ -10,6 +11,8 @@
     "src/vitest/**/*",
     "src/discord/tests/**/*",
     "src/global/tests/**/*",
+    "src/irc/tests/**/*",
+    "src/docker/tests/**/*",
     "src/api/**/*.test.ts",
     "src/global/@types/**/*.d.ts",
     "src/discord/utils/discordTypes.ts",
@@ -19,7 +22,6 @@
     "**/archive/**",
     "**/legacy/**",
     "**/matrix/**",
-    "**/irc/**",
     "**/telegram/**",
     "**/placeholder/**",
     "**/__tests__editreply_/**",

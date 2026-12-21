@@ -7,11 +7,7 @@ import {
 } from 'discord-api-types/v10';
 import { WebhookUpdateEvent } from '../../@types/eventDef';
 import { checkChannelPermissions, checkGuildPermissions } from '../../utils/checkPermissions';
-// import log from '../../global/utils/log';
-// import {parse} from 'path';
 const F = f(__filename);
-
-export default webhookUpdate;
 
 export const webhookUpdate: WebhookUpdateEvent = {
   name: 'webhookUpdate',
@@ -62,12 +58,14 @@ export const webhookUpdate: WebhookUpdateEvent = {
 
     if (auditLog.executor) {
       response = `Webhook **${channel.toString()}** was updated by ${auditLog.executor.tag}:`;
-      response += `\n${changes.join('\n')}`; // eslint-disable-line max-len
+      response += `\n${changes.join('\n')}`; // eslint-disable-line @stylistic/max-len
     } else {
       response = `Webhook ${channel.toString()} was updated, but the audit log was inconclusive.`;
-      response += `\n${changes.join('\n')}`; // eslint-disable-line max-len
+      response += `\n${changes.join('\n')}`; // eslint-disable-line @stylistic/max-len
     }
 
     await channelAuditlog.send(response);
   },
 };
+
+export default webhookUpdate;

@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { stripIndents } from 'common-tags';
 import { DateTime } from 'luxon';
 import tripbotDb from '../../prisma/tripbot/client';
@@ -108,18 +108,21 @@ export async function unlink(
     return 'No user found with that Discord or Matrix ID.';
   }
 
-  tripbotDb.users.update({
-    where: {
-      id: userData.id,
-    },
-    data: {
-      moodle_id: null,
-    },
-  }).then(() => {
+  // Only report success once the link is really cleared
+  try {
+    await tripbotDb.users.update({
+      where: {
+        id: userData.id,
+      },
+      data: {
+        moodle_id: null,
+      },
+    });
     log.debug(F, `unlink: unlinked moodle account for user ${userData.id}`);
-  }).catch(err => {
+  } catch (err) {
     log.error(F, `unlink: failed to unlink moodle account for user ${userData.id}: ${err}`);
-  });
+    return 'Something went wrong, so the TripSitLearn account is still linked. Please try again later!';
+  }
 
   return stripIndents`You have unlinked your Discord account with TripSitLearn!
   Use the /learn link command if you ever want to link your account again!`;
@@ -143,12 +146,59 @@ export async function profile(
       },
     });
 
-  if (!userData || !userData.moodle_id) {
+  if (!userData?.moodle_id) {
     return moodleProfile;
   }
 
+  // No separate connectivity probe: a Moodle outage shows up as an error from the lookups themselves, and only
+  // the fields the profile uses are fetched.
+  let moodleUserData;
+  let moodleEnrollments;
   try {
-    await moodleDb.mdl_user.findMany();
+    moodleUserData = await moodleDb.mdl_user.findUnique({
+      where: {
+        mnethostid_username: {
+          username: userData.moodle_id,
+          mnethostid: 1,
+        },
+      },
+      select: {
+        id: true,
+        firstname: true,
+        lastname: true,
+        institution: true,
+        department: true,
+      },
+    });
+
+    if (!moodleUserData) {
+      return moodleProfile;
+    }
+
+    moodleEnrollments = await moodleDb.mdl_user_enrolments.findMany({
+      where: {
+        userid: moodleUserData.id,
+      },
+      select: {
+        enrol: {
+          select: {
+            course: {
+              select: {
+                fullname: true,
+                completions: {
+                  where: {
+                    userid: moodleUserData.id,
+                  },
+                  select: {
+                    timecompleted: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
   } catch (err) {
     log.warn(F, `profile: Moodle database is unreachable: ${err}`);
     global.moodleConnection = {
@@ -157,40 +207,6 @@ export async function profile(
     };
     return moodleProfile;
   }
-
-  const moodleUserData = await moodleDb.mdl_user.findUnique({
-    where: {
-      mnethostid_username: {
-        username: userData.moodle_id,
-        mnethostid: 1,
-      },
-    },
-  });
-
-  if (!moodleUserData) {
-    return moodleProfile;
-  }
-
-  const moodleEnrollments = await moodleDb.mdl_user_enrolments.findMany({
-    where: {
-      userid: moodleUserData.id,
-    },
-    include: {
-      enrol: {
-        include: {
-          course: {
-            include: {
-              completions: {
-                where: {
-                  userid: moodleUserData.id,
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
 
   let completedCourses:string[] = [];
   let incompleteCourses:string[] = [];

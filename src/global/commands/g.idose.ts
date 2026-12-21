@@ -3,6 +3,7 @@ import {
   time,
 } from 'discord.js';
 import { DateTime } from 'luxon';
+import { getOrCreateUser } from '../utils/dbRecords';
 
 type IDoseResponse = {
   name: string,
@@ -14,15 +15,7 @@ const F = f(__filename);
 async function iDoseGet(
   userId: string,
 ):Promise<IDoseResponse> {
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: userId,
-    },
-    create: {
-      discord_id: userId,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(userId);
 
   const doseData = await db.user_drug_doses.findMany({
     where: {
@@ -107,16 +100,14 @@ async function iDoseSet(
     }];
   }
 
-  const drugData = await db.drug_names.findMany({
-    where: {
-      name: {
-        in: [substance, substance.toLowerCase(), substance.toUpperCase()],
-      },
-    },
-  });
+  const drugData = await db.$queryRaw<{ drug_id: string }[]>`
+    SELECT drug_id FROM drug_names
+    WHERE LOWER(name) = LOWER(${substance})
+    ORDER BY is_default DESC
+    LIMIT 1`;
 
   if (drugData.length === 0) {
-    log.debug(F, `iDoseSet: substance '${substance}' not found in drug_names`);
+    log.debug(F, 'iDoseSet: requested substance not found');
     return [{
       name: 'Error',
       value: 'That drug does not exist!',
@@ -125,15 +116,7 @@ async function iDoseSet(
 
   const drugId = drugData[0].drug_id;
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: userId,
-    },
-    create: {
-      discord_id: userId,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(userId);
 
   await db.user_drug_doses.create({
     data: {
@@ -146,7 +129,7 @@ async function iDoseSet(
     },
   });
 
-  log.debug(F, `iDoseSet: added a ${volume}${units} ${roa} dose of drug ${drugId} for user ${userData.id}`);
+  log.debug(F, 'iDoseSet: saved a dose record');
 
   return [{
     name: 'Success',
@@ -165,15 +148,7 @@ async function iDoseDel(
     }];
   }
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: userId,
-    },
-    create: {
-      discord_id: userId,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(userId);
 
   const doseData = await db.user_drug_doses.findMany({
     where: {
@@ -232,7 +207,7 @@ async function iDoseDel(
     },
   });
 
-  log.debug(F, `iDoseDel: deleted record ${recordId} (${drugName} ${route}) for user ${userData.id}`);
+  log.debug(F, 'iDoseDel: deleted a dose record');
 
   return [{
     name: 'Success',
@@ -243,16 +218,23 @@ async function iDoseDel(
   }];
 }
 
+export interface IDoseInput {
+  substance: string | null;
+  volume: number | null;
+  units: drug_mass_unit | null;
+  roa: drug_roa | null;
+  date: Date | null;
+}
+
 export async function idose(
   command: 'get' | 'set' | 'delete',
   recordNumber: number | null,
   userId: string,
-  substance: string | null,
-  volume: number | null,
-  units: drug_mass_unit | null,
-  roa: drug_roa | null,
-  date: Date | null,
+  doseInput: IDoseInput,
 ):Promise<IDoseResponse> {
+  const {
+    substance, volume, units, roa, date,
+  } = doseInput;
   let response = {} as IDoseResponse;
 
   switch (command) {

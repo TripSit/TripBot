@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 
 import express from 'express';
 import bodyParser from 'body-parser';
@@ -11,6 +11,7 @@ import { notFound, errorHandler } from './middlewares/middlewares';
 
 import api1 from './v1';
 import api2 from './v2';
+import readinessRouter from './readiness.routes';
 
 const F = f(__filename);
 
@@ -28,6 +29,8 @@ const app = express();
 const limiter = RateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute
   max: 120,
+  // Guest chat has its own creation/IP and authenticated session limits.
+  skip: req => req.path === '/api/v2/webchat' || req.path.startsWith('/api/v2/webchat/'),
   handler: (req, res /* next */) => {
     res.status(429).send('Too many requests, please try again later.');
   },
@@ -74,6 +77,7 @@ app.use((req, res, next) => {
 });
 
 // Routes
+app.use('/api/health', readinessRouter);
 app.get('/api/ip', (request, response) => response.send(request.ip));
 app.get('/api', (req, res) => {
   res.json({

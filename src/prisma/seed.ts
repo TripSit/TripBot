@@ -21,6 +21,11 @@ const drugs = combinedDb as [CbSubstance];
 
 type DrugRecord = CbSubstance & { id: string };
 
+const emptyToNull = (value?: string | null): string | null => {
+  const trimmed = value?.trim();
+  return trimmed === undefined || trimmed === '' ? null : trimmed;
+};
+
 const pool = new Pool({ connectionString: process.env.PRISMA_DB_URL });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
@@ -52,8 +57,7 @@ function parseDuration(
 
   // Return null if no matching duration is found, or if the value is uncertain or rapid
   if (
-    !duration
-    || !duration.value
+    !duration?.value
     || duration.value.includes('?')
     || duration.value.toLowerCase().includes('rapid')
   ) {
@@ -162,9 +166,9 @@ async function seedDrugs(userId: string): Promise<DrugRecord[]> {
     drugs.map(async drug => {
       const createdDrug = await prisma.drugs.create({
         data: {
-          summary: (drug.summary || '').trim() || null,
-          psychonaut_wiki_url: (drug.url || '').trim() || null,
-          errowid_experiences_url: (drug.experiencesUrl || '').trim() || null,
+          summary: emptyToNull(drug.summary),
+          psychonaut_wiki_url: emptyToNull(drug.url),
+          errowid_experiences_url: emptyToNull(drug.experiencesUrl),
           last_updated_by: userId,
         },
         select: {
@@ -222,6 +226,38 @@ async function seedDrugVariants(drugRecords: DrugRecord[], userId: string): Prom
   );
 }
 
+type RoaRecord = NonNullable<DrugRecord['roas']>[number];
+
+function buildRoaData(drugVariantId: string, roa: RoaRecord) {
+  const dosage = roa.dosage ?? null;
+  const duration = roa.duration ?? null;
+  const route = routeMap[roa.name.toLowerCase() as keyof typeof routeMap] ?? roa.name;
+
+  return {
+    drug_variant_id: drugVariantId,
+    route: route.toUpperCase() as drug_roa,
+
+    dose_threshold: parseDose('threshold' as Strength, dosage),
+    dose_light: parseDose('light' as Strength, dosage),
+    dose_common: parseDose('common' as Strength, dosage),
+    dose_strong: parseDose('strong' as Strength, dosage),
+    dose_heavy: parseDose('heavy' as Strength, dosage),
+
+    duration_total_min: parseDuration('total' as Period, 'min', duration),
+    duration_total_max: parseDuration('total' as Period, 'max', duration),
+    duration_onset_min: parseDuration('onset' as Period, 'min', duration),
+    duration_onset_max: parseDuration('onset' as Period, 'max', duration),
+    duration_comeup_min: parseDuration('comeup' as Period, 'min', duration),
+    duration_comeup_max: parseDuration('comeup' as Period, 'max', duration),
+    duration_peak_min: parseDuration('peak' as Period, 'min', duration),
+    duration_peak_max: parseDuration('peak' as Period, 'max', duration),
+    duration_offset_min: parseDuration('offset' as Period, 'min', duration),
+    duration_offset_max: parseDuration('offset' as Period, 'max', duration),
+    duration_after_effects_min: parseDuration('after effects' as Period, 'min', duration),
+    duration_after_effects_max: parseDuration('after effects' as Period, 'max', duration),
+  };
+}
+
 async function seedDrugVariantRoas(
   drugRecords: DrugRecord[],
   variantRecords: drug_variants[],
@@ -232,32 +268,7 @@ async function seedDrugVariantRoas(
 
     if (drug.roas && drugVariant) {
       for (const roa of drug.roas.filter(r => r.name)) {
-        await prisma.drug_variant_roas.create({
-          data: {
-            drug_variant_id: drugVariant.id,
-            route: (routeMap[roa.name.toLowerCase() as keyof typeof routeMap]
-              ?? roa.name).toUpperCase() as drug_roa,
-
-            dose_threshold: parseDose('threshold' as Strength, roa.dosage ?? null),
-            dose_light: parseDose('light' as Strength, roa.dosage ?? null),
-            dose_common: parseDose('common' as Strength, roa.dosage ?? null),
-            dose_strong: parseDose('strong' as Strength, roa.dosage ?? null),
-            dose_heavy: parseDose('heavy' as Strength, roa.dosage ?? null),
-
-            duration_total_min: parseDuration('total' as Period, 'min', roa.duration ?? null),
-            duration_total_max: parseDuration('total' as Period, 'max', roa.duration ?? null),
-            duration_onset_min: parseDuration('onset' as Period, 'min', roa.duration ?? null),
-            duration_onset_max: parseDuration('onset' as Period, 'max', roa.duration ?? null),
-            duration_comeup_min: parseDuration('comeup' as Period, 'min', roa.duration ?? null),
-            duration_comeup_max: parseDuration('comeup' as Period, 'max', roa.duration ?? null),
-            duration_peak_min: parseDuration('peak' as Period, 'min', roa.duration ?? null),
-            duration_peak_max: parseDuration('peak' as Period, 'max', roa.duration ?? null),
-            duration_offset_min: parseDuration('offset' as Period, 'min', roa.duration ?? null),
-            duration_offset_max: parseDuration('offset' as Period, 'max', roa.duration ?? null),
-            duration_after_effects_min: parseDuration('after effects' as Period, 'min', roa.duration ?? null),
-            duration_after_effects_max: parseDuration('after effects' as Period, 'max', roa.duration ?? null),
-          },
-        });
+        await prisma.drug_variant_roas.create({ data: buildRoaData(drugVariant.id, roa) });
       }
     }
   }
@@ -330,7 +341,6 @@ async function seed() {
     // These need to happen in any order before removing...
     prisma.reaction_roles.deleteMany({}), // discord_guilds
     prisma.counting.deleteMany({}), // discord_guilds
-    prisma.ai_moderation.deleteMany({}), // discord_guilds
     prisma.rpg_inventory.deleteMany({}), // discord_guilds
     prisma.personas.deleteMany({}), // discord_guilds
     prisma.user_actions.deleteMany({}), // users

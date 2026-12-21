@@ -1,13 +1,13 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import {
   GuildMember,
-  ActionRowBuilder,
   ModalBuilder,
   TextInputBuilder,
   SlashCommandBuilder,
   ModalSubmitInteraction,
   InteractionEditReplyOptions,
   InteractionReplyOptions,
+  LabelBuilder,
 } from 'discord.js';
 import {
   MessageFlags,
@@ -16,6 +16,7 @@ import {
 import { botmod } from '../../../global/commands/g.botmod';
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
+import { awaitModal } from '../../utils/awaitModal';
 
 const F = f(__filename);
 
@@ -106,7 +107,9 @@ export const dBotmod: SlashCommand = {
 
     const group = interaction.options.getSubcommandGroup() as 'user' | 'guild';
     const actor = interaction.member as GuildMember;
-    let command = interaction.options.getSubcommand().toUpperCase() as GuildActionType | UserActionType;
+    // The subcommand is named botwarn, but g.botmod calls that action BOTWARNING
+    const subcommand = interaction.options.getSubcommand().toUpperCase();
+    let command = (subcommand === 'BOTWARN' ? 'BOTWARNING' : subcommand) as GuildActionType | UserActionType;
     const targetId = interaction.options.getString('target', true);
 
     if (command === 'BOTINFO') {
@@ -124,42 +127,32 @@ export const dBotmod: SlashCommand = {
       return true;
     }
 
-    let verb = '';
-    if (command === 'BOTBAN') {
-      verb = 'banning';
-    } else if (command === 'UNBOTBAN') {
-      verb = 'unbanning';
-    } else if (command === 'BOTWARNING') {
-      verb = 'warning';
-    } else if (command === 'BOTKICK') {
-      verb = 'kicking';
-    }
+    // BOTINFO returned above, so the remaining subcommands are exactly these three
+    const verbs: Record<string, string> = { BOTBAN: 'banning', BOTWARNING: 'warning', BOTKICK: 'kicking' };
+    const verb = verbs[command];
 
     const modal = new ModalBuilder()
       .setCustomId(`botModModal~${interaction.id}`)
       .setTitle(`Tripbot bot ${command}`)
-      .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder()
-        .setLabel(`Why are you ${verb} this ${group}?`)
+      .addLabelComponents(new LabelBuilder().setLabel(`Why are you ${verb} this ${group}?`).setTextInputComponent(new TextInputBuilder()
+
         .setStyle(TextInputStyle.Paragraph)
         .setPlaceholder('Tell the team why you\'re doing this')
         .setRequired(true)
         .setCustomId('privReason')));
 
-    if (['WARN', 'KICK', 'BAN', 'UNBAN'].includes(command)) {
-      modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder()
-        .setLabel(`What should we tell the ${group}?`)
-        .setStyle(TextInputStyle.Paragraph)
-        .setPlaceholder(`Tell ${group} why you're doing this`)
-        .setRequired(true)
-        .setCustomId('pubReason')));
-    }
+    modal.addLabelComponents(new LabelBuilder().setLabel(`What should we tell the ${group}?`).setTextInputComponent(new TextInputBuilder()
+
+      .setStyle(TextInputStyle.Paragraph)
+      .setPlaceholder(`Tell ${group} why you're doing this`)
+      .setRequired(true)
+      .setCustomId('pubReason')));
 
     await interaction.showModal(modal);
 
-    const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('botModModal');
-    interaction.awaitModalSubmit({ filter, time: 0 })
+    const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('botModModal') && i.customId.split('~')[1] === interaction.id;
+    awaitModal(interaction, filter)
       .then(async i => {
-        if (i.customId.split('~')[1] !== interaction.id) return;
         await i.deferReply({ flags: MessageFlags.Ephemeral });
         const toggle = interaction.options.getString('toggle') ?? 'on' as 'on' | 'off';
 
@@ -171,7 +164,7 @@ export const dBotmod: SlashCommand = {
         let pubReason = '';
         try {
           pubReason = i.fields.getTextInputValue('pubReason');
-        } catch (e) {
+        } catch {
           // ignore
         }
         await i.editReply(await botmod(interaction, group, actor, command, targetId, privReason, pubReason) as InteractionEditReplyOptions);

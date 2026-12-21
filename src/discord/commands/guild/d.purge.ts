@@ -7,7 +7,6 @@ import {
   ChatInputCommandInteraction,
   GuildMember,
   InteractionEditReplyOptions,
-  InteractionReplyOptions,
   InteractionUpdateOptions,
   MessageFlags,
   PermissionFlagsBits,
@@ -19,12 +18,30 @@ import {
 } from 'discord.js';
 import { stripIndents } from 'common-tags';
 import { SlashCommand } from '../../@types/commandDef';
-// import { stats } from '../../../global/commands/g.stats';
 import commandContext from '../../utils/context';
 import { embedTemplate } from '../../utils/embedTemplate';
-// import log from '../../../global/utils/log';
 
 const F = f(__filename);
+
+/**
+ * Checks that whoever clicked a purge control is the person who started the purge, and that they may purge the
+ * target's messages. Purging someone else's messages needs Manage Messages, checked against the clicker's current
+ * permissions. Returns the refusal to show, or null when the click is allowed.
+ */
+function purgeRefusal(
+  interaction: ButtonInteraction | UserSelectMenuInteraction,
+  initiatorId: string | undefined,
+  targetId: string,
+): string | null {
+  if (initiatorId !== interaction.user.id) {
+    return 'This purge was started by someone else, or has expired. Run `/purge messages` to start your own.';
+  }
+  if (targetId !== interaction.user.id
+    && !(interaction.member as GuildMember | null)?.permissions.has(PermissionFlagsBits.ManageMessages)) {
+    return 'You need the Manage Messages permission to purge someone else\'s messages!';
+  }
+  return null;
+}
 
 // A dictionary using channelIDs as the key, and an array of messageIDs as the value
 type MessageDict = {
@@ -58,7 +75,6 @@ async function getMessages(
     }),
   );
 
-  // log.debug(F, `messageData: ${JSON.stringify(messageData, null, 2)}`);
   return messageData;
 }
 
@@ -76,7 +92,12 @@ async function deleteMessages(
       await Promise.all(
         Object.values(messages).map(async message => {
           log.debug(F, `Deleting message ${message} in channel ${channel}`);
-          await (interaction.guild?.channels.cache.get(channel) as TextChannel).messages.delete(message);
+          const targetChannel = interaction.guild?.channels.cache.get(channel) as TextChannel | undefined;
+          if (!targetChannel) {
+            log.warn(F, `Channel ${channel} not found in cache, skipping message ${message}`);
+            return;
+          }
+          await targetChannel.messages.delete(message);
         }),
       );
     }),
@@ -94,7 +115,7 @@ async function purgeMessagesPage(
     // Get the ID of the select menu
     log.debug(F, `interaction.customId: ${interaction.customId}`);
 
-    if (interaction.customId === 'purge~user') {
+    if (interaction.customId.startsWith('purge~user')) {
       [selectedUser] = interaction.values;
       log.debug(F, `selectedUser: ${selectedUser}`);
     }
@@ -122,7 +143,7 @@ async function purgeMessagesPage(
         .setLabel('Start the purge!')
         .setStyle(ButtonStyle.Danger)
         .setEmoji('🗑️')
-        .setCustomId(`purge~confirm~${selectedUser}`),
+        .setCustomId(`purge~confirm~${selectedUser}~${interaction.user.id}`),
     ]),
   ];
 
@@ -131,7 +152,7 @@ async function purgeMessagesPage(
     components.push(
       new ActionRowBuilder<UserSelectMenuBuilder>().addComponents([
         new UserSelectMenuBuilder()
-          .setCustomId('purge~user')
+          .setCustomId(`purge~user~${interaction.user.id}`)
           .setDefaultUsers([interaction.user.id]),
       ]),
     );
@@ -185,6 +206,12 @@ export async function purgeButton(
   // eslint-disable-next-line sonarjs/no-small-switch
   switch (button) {
     case 'confirm': {
+      const [, , targetId, initiatorId] = interaction.customId.split('~');
+      const refusal = purgeRefusal(interaction, initiatorId, targetId);
+      if (refusal) {
+        await interaction.reply({ content: refusal, flags: MessageFlags.Ephemeral });
+        break;
+      }
       await interaction.editReply(await purgeConfirmedPage(interaction));
       break;
     }
@@ -202,6 +229,11 @@ export async function purgeMenu(
   // eslint-disable-next-line sonarjs/no-small-switch
   switch (menu) {
     case 'user': {
+      const refusal = purgeRefusal(interaction, interaction.customId.split('~')[2], interaction.values[0]);
+      if (refusal) {
+        await interaction.reply({ content: refusal, flags: MessageFlags.Ephemeral });
+        break;
+      }
       await interaction.update(await purgeMessagesPage(interaction));
       break;
     }
@@ -219,32 +251,18 @@ export const dPurge: SlashCommand = {
     .addSubcommand(subcommand => subcommand
       .setName('messages')
       .setDescription('Purge messages from the server')
-      .addBooleanOption(option => option.setName('private')
-        .setDescription('Set to "True" to show the response only to you'))),
+      .addBooleanOption(option => option.setName('ephemeral')
+        .setDescription('Set to "False" to show the response to everyone'))),
   async execute(interaction) {
     if (!interaction.channel) return false;
     if (!interaction.guild) return false;
     log.info(F, await commandContext(interaction));
-    const command = interaction.options.getSubcommand() as 'messages';
-    // By default we want to make the reply private
-    const ephemeral = interaction.options.getBoolean('ephemeral') ? MessageFlags.Ephemeral : undefined;
+    const ephemeral = (interaction.options.getBoolean('ephemeral') ?? true) ? MessageFlags.Ephemeral : undefined;
     await interaction.deferReply({ flags: ephemeral });
-    // eslint-disable-next-line sonarjs/no-small-switch
-    switch (command) {
-      case 'messages': {
-        if (interaction.deferred) {
-          await interaction.editReply(await purgeMessagesPage(interaction));
-        } else {
-          await interaction.reply(await purgeMessagesPage(interaction) as InteractionReplyOptions);
-        }
-        return true;
-      }
-      default: {
-        log.debug(F, `default ${command}`);
-        await interaction.editReply(await purgeMessagesPage(interaction));
-        return true;
-      }
-    }
+
+    // 'messages' is the only subcommand
+    await interaction.editReply(await purgeMessagesPage(interaction));
+    return true;
   },
 };
 

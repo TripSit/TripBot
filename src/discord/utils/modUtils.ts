@@ -1,58 +1,67 @@
 /* eslint-disable sonarjs/cognitive-complexity */
 /* eslint-disable sonarjs/no-duplicate-string */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
+import { user_action_type, user_actions, users } from '@db/tripbot';
+import { stripIndents } from 'common-tags';
 import {
-  ChatInputCommandInteraction,
-  GuildMember,
-  ModalBuilder,
-  TextInputBuilder,
-  ActionRowBuilder,
-  ModalSubmitInteraction,
-  Colors,
-  User,
-  time,
-  ButtonBuilder,
-  TextChannel,
-  Role,
-  InteractionReplyOptions,
-  EmbedBuilder,
-  ThreadChannel,
-  MessageComponentInteraction,
-  PermissionResolvable,
-  DiscordAPIError,
-  GuildBan,
-  Guild,
-  Message,
-  ButtonInteraction,
-  UserContextMenuCommandInteraction,
-  MessageContextMenuCommandInteraction,
-  APIEmbedField,
-  Snowflake,
-  BaseMessageOptions,
-  APIActionRowComponent,
-  APIButtonComponentWithCustomId,
-  DiscordErrorData,
-  InteractionEditReplyOptions,
-  AnySelectMenuInteraction,
-} from 'discord.js';
-import {
-  TextInputStyle,
   ButtonStyle,
   MessageFlags,
+  TextInputStyle,
 } from 'discord-api-types/v10';
-import { stripIndents } from 'common-tags';
-import { user_action_type, user_actions, users } from '@db/tripbot';
+import {
+  APIActionRowComponent,
+  APIButtonComponentWithCustomId,
+  APIEmbedField,
+  ActionRowBuilder,
+  AnySelectMenuInteraction,
+  BaseMessageOptions,
+  ButtonBuilder,
+  ButtonInteraction,
+  ChatInputCommandInteraction,
+  Colors,
+  ComponentType,
+  DiscordErrorData,
+  EmbedBuilder,
+  Guild,
+  GuildBan,
+  GuildMember,
+  InteractionEditReplyOptions,
+  InteractionReplyOptions,
+  Message,
+  MessageActionRowComponentBuilder,
+  MessageContextMenuCommandInteraction,
+  ModalBuilder,
+  StringSelectMenuBuilder,
+  ModalSubmitInteraction,
+  Role,
+  Snowflake,
+  TextChannel,
+  TextInputBuilder,
+  ThreadChannel,
+  User,
+  UserContextMenuCommandInteraction,
+  time,
+  LabelBuilder,
+  DiscordAPIError,
+  RESTJSONErrorCodes,
+} from 'discord.js';
 import { Duration } from 'luxon';
 import { parseDuration, validateDurationInput } from '../../global/utils/parseDuration';
+import {
+  applyBanReason, BAN_REASON_SELECT_ID, BAN_REASONS, selectedBanReason,
+} from './banReasons';
+import { embedTemplate, errorEmbed } from './embedTemplate';
 import { getDiscordMember } from './guildMemberLookup';
-import { embedTemplate } from './embedTemplate';
+import { modActionCounts, modHistoryRows } from './modHistory';
+import { tripSitTrustScore } from './trustScore';
 
-// import { last } from '../../../global/commands/g.last';
-import { checkGuildPermissions } from './checkPermissions';
 import { last } from '../../global/commands/g.last';
 import { appealAccept, appealReject } from './appeal';
+import { getOrCreateGuild, getOrCreateUser } from '../../global/utils/dbRecords';
+import { GUILD_ONLY_TEXT } from './guildOnly';
+import requireGuildId from '../../global/utils/requireGuildId';
 
-/* TODO:
+/* Future work:
 add dates to bans
 - Need to start recording when bans happened
 
@@ -61,10 +70,12 @@ link accounts to transfer warnings and experience
 */
 
 const F = f(__filename);
+const completedConflictMessage = 'The original action has been cancelled and your choice to proceed or cancel below has been completed.';
+const failedConflictMessage = 'The confirmation expired or could not be completed. Review moderation history before trying again.';
+
 type UndoAction = 'UN-FULL_BAN' | 'UN-TICKET_BAN' | 'UN-DISCORD_BOT_BAN' | 'UN-BAN_EVASION' | 'UN-UNDERBAN' | 'UN-TIMEOUT' | 'UN-HELPER_BAN' | 'UN-CONTRIBUTOR_BAN';
 
-type ModAction = user_action_type | UndoAction | 'INFO' | 'LINK' | 'ACKN_REPORT' | 'BAN_APPEAL' | 'APPEAL_ACCEPT' | 'APPEAL_REJECT';
-// type BanAction = 'FULL_BAN' | 'TICKET_BAN' | 'DISCORD_BOT_BAN' | 'BAN_EVASION' | 'UNDERBAN';
+type ModAction = user_action_type | UndoAction | 'INFO' | 'LINK' | 'BAN_APPEAL' | 'APPEAL_ACCEPT' | 'APPEAL_REJECT';
 type TargetObject = Snowflake | User | GuildMember;
 
 export interface AppealData {
@@ -79,23 +90,34 @@ export interface AppealData {
 const disableButtonTime = env.NODE_ENV !== 'production' ? 1000 * 60 * 1 : 1000 * 60 * 5; // 1 minute in dev, 5 minute in prod
 
 const noReason = 'No reason provided';
-// const internalNotePlaceholder = 'Tell other moderators why you\'re doing this';
-// const descriptionLabel = 'What should we tell the user?';
-// const descriptionPlaceholder = 'Tell the user why you\'re doing this';
 const mepWarning = 'You cannot use the word "MEP" here.';
 const noMessageSent = '*No message sent to user*';
+
+// Reject the warning, get 15 minutes to think about it. Someone who is already timed out gets a quarter of what
+// they have left added instead (never less than 15 minutes), so long timeouts don't end on odd leftover values.
+const warningRejectionTimeout = 15 * 60 * 1000; // 15 minutes
+const warningRejectionScale = 0.25;
+const maxTimeoutMs = 28 * 24 * 60 * 60 * 1000; // Discord's limit
+/** How much a rejection adds on top of the `remainingMs` of an existing timeout, in whole minutes. */
+export function warningRejectionExtension(remainingMs: number): number {
+  const scaled = Math.round((remainingMs * warningRejectionScale) / 60_000) * 60_000;
+  return Math.max(warningRejectionTimeout, scaled);
+}
+
+/** Works out how long a rejection times someone out for, given when their current timeout (if any) ends. */
+function planRejectionTimeout(existingTimeout: number | null): { extended: boolean; addedMs: number; totalMs: number } {
+  const remainingMs = existingTimeout !== null ? Math.max(existingTimeout - Date.now(), 0) : 0;
+  const extended = remainingMs > 0;
+  const addedMs = extended ? warningRejectionExtension(remainingMs) : warningRejectionTimeout;
+  return { extended, addedMs, totalMs: Math.min(remainingMs + addedMs, maxTimeoutMs) };
+}
+
+const warningRejectionNote = 'Automatic timeout: this user rejected the warning they were given.';
 
 // Internal-note keywords that mark a vendor/bot ban. Full bans whose internal
 // note contains one of these (as a whole word, optionally plural) never DM the user.
 const noDmBanKeywords = ['vendor', 'bot'] as const;
 const noDmBanKeywordRegex = new RegExp(`\\b(${noDmBanKeywords.join('|')})s?\\b`, 'i');
-/*
-const cooperativeExplanation = stripIndents`This is a suite of moderation tools for guilds to use, \
-this includes the ability to ban, warn, report, and more!
-
-Currently these tools are only available to a limited number of partner guilds, \
-use /cooperative info for more information.`; */
-// const noUserError = 'Could not find that member/user!';
 const beMoreSpecific = stripIndents`
 Be more specific:
 > **Mention:** <@${env.DISCORD_CLIENT_ID}>
@@ -263,10 +285,12 @@ const embedVariables = {
 const warnButtons = new ActionRowBuilder<ButtonBuilder>().addComponents(
   new ButtonBuilder()
     .setCustomId('acknowledgeButton')
+    .setEmoji('✅')
     .setLabel('I understand, it wont happen again!')
     .setStyle(ButtonStyle.Primary),
   new ButtonBuilder()
     .setCustomId('refusalButton')
+    .setEmoji('⛔')
     .setLabel('Nah, I do what I want!')
     .setStyle(ButtonStyle.Danger),
 );
@@ -286,12 +310,22 @@ function isUnTimeout(command: ModAction): command is 'UN-TIMEOUT' { return comma
 
 function isWarning(command: ModAction): command is 'WARNING' { return command === 'WARNING'; }
 
-function isBan(command: ModAction): command is 'FULL_BAN' | 'BAN_EVASION' | 'UNDERBAN' | 'TICKET_BAN' | 'DISCORD_BOT_BAN' | 'HELPER_BAN' | 'CONTRIBUTOR_BAN' {
+// Bans that remove the user from the guild (and carry the appeal wording and unban button)
+function isBan(command: ModAction): command is 'FULL_BAN' | 'BAN_EVASION' | 'UNDERBAN' {
   return command === 'FULL_BAN' || command === 'BAN_EVASION' || command === 'UNDERBAN';
 }
 
-function isUnBan(command: ModAction): command is 'UN-FULL_BAN' | 'UN-BAN_EVASION' | 'UN-UNDERBAN' | 'UN-TICKET_BAN' | 'UN-DISCORD_BOT_BAN' | 'UN-HELPER_BAN' | 'UN-CONTRIBUTOR_BAN' {
+function isUnBan(command: ModAction): command is 'UN-FULL_BAN' | 'UN-BAN_EVASION' | 'UN-UNDERBAN' {
   return command === 'UN-FULL_BAN' || command === 'UN-BAN_EVASION' || command === 'UN-UNDERBAN';
+}
+
+// Bans that only set a flag on the user's record (tickets, vendor bots, helper and contributor roles)
+function isFlagBan(command: ModAction): command is 'TICKET_BAN' | 'DISCORD_BOT_BAN' | 'HELPER_BAN' | 'CONTRIBUTOR_BAN' {
+  return command === 'TICKET_BAN' || command === 'DISCORD_BOT_BAN' || command === 'HELPER_BAN' || command === 'CONTRIBUTOR_BAN';
+}
+
+function isUnFlagBan(command: ModAction): command is 'UN-TICKET_BAN' | 'UN-DISCORD_BOT_BAN' | 'UN-HELPER_BAN' | 'UN-CONTRIBUTOR_BAN' {
+  return command === 'UN-TICKET_BAN' || command === 'UN-DISCORD_BOT_BAN' || command === 'UN-HELPER_BAN' || command === 'UN-CONTRIBUTOR_BAN';
 }
 
 function sendsMessageToUser(command: ModAction): command is 'WARNING' | 'FULL_BAN' | 'TICKET_BAN' | 'DISCORD_BOT_BAN' | 'BAN_EVASION' | 'UNDERBAN' | 'TIMEOUT' | 'UN-TIMEOUT' | 'KICK' {
@@ -331,8 +365,6 @@ function isKick(command: ModAction): command is 'KICK' { return command === 'KIC
 function isReport(command: ModAction): command is 'REPORT' { return command === 'REPORT'; }
 
 function isNote(command: ModAction): command is 'NOTE' { return command === 'NOTE'; }
-
-// function isLink(command: ModAction): command is 'LINK' { return command === 'LINK'; }
 
 function isInfo(command: ModAction): command is 'INFO' { return command === 'INFO'; }
 
@@ -408,18 +440,10 @@ export const modButtonBan = (discordId: string) => new ButtonBuilder()
   .setEmoji('🔨')
   .setStyle(ButtonStyle.Danger);
 
-// Quick-ban shortcuts: open the normal full-ban modal pre-filled (reason + 7-day purge, no
-// user message). The `~vendor`/`~bot` segment is read in modModal to drive the prefill, and
-// the prefilled reason ('Vendor'/'Bot') triggers the existing isVendorBotBan no-DM behavior.
-export const modButtonBanVendor = (discordId: string) => new ButtonBuilder()
-  .setCustomId(`moderate~FULL_BAN~${discordId}~vendor`)
-  .setLabel('Vendor')
-  .setEmoji('🪧')
-  .setStyle(ButtonStyle.Danger);
-
-export const modButtonBanBot = (discordId: string) => new ButtonBuilder()
-  .setCustomId(`moderate~FULL_BAN~${discordId}~bot`)
-  .setLabel('Bot')
+// The prefilled reason is what triggers isVendorBotBan, so no DM and no mod thread.
+export const modButtonBanVendorBot = (discordId: string) => new ButtonBuilder()
+  .setCustomId(`moderate~FULL_BAN~${discordId}~vendorbot`)
+  .setLabel('Vendor / Bot')
   .setEmoji('🤖')
   .setStyle(ButtonStyle.Danger);
 
@@ -447,197 +471,6 @@ export const modButtonRejectAppeal = (discordId: string) => new ButtonBuilder()
   .setEmoji('❌')
   .setStyle(ButtonStyle.Secondary);
 
-export async function tripSitTrustScore(
-  targetId: string,
-): Promise<{
-    trustScore: number;
-    tsReasoning: string;
-  }> {
-  // const startTime = Date.now();
-  let trustScore = 0;
-  let tsReasoning = '';
-  const targetPromise = discordClient.users.fetch(targetId);
-  const guildsPromise = discordClient.guilds.fetch();
-
-  const target = await targetPromise; // Await here since target is needed for the calculations below
-  // Calculate how like it is that this user is a trust.
-  // This is based off of factors like, how old is their account, do they have a profile picture, etc.
-  const diff = Math.abs(Date.now() - Date.parse(target.createdAt.toString()));
-  const years = Math.floor(diff / (1000 * 60 * 60 * 24 * 365));
-  const months = Math.floor(diff / (1000 * 60 * 60 * 24 * 30));
-  const weeks = Math.floor(diff / (1000 * 60 * 60 * 24 * 7));
-  const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-  const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-  const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-  const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-  if (years > 0) {
-    trustScore += 6;
-    tsReasoning += '+6 | Account was created at least a year ago\n';
-  } else if (years === 0 && months > 0) {
-    trustScore += 5;
-    tsReasoning += '+5 | Account was created months ago\n';
-  } else if (months === 0 && weeks > 0) {
-    trustScore += 4;
-    tsReasoning += '+4 | Account was created weeks ago\n';
-  } else if (weeks === 0 && days > 0) {
-    trustScore += 3;
-    tsReasoning += '+3 | Account was created days ago\n';
-  } else if (days === 0 && hours > 0) {
-    trustScore += 2;
-    tsReasoning += '+2 | Account was created hours ago\n';
-  } else if (hours === 0 && minutes > 0) {
-    trustScore += 1;
-    tsReasoning += '+1 | Account was created minutes ago\n';
-  } else if (minutes === 0 && seconds > 0) {
-    trustScore += 0;
-    tsReasoning += '+0 | Account was created seconds ago\n';
-  }
-
-  if (target.avatarURL()) {
-    trustScore += 1;
-    tsReasoning += '+1 | Account has a profile picture\n';
-  } else {
-    trustScore += 0;
-    tsReasoning += '+0 | Account does not have a profile picture\n';
-  }
-
-  // if (target.bannerURL() !== null) {
-  //   trustScore += 1;
-  //   tsReasoning += '+1 | Account has a banner\n';
-  // } else {
-  //   trustScore += 0;
-  //   tsReasoning += '+0 | Account does not have a banner\n';
-  // }
-
-  // Check how many guilds the member is in
-  // await discordClient.guilds.fetch();
-  // const targetInGuilds = await Promise.all(discordClient.guilds.cache.map(async guild => {
-  //   try {
-  //     await guild.members.fetch(target.id);
-  //     // log.debug(F, `User is in guild: ${guild.name}`);
-  //     return guild;
-  //   } catch (err: unknown) {
-  //     return null;
-  //   }
-  // }));
-
-  const [, targetInGuilds] = await Promise.all([
-    guildsPromise, // Await the fetched guilds
-    Promise.all(discordClient.guilds.cache.map(async guild => {
-      if (guild.members.cache.get(target.id)) {
-        return guild;
-      }
-      return null;
-    })),
-  ]);
-  const mutualGuilds = targetInGuilds.filter(item => item);
-
-  if (mutualGuilds.length > 0) {
-    trustScore += mutualGuilds.length;
-    tsReasoning += `+${mutualGuilds.length} | I currently share ${mutualGuilds.length} guilds with them\n`;
-  } else {
-    trustScore += 0;
-    tsReasoning += '+0 | Account is only in this guild, that i can tell\n';
-  }
-
-  await discordClient.guilds.fetch();
-  // const noPermissionGuilds = [] as Guild[];
-  const notFoundGuilds = [] as Guild[];
-  const errorGuilds = [] as Guild[];
-  // const bannedTest = await Promise.all(discordClient.guilds.cache.map(async guild => {
-  //   // log.debug(F, `Checking guild: ${guild.name}`);
-  //   const guildPerms = await checkGuildPermissions(guild, [
-  //     'BanMembers' as PermissionResolvable,
-  //   ]);
-
-  //   if (!guildPerms) {
-  //     // log.debug(F, `No permission to check guild: ${guild.name}`);
-  //     noPermissionGuilds.push(guild);
-  //     return null;
-  //   }
-
-  //   try {
-  //     return await guild.bans.fetch(target.id);
-  //     // log.debug(F, `User is banned in guild: ${guild.name}`);
-  //     // return guild.name;
-  //   } catch (err: unknown) {
-  //     if ((err as DiscordAPIError).code === 10026) {
-  //       // log.debug(F, `User is not banned in guild: ${guild.name}`);
-  //       notFoundGuilds.push(guild);
-  //       return null;
-  //     }
-  //     // log.debug(F, `Error checking guild: ${guild.name}`);
-  //     errorGuilds.push(guild);
-  //     return null;
-  //   }
-  // }));
-
-  // Separate promises for checking permissions and bans
-  const permissionsPromises = discordClient.guilds.cache.map(guild => checkGuildPermissions(guild, ['BanMembers' as PermissionResolvable]));
-  const bansPromises = discordClient.guilds.cache.map(async guild => {
-    try {
-      return guild.bans.cache.get(target.id);
-    } catch (err: unknown) {
-      if ((err as DiscordAPIError).code === 10026) {
-        notFoundGuilds.push(guild);
-        return null;
-      }
-      errorGuilds.push(guild);
-      return null;
-    }
-  });
-
-  const [permissionsResults, bannedTest] = await Promise.all([
-    Promise.all(permissionsPromises),
-    Promise.all(bansPromises),
-  ]);
-
-  // count how many 'banned' appear in the array
-  const bannedGuilds = bannedTest.filter(item => item) as GuildBan[];
-  // log.debug(F, `Banned Guilds: ${bannedGuilds.join(', ')}`);
-
-  // log.debug(F, `permissionsResults: ${permissionsResults}`);
-  // log.debug(F, `bannedTest: ${bannedTest}`);
-  const noPermissionGuilds = permissionsResults.filter(item => !item.hasPermission);
-
-  // count how many i didn't have permission to check
-  // log.debug(F, `No Permission Guilds: ${noPermissionGuilds.map(guild => guild.name).join(', ')}`);
-  // log.debug(F, `Not Found Guilds: ${notFoundGuilds.map(guild => guild.name).join(', ')}`);
-  // log.debug(F, `Error Guilds: ${errorGuilds.map(guild => guild.name).join(', ')}`);
-  const checkedGuildNumber = bannedTest.length - noPermissionGuilds.length;
-
-  if (bannedGuilds.length === 0) {
-    trustScore += 0;
-    tsReasoning += stripIndents`+0 | Not banned in ${checkedGuildNumber} other guilds that I can see.`;
-  } else {
-    trustScore -= (bannedGuilds.length * 5);
-    // eslint-disable-next-line max-len
-
-    const tsBanReasons = (await Promise.all(bannedGuilds.map(async banData => {
-      if (banData.partial) {
-        await banData.fetch();
-      }
-
-      let reasonStr = ': No reason found.';
-      if (banData.reason) {
-        reasonStr = `: ${banData.reason}`;
-      }
-
-      return `${banData.guild.name}${reasonStr}`;
-    }))).join('\n');
-
-    tsReasoning += stripIndents`-${(bannedGuilds.length * 5)} | Banned in least ${bannedGuilds.length} of the ${checkedGuildNumber} guilds I can check.
-    ${tsBanReasons}
-    `;
-  }
-
-  // log.debug(F, `[trust score] time: ${Date.now() - startTime}ms`);
-  return {
-    trustScore,
-    tsReasoning,
-  };
-}
-
 export async function userInfoEmbed(
   actor: GuildMember | null,
   target: GuildMember | User | string,
@@ -645,95 +478,34 @@ export async function userInfoEmbed(
   command: ModAction,
   showModInfo: boolean,
 ): Promise<EmbedBuilder> {
-  const actorName = actor ? (actor.displayName || actor.user.username) : 'null';
+  const actorName = actor ? (actor.displayName ?? actor.user.username) : 'null';
   let targetName: string;
 
   if (typeof target === 'string') {
     targetName = target;
   } else if (target instanceof GuildMember) {
-    targetName = target.displayName || target.user.username;
+    targetName = target.displayName ?? target.user.username;
   } else {
     targetName = target.username;
   }
 
   log.debug(F, `[userInfoEmbed] actor: ${actorName} | target: ${targetName} | targetData: ${JSON.stringify(targetData, null, 2)} | command: ${command}`);
-  // const startTime = Date.now();
-  const targetActionList = {
-    NOTE: [] as string[],
-    WARNING: [] as string[],
-    REPORT: [] as string[],
-    TIMEOUT: [] as string[],
-    KICK: [] as string[],
-    FULL_BAN: [] as string[],
-    UNDERBAN: [] as string[],
-    TICKET_BAN: [] as string[],
-    DISCORD_BOT_BAN: [] as string[],
-    HELPER_BAN: [] as string[],
-    CONTRIBUTOR_BAN: [] as string[],
-  };
-  // Populate targetActionList from the db
-
-  // const targetActionListRaw = await database.actions.get(targetData.id);
-  const targetActionListRaw = await db.user_actions.findMany({
-    where: {
-      user_id: targetData.id,
-    },
-  });
-
-  // log.debug(F, `targetActionListRaw: ${JSON.stringify(targetActionListRaw, null, 2)}`);
-
-  // for (const action of targetActionListRaw) {
-  targetActionListRaw.forEach(action => {
-    // log.debug(F, `action: ${JSON.stringify(action, null, 2)}`);
-    const actionString = `${time(action.created_at, 'R')}: ${action.internal_note ?? 'No note provided'}`;
-    targetActionList[action.type as keyof typeof targetActionList].push(actionString);
-  });
-
-  // log.debug(F, `targetActionList: ${JSON.stringify(targetActionList, null, 2)}`);
+  const targetActionCounts = showModInfo ? await modActionCounts(targetData.id) : {};
 
   log.debug(F, `Target: ${JSON.stringify(target, null, 2)}`);
 
-  // const targetDisplayName = (target as GuildMember).displayName ?? null;
-  // let targetUserName = null as string | null;
-  // if ((target as GuildMember).user) {
-  //   targetUserName = (target as GuildMember).user.username;
-  // }
-  // if ((target as User).username) {
-  //   targetUserName = (target as User).username;
-  // }
-
-  // log.debug(F, `targetDisplayName: ${targetDisplayName}`);
-
-  const targetId = (target as User | GuildMember).id ?? target;
-
-  // // Construct the author string that includes the display name and username if available
-  // let targetString = '';
-  // if (targetDisplayName) {
-  //   targetString += `${targetDisplayName} `;
-  // }
-  // if (targetUserName) {
-  //   targetString += `(${targetUserName}) `;
-  // }
-  // targetString += `(${targetId})`;
+  const targetId = typeof target === 'string' ? target : target.id;
 
   // log.debug(F, `targetString: ${targetString}`);
   // const tag = (target as GuildMember).user ? (target as GuildMember).user.tag : (target as User).tag;
-  let userAvatar = null;
+  // Members carry their avatar on `.user`; users that left the server are bare User objects.
+  let userAvatar: string | null = null;
   try {
-    if ((target as GuildMember).user) {
-      userAvatar = (target as GuildMember).user.displayAvatarURL();
-    }
-  } catch (err: unknown) {
-    try {
-      if ((target as User).displayAvatarURL()) {
-        userAvatar = (target as User).displayAvatarURL();
-      }
-    } catch (error: unknown) {
-      // Ignore
-    }
+    userAvatar = ((target as GuildMember).user ?? (target as User)).displayAvatarURL();
+  } catch {
+    // No avatar available
   }
 
-  // log.debug(F, `userAvatar: ${userAvatar}`);
   const modlogEmbed = new EmbedBuilder()
     .setFooter(null)
   // .setAuthor({ name: 'Report a user', iconURL: userAvatar })
@@ -762,6 +534,12 @@ export async function userInfoEmbed(
   // );
 
   const description = `Report <@${targetId}>`;
+  let threadLink = '';
+  if (showModInfo && targetData.mod_thread_id) {
+    threadLink = actor?.guild
+      ? `\n[View mod thread](https://discord.com/channels/${actor.guild.id}/${targetData.mod_thread_id})`
+      : `\n<#${targetData.mod_thread_id}>`;
+  }
   if (command === 'REPORT') {
     modlogEmbed.setDescription(`${description}
       
@@ -771,55 +549,36 @@ export async function userInfoEmbed(
       `);
   }
   if (showModInfo) {
-    // log.debug(F, `[] actor: ${actor}`);
-    // // If the actor is a moderator
-    // const guildData = await db.discord_guilds.upsert({
-    //   where: {
-    //     id: actor.guild.id,
-    //   },
-    //   create: {
-    //     id: actor.guild.id,
-    //   },
-    //   update: {
-    //   },
-    // });
-
-    // // If the actor is a moderator
-    // if (showModInfo && guildData.role_moderator && actor.roles.cache.has(guildData.role_moderator)) {
-    let infoString = stripIndents`
-        ${targetActionList.FULL_BAN.length > 0 ? `**Bans**\n${targetActionList.FULL_BAN.join('\n')}` : ''}
-        ${targetActionList.UNDERBAN.length > 0 ? `**Underbans**\n${targetActionList.UNDERBAN.join('\n')}` : ''}
-        ${targetActionList.KICK.length > 0 ? `**Kicks**\n${targetActionList.KICK.join('\n')}` : ''}
-        ${targetActionList.TIMEOUT.length > 0 ? `**Timeouts**\n${targetActionList.TIMEOUT.join('\n')}` : ''}
-        ${targetActionList.WARNING.length > 0 ? `**Warns**\n${targetActionList.WARNING.join('\n')}` : ''}
-        ${targetActionList.REPORT.length > 0 ? `**Reports**\n${targetActionList.REPORT.join('\n')}` : ''}
-        ${targetActionList.NOTE.length > 0 ? `**Notes**\n${targetActionList.NOTE.join('\n')}` : ''}
-        `;
-    if (infoString.length === 0) {
-      infoString = 'Squeaky clean!';
+    const infoString = Object.values(targetActionCounts).some(count => count > 0)
+      ? 'Use the history menu below to view individual moderation actions.'
+      : 'Squeaky clean!';
+    if ((targetActionCounts.NOTE ?? 0) > 0) {
+      modlogEmbed.addFields({ name: '# of Notes', value: `${(targetActionCounts.NOTE ?? 0)}`, inline: true });
     }
-    if (targetActionList.NOTE.length > 0) {
-      modlogEmbed.addFields({ name: '# of Notes', value: `${targetActionList.NOTE.length}`, inline: true });
+    if ((targetActionCounts.WARNING ?? 0) > 0) {
+      modlogEmbed.addFields({ name: '# of Warns', value: `${(targetActionCounts.WARNING ?? 0)}`, inline: true });
     }
-    if (targetActionList.WARNING.length > 0) {
-      modlogEmbed.addFields({ name: '# of Warns', value: `${targetActionList.WARNING.length}`, inline: true });
+    if ((targetActionCounts.REPORT ?? 0) > 0) {
+      modlogEmbed.addFields({ name: '# of Reports', value: `${(targetActionCounts.REPORT ?? 0)}`, inline: true });
     }
-    if (targetActionList.REPORT.length > 0) {
-      modlogEmbed.addFields({ name: '# of Reports', value: `${targetActionList.REPORT.length}`, inline: true });
+    if ((targetActionCounts.TIMEOUT ?? 0) > 0) {
+      modlogEmbed.addFields({ name: '# of Timeouts', value: `${(targetActionCounts.TIMEOUT ?? 0)}`, inline: true });
     }
-    if (targetActionList.TIMEOUT.length > 0) {
-      modlogEmbed.addFields({ name: '# of Timeouts', value: `${targetActionList.TIMEOUT.length}`, inline: true });
+    if ((targetActionCounts.KICK ?? 0) > 0) {
+      modlogEmbed.addFields({ name: '# of Kicks', value: `${(targetActionCounts.KICK ?? 0)}`, inline: true });
     }
-    if (targetActionList.KICK.length > 0) {
-      modlogEmbed.addFields({ name: '# of Kicks', value: `${targetActionList.KICK.length}`, inline: true });
+    if ((targetActionCounts.FULL_BAN ?? 0) > 0) {
+      modlogEmbed.addFields({ name: '# of Bans', value: `${(targetActionCounts.FULL_BAN ?? 0)}`, inline: true });
     }
-    if (targetActionList.FULL_BAN.length > 0) {
-      modlogEmbed.addFields({ name: '# of Bans', value: `${targetActionList.FULL_BAN.length}`, inline: true });
+    if ((targetActionCounts.UNDERBAN ?? 0) > 0) {
+      modlogEmbed.addFields({ name: '# of Underbans', value: `${(targetActionCounts.UNDERBAN ?? 0)}`, inline: true });
     }
-    if (targetActionList.UNDERBAN.length > 0) {
-      modlogEmbed.addFields({ name: '# of Underbans', value: `${targetActionList.UNDERBAN.length}`, inline: true });
+    if ((targetActionCounts.ACKN_REPORT ?? 0) > 0) {
+      modlogEmbed.addFields({
+        name: '# of Report Acknowledgements', value: `${targetActionCounts.ACKN_REPORT}`, inline: true,
+      });
     }
-    modlogEmbed.setDescription(`${description}`);
+    modlogEmbed.setDescription(`${description}${threadLink}`);
     // modlogEmbed.setDescription(`${description}
 
     //   **TripSit TrustScore: ${trustScore.trustScore}**
@@ -827,18 +586,19 @@ export async function userInfoEmbed(
     if (isInfo(command)) {
       log.debug(F, 'Generating trust score');
       const trustScore = await tripSitTrustScore(targetId);
-      modlogEmbed.setDescription(`${description}
+      const reasoning = trustScore.tsReasoning.length > 3000
+        ? `${trustScore.tsReasoning.slice(0, 2999)}…`
+        : trustScore.tsReasoning;
+      modlogEmbed.setDescription(`${description}${threadLink}
 
       ${infoString}
       
       **TripSit TrustScore: ${trustScore.trustScore}**
-      \`\`\`${trustScore.tsReasoning}\`\`\`
+      \`\`\`${reasoning}\`\`\`
       `);
     }
   }
 
-  // log.debug(F, `[userInfoEmbed] time: ${Date.now() - startTime}ms`);
-  // log.debug(F, `modlogEmbed: ${JSON.stringify(modlogEmbed, null, 2)}`);
   return modlogEmbed;
 }
 
@@ -851,14 +611,14 @@ export async function modResponse(
   command: ModAction,
   showModButtons: boolean,
   appealData? : AppealData | null,
+  fallbackActor?: GuildMember | null,
+  fallbackTarget?: GuildMember | User | null,
 ):Promise<BaseMessageOptions> {
   const startTime = Date.now();
   const actionRow = new ActionRowBuilder<ButtonBuilder>();
   if (interaction && (!interaction.guild || !interaction.member)) {
     return {
-      embeds: [embedTemplate()
-        .setColor(Colors.Red)
-        .setTitle('This command can only be used in a guild!')],
+      embeds: [errorEmbed().setTitle(GUILD_ONLY_TEXT)],
     };
   }
 
@@ -879,7 +639,6 @@ export async function modResponse(
     } else {
       targetString = interaction.options.getString('target', true);
     }
-    // log.debug(F, `Target string: ${targetString}`);
     const targets = await getDiscordMember(interaction, targetString);
     if (targets.length > 1) {
       log.debug(F, `Found multiple targets: ${targets}`);
@@ -901,19 +660,15 @@ export async function modResponse(
         let targetObj = userId as TargetObject;
         try {
           targetObj = await actor.guild.members.fetch(userId);
-        } catch (err) {
+        } catch {
           try {
             targetObj = await discordClient.users.fetch(userId);
-          } catch (error) {
+          } catch {
             // Ignore
           }
         }
 
-        const targetData = await db.users.upsert({
-          where: { discord_id: userId },
-          create: { discord_id: userId },
-          update: {},
-        });
+        const targetData = await getOrCreateUser(userId);
         let banVerb = 'ban';
         if (showModButtons) {
           actionRow.addComponents(
@@ -923,15 +678,16 @@ export async function modResponse(
           let userBan = {} as GuildBan;
           try {
             if (appealData) {
-              const guild = await discordClient.guilds.fetch(process.env.DISCORD_GUILD_ID);
+              const guild = await discordClient.guilds.fetch(requireGuildId());
               userBan = await guild.bans.fetch(appealData.discordId);
             } else if (interaction.guild) {
               userBan = await interaction.guild.bans.fetch(userId);
             } else {
+              /* v8 ignore next -- button/slash interactions are guild-only here; kept as a type guard */
               throw new Error('Interaction is missing a valid guild.');
             }
-          } catch (err: unknown) {
-            // log.debug(F, `Error fetching ban: ${err}`);
+          } catch {
+            // The guild could not be resolved; fall through to the checks below.
           }
           if (userBan.guild) {
             actionRow.addComponents(
@@ -994,17 +750,14 @@ export async function modResponse(
       };
     }
 
-    // log.debug(F, `Assigning target from string: ${targets}`);
     [target] = targets;
   }
 
-  if (interaction && (interaction.isUserContextMenuCommand() && (interaction.targetMember || interaction.targetUser))) {
-    // log.debug(F, `User context target member: ${interaction.targetMember}`);
-    target = interaction.targetMember ? interaction.targetMember as GuildMember : interaction.targetUser as User;
+  if (interaction?.isUserContextMenuCommand() && (interaction.targetMember || interaction.targetUser)) {
+    target = (interaction.targetMember as GuildMember | null) ?? interaction.targetUser;
     actor = interaction.member as GuildMember;
-  } else if (interaction && interaction.isMessageContextMenuCommand() && interaction.targetMessage) {
-    // log.debug(F, `Message context target message member: ${interaction.targetMessage.member}`);
-    target = interaction.targetMessage.member ? interaction.targetMessage.member as GuildMember : interaction.targetMessage.author as User;
+  } else if (interaction?.isMessageContextMenuCommand() && interaction.targetMessage) {
+    target = interaction.targetMessage.member ?? interaction.targetMessage.author;
     actor = interaction.member as GuildMember;
   }
 
@@ -1016,39 +769,28 @@ export async function modResponse(
     actor = await discordClient.users.fetch(appealData.discordId);
   }
 
+  // No interaction, no appeal, no idea who's involved. The caller has to tell us.
+  if (!interaction && !appealData && fallbackActor && fallbackTarget) {
+    actor = fallbackActor;
+    target = fallbackTarget;
+  }
+
   if (!actor) {
     throw new Error('Action must be either a ban appeal or a genuine moderation action with a valid actor!');
   }
 
-  const targetData = await db.users.upsert({
-    where: {
-      discord_id: target.id,
-    },
-    create: {
-      discord_id: target.id,
-    },
-    update: {
-    },
-  });
+  const targetData = await getOrCreateUser(target.id);
 
   // Get the guild
   // For ban appeals there will be no interaction, hence fetching our guild after the || operator.
   if (!process.env.DISCORD_GUILD_ID) {
     throw new Error('DISCORD_GUILD_ID environment variable is not set');
   }
-  const guild = interaction?.guild || await discordClient.guilds.fetch(process.env.DISCORD_GUILD_ID);
+  const guild = interaction?.guild ?? await discordClient.guilds.fetch(requireGuildId());
   if (!guild) {
     throw new Error('Failed to fetch guild');
   }
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: guild.id,
-    },
-    create: {
-      id: guild.id,
-    },
-    update: {},
-  });
+  const guildData = await getOrCreateGuild(guild.id);
 
   // Determine if the actor is a mod
   const actorIsMod = actor instanceof GuildMember
@@ -1060,8 +802,6 @@ export async function modResponse(
     timeoutTime = target.communicationDisabledUntilTimestamp;
   }
 
-  // Second row of mod buttons — the primary row maxes out at 5 components.
-  const quickBanRow = new ActionRowBuilder<ButtonBuilder>();
   if (showModButtons) {
     if (isInfo(command) || isReport(command)) {
       actionRow.addComponents(
@@ -1069,11 +809,7 @@ export async function modResponse(
         modButtonWarn(target.id),
         modButtonTimeout(target.id),
         modButtonBan(target.id),
-        modButtonInfo(target.id),
-      );
-      quickBanRow.addComponents(
-        modButtonBanVendor(target.id),
-        modButtonBanBot(target.id),
+        modButtonBanVendorBot(target.id),
       );
     } else if (isTimeout(command) || (timeoutTime && timeoutTime > Date.now())) {
       actionRow.addComponents(
@@ -1106,7 +842,7 @@ export async function modResponse(
   const actorForEmbed = actor instanceof GuildMember ? actor : null;
   const modlogEmbed = await userInfoEmbed(actorForEmbed, target, targetData, 'REPORT', showModButtons);
 
-  if (interaction && interaction.isMessageContextMenuCommand() && interaction.targetMessage) {
+  if (interaction?.isMessageContextMenuCommand() && interaction.targetMessage) {
     const messageContent = interaction.targetMessage.content;
     const truncatedContent = messageContent.length > 900
       ? `${messageContent.slice(0, 900)}...`
@@ -1122,17 +858,15 @@ export async function modResponse(
 
   log.debug(F, `[modResponse] time: ${Date.now() - startTime}ms`);
 
-  const components = quickBanRow.components.length > 0
-    ? [actionRow, quickBanRow]
-    : [actionRow];
+  const components: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [actionRow];
 
   if (showModButtons && !actorIsMod && isReport(command)) {
-    const actionRowTwo = new ActionRowBuilder<ButtonBuilder>();
-    actionRowTwo.addComponents(modButtonAcknowledgeReport(target.id, actor.id));
-    return {
-      embeds: [modlogEmbed],
-      components: [...components, actionRowTwo],
-    };
+    components.push(new ActionRowBuilder<ButtonBuilder>()
+      .addComponents(modButtonAcknowledgeReport(target.id, actor.id)));
+  }
+
+  if (showModButtons) {
+    components.push(...modHistoryRows(target.id, await modActionCounts(targetData.id)));
   }
 
   return {
@@ -1141,24 +875,19 @@ export async function modResponse(
   };
 }
 
+function embedHasMessageField(embed: EmbedBuilder): boolean {
+  return (embed.data.fields ?? []).some(field => field.name === 'Message');
+}
+
 export async function linkThread(
   discordId: string,
   threadId: string,
   override: boolean | null,
 ): Promise<string | null> {
   // Get the targetData from the db
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: discordId,
-    },
-    create: {
-      discord_id: discordId,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(discordId);
 
   if (userData.mod_thread_id === null || override) {
-    // log.debug(F, `targetData.mod_thread_id is null, updating it`);
     await db.users.update({
       where: {
         id: userData.id,
@@ -1169,8 +898,16 @@ export async function linkThread(
     });
     return null;
   }
-  // log.debug(F, `targetData.mod_thread_id is not null, not updating it`);
   return userData.mod_thread_id;
+}
+
+export interface ModThreadDetails {
+  internalNote: string;
+  description: string;
+  extraMessage: string;
+  duration: string;
+  appealData?: AppealData | null;
+  dmDelivered?: boolean | null;
 }
 
 export async function messageModThread(
@@ -1182,32 +919,22 @@ export async function messageModThread(
   actor: GuildMember,
   target: string | GuildMember | User,
   command: ModAction,
-  internalNote: string,
-  description: string,
-  extraMessage: string,
-  duration: string,
-  appealData?: AppealData | null,
-  dmDelivered?: boolean | null,
+  details: ModThreadDetails,
 ): Promise<ThreadChannel | null> {
-  const actorName = actor.displayName || actor.user.username;
+  const {
+    internalNote, description, extraMessage, duration, appealData, dmDelivered,
+  } = details;
+  const actorName = actor.displayName ?? actor.user.username;
   const startTime = Date.now();
-  const targetId = (target as User | GuildMember).id ?? target;
+  const targetId = typeof target === 'string' ? target : target.id;
   const targetName = (target as GuildMember).displayName ?? (target as User).username ?? target;
   log.debug(F, `[messageModThread] actor: ${actorName} | target: ${targetName} | command: ${command} | internalNote: ${internalNote} | description: ${description} | extraMessage: ${extraMessage} | duration: ${duration}`);
 
-  const targetData = await db.users.upsert({
-    where: { discord_id: targetId },
-    create: { discord_id: targetId },
-    update: { },
-  });
+  const targetData = await getOrCreateUser(targetId);
 
   log.debug(F, `targetData: ${JSON.stringify(targetData, null, 2)}`);
 
-  const guildData = await db.discord_guilds.upsert({
-    where: { id: actor.guild.id },
-    create: { id: actor.guild.id },
-    update: { },
-  });
+  const guildData = await getOrCreateGuild(actor.guild.id);
 
   log.debug(F, `guildData: ${JSON.stringify(guildData, null, 2)}`);
 
@@ -1228,25 +955,25 @@ export async function messageModThread(
     anonSummary = anonSummary.replace('was', 'has');
   }
 
-  // log.debug(F, `summary: ${summary}`);
-
   // Note whether the DM we sent actually reached the user (DMs from unknown sources are often blocked).
   // dmDelivered is undefined/null when no DM was attempted, so we only surface a line when one was.
+  const dmStatus = dmDelivered ? '✅ Yes' : '❌ No, the user likely has DMs disabled or has blocked the bot';
   const deliveryNote = (dmDelivered === true || dmDelivered === false)
-    ? `\n**DM delivered to user:** ${dmDelivered ? '✅ Yes' : '❌ No — the user likely has DMs disabled or has blocked the bot'}`
+    ? `\n**DM delivered to user:** ${dmStatus}`
     : '';
 
   log.debug(F, '[messageModThread] generating user info');
   const modlogEmbed = await userInfoEmbed(actor, target, targetData, command, true);
 
+  let messageField: APIEmbedField | undefined;
   try {
     const modEmbedObj = (interaction as ButtonInteraction).message.embeds[0].toJSON();
-    const messageField = (modEmbedObj.fields as APIEmbedField[]).find(field => field.name === 'Message');
-    if (messageField) {
-      modlogEmbed.addFields(messageField);
-    }
-  } catch (err) {
-    // log.debug(F, `No message field found: ${err}`);
+    messageField = (modEmbedObj.fields as APIEmbedField[]).find(field => field.name === 'Message');
+  } catch {
+    // The embed has no readable 'Message' field.
+  }
+  if (messageField) {
+    modlogEmbed.addFields(messageField);
   }
 
   log.debug(F, 'Sending message to mod log');
@@ -1285,16 +1012,12 @@ export async function messageModThread(
   if (!isVendorBotBan) {
     const guild = await discordClient.guilds.fetch(guildData.id);
     if (targetData.mod_thread_id) {
-      // log.debug(F, `Mod thread id exists: ${targetData.mod_thread_id}`);
       try {
         modThread = await guild.channels.fetch(targetData.mod_thread_id) as ThreadChannel | null;
-        // log.debug(F, 'Mod thread exists');
-      } catch (err) {
-        // log.debug(F, 'Mod thread does not exist');
+      } catch {
+        // The mod thread may have been deleted; continue without it.
       }
     }
-
-    // log.debug(F, `Mod thread: ${JSON.stringify(modThread, null, 2)}`);
 
     let newModThread = false;
     if (!modThread) {
@@ -1303,6 +1026,7 @@ export async function messageModThread(
       // Create a new thread in the mod channel
       // log.debug(F, 'creating mod thread');
       if (guildData.channel_moderators === null) {
+        /* v8 ignore next -- guilds without a moderator channel are rejected earlier; type guard only */
         throw new Error('Moderator room id is null');
       }
       const modChan = await discordClient.channels.fetch(guildData.channel_moderators) as TextChannel;
@@ -1338,9 +1062,15 @@ export async function messageModThread(
       **Note sent to user:** ${(description !== '' && description !== null) ? description : noMessageSent}${deliveryNote}
       ${command === 'NOTE' && !newModThread ? '' : roleModerator}
       `;
+      const threadResponse = await modResponse(interaction, command, true, appealData, actor, typeof target === 'string' ? null : target);
+      // Without the Message field the thread's Warn/Mute/Ban modals open empty.
+      const threadEmbed = threadResponse.embeds?.[0] as EmbedBuilder | undefined;
+      if (messageField && threadEmbed && !embedHasMessageField(threadEmbed)) {
+        threadEmbed.addFields(messageField);
+      }
       await modThread.send({
         content: modThreadMessage,
-        ...await modResponse(interaction, command, true, appealData),
+        ...threadResponse,
       });
     } else {
       const modResponseData = await modResponse(interaction, command, true, appealData);
@@ -1352,7 +1082,7 @@ export async function messageModThread(
         ${command === 'NOTE' && !newModThread ? '' : roleModerator}`.trim(),
         embeds: [
           appealEmbed,
-          ...(modResponseData.embeds || []),
+          ...(modResponseData.embeds ?? []),
         ],
         components: modResponseData.components,
       });
@@ -1371,24 +1101,21 @@ export async function messageModThread(
 
 async function messageUser(
   target: User,
-  guild: Guild,
   command: ModAction,
   messageToUser: string,
   addButtons?: boolean,
 ): Promise<boolean> {
-  // log.debug(F, `Message user: ${target.username}`);
   const startTime = Date.now();
   const embed = embedTemplate()
     .setColor(embedVariables[command as keyof typeof embedVariables].embedColor)
     .setTitle(embedVariables[command as keyof typeof embedVariables].embedTitle)
     .setDescription(messageToUser);
 
-  let message = {} as Message;
   try {
     if (addButtons) {
-      message = await target.send({ embeds: [embed], components: [warnButtons] });
+      await target.send({ embeds: [embed], components: [warnButtons] });
     } else {
-      message = await target.send({ embeds: [embed] });
+      await target.send({ embeds: [embed] });
     }
   } catch (error) {
     // The user most likely has DMs disabled / blocked the bot, so the message never reached them.
@@ -1396,110 +1123,267 @@ async function messageUser(
     return false;
   }
 
-  const messageFilter = (mi: MessageComponentInteraction) => mi.user.id === target.id;
-  const collector = message.createMessageComponentCollector({ filter: messageFilter, time: 0 });
-
-  collector.on('collect', async (mi: MessageComponentInteraction) => {
-    if (mi.customId.startsWith('acknowledgeButton')) {
-      // remove the components from the message
-      await mi.update({ components: [] });
-      mi.user.send('Thanks for understanding! We appreciate your cooperation and will consider this in the future!');
-    } else if (mi.customId.startsWith('refusalButton')) {
-      // remove the components from the message
-      await mi.update({ components: [] });
-      mi.user.send(stripIndents`Thanks for admitting this, you\'ve been removed from the guild. You can rejoin if you ever decide to cooperate.`);
-      await guild.members.kick(target, 'Refused to acknowledge timeout');
-    }
-  });
+  // buttonClick owns these buttons
   log.debug(F, `[messageUser] time: ${Date.now() - startTime}ms`);
   return true;
+}
+
+/** Their mod thread. */
+async function getModThread(userData: users): Promise<ThreadChannel | null> {
+  if (!userData.mod_thread_id) return null;
+  try {
+    return await discordClient.channels.fetch(userData.mod_thread_id) as ThreadChannel;
+  } catch {
+    log.info(F, 'Failed to fetch mod thread. It was likely deleted.');
+    return null;
+  }
+}
+
+function buttonRowsOf(message: Message): APIActionRowComponent<APIButtonComponentWithCustomId>[] {
+  return message.components.map(row => row.toJSON()) as APIActionRowComponent<APIButtonComponentWithCustomId>[];
+}
+
+const pendingWarningResponses = new Set<string>();
+
+async function claimWarningResponse(interaction: ButtonInteraction): Promise<boolean> {
+  if (interaction.deferred || interaction.replied) return false;
+  try {
+    await interaction.deferUpdate();
+  } catch (error) {
+    log.debug(F, `Failed to defer warning response: ${error}`);
+    return false;
+  }
+
+  const messageId = interaction.message.id;
+  if (pendingWarningResponses.has(messageId)) return false;
+  pendingWarningResponses.add(messageId);
+  try {
+    const message = await interaction.message.fetch(true);
+    const hasWarningButtons = buttonRowsOf(message).some(row => row.components.some(component => (
+      component.custom_id === 'acknowledgeButton' || component.custom_id === 'refusalButton'
+    )));
+    if (!hasWarningButtons) return false;
+
+    // Persist the claim before notifications or moderation; stale clicks must not repeat either.
+    await interaction.editReply({ components: [] });
+    return true;
+  } catch (error) {
+    log.debug(F, `Failed to claim warning response: ${error}`);
+    return false;
+  } finally {
+    pendingWarningResponses.delete(messageId);
+  }
 }
 
 export async function acknowledgeButton(
   interaction:ButtonInteraction,
 ) {
-  const targetData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {
-    },
-  });
-  let targetChan: TextChannel | null = null;
-  try {
-    targetChan = targetData.mod_thread_id ? await discordClient.channels.fetch(targetData.mod_thread_id as Snowflake) as TextChannel : null;
-  } catch (error) {
-    log.info(F, 'Failed to fetch mod thread. It was likely deleted.');
-  }
-  if (targetChan) {
-    await targetChan.send({
+  if (!(await claimWarningResponse(interaction))) return;
+  const targetData = await getOrCreateUser(interaction.user.id);
+
+  const modThread = await getModThread(targetData);
+  if (modThread) {
+    await modThread.send({
       embeds: [embedTemplate()
         .setColor(Colors.Green)
-        .setDescription(`${interaction.user.username} has acknowledged their warning.`)],
+        .setDescription(`✅ ${interaction.user} (${interaction.user.username}) has **acknowledged** their warning.`)],
     });
   }
-  // remove the components from the message
+
+  // Buttons out, receipt in.
   try {
-    await interaction.update({ components: [] });
-  } catch (err) {
+    await interaction.editReply({
+      components: [],
+      embeds: [
+        ...interaction.message.embeds,
+        embedTemplate()
+          .setColor(Colors.Green)
+          .setTitle('✅ Warning acknowledged')
+          .setDescription('Thanks for understanding! We appreciate your cooperation and will consider this in the future!'),
+      ],
+    });
+  } catch {
     log.debug(F, 'Failed to remove warning components for moderation acknowledgement');
   }
 }
 
+/** "Nah, I do what I want!" Splendid. Fills in the timeout form for them and runs it. */
 export async function refusalButton(
   interaction:ButtonInteraction,
 ) {
-  const targetData = await db.users.upsert({
+  if (!(await claimWarningResponse(interaction))) return;
+  const targetData = await getOrCreateUser(interaction.user.id);
+
+  // DMs don't come with a guild attached, so go by whoever warned them last.
+  const lastWarning = await db.user_actions.findFirst({
     where: {
-      discord_id: interaction.user.id,
+      user_id: targetData.id,
+      type: 'WARNING',
     },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {
+    orderBy: {
+      created_at: 'desc',
     },
   });
 
-  let targetChan: TextChannel | null = null;
+  let guild = null as Guild | null;
   try {
-    targetChan = targetData.mod_thread_id ? await discordClient.channels.fetch(targetData.mod_thread_id as Snowflake) as TextChannel : null;
-  } catch (error) {
-    log.info(F, 'Failed to fetch mod thread. It was likely deleted.');
+    guild = await discordClient.guilds.fetch((lastWarning?.guild_id ?? env.DISCORD_GUILD_ID) as Snowflake);
+  } catch (err) {
+    log.error(F, `Failed to fetch the guild for a rejected warning: ${err}`);
   }
-  if (targetChan) {
-    await targetChan.send({
-      embeds: [embedTemplate()
-        .setColor(Colors.Red)
-        .setDescription(`${interaction.user.username} has refused their warning and was kicked.`)],
+
+  let targetMember = null as GuildMember | null;
+  if (guild) {
+    try {
+      targetMember = await guild.members.fetch(interaction.user.id);
+    } catch {
+      log.debug(F, `${interaction.user.username} rejected a warning but is no longer in ${guild.name}`);
+    }
+  }
+
+  const { extended, addedMs, totalMs } = planRejectionTimeout(targetMember?.communicationDisabledUntilTimestamp ?? null);
+  const timeoutEnds = new Date(Date.now() + totalMs);
+  const humanDuration = msToHuman(extended ? addedMs : totalMs);
+  const willTimeout = !!targetMember;
+
+  const readTheTerms = 'Please use that time to read the [TripSit Terms](https://wiki.tripsit.me/wiki/Terms_of_Service). If you still don\'t want to follow them once it expires, you\'re welcome to leave.';
+
+  // The 'description' field.
+  let noteToUser = stripIndents`
+    You rejected the warning you were given, so you've been timed out for ${humanDuration}. It will expire ${time(timeoutEnds, 'R')}.
+
+    ${readTheTerms}
+  `;
+  if (extended) {
+    noteToUser = stripIndents`
+      You rejected the warning you were given, so your existing timeout has been extended by ${humanDuration}. It will now expire ${time(timeoutEnds, 'R')}.
+
+      ${readTheTerms}
+    `;
+  } else if (!targetMember) {
+    noteToUser = 'You rejected the warning you were given, and the team has been told.';
+  }
+
+  // Answer the DM first, in case everything below falls over.
+  let dmDelivered = false;
+  try {
+    await interaction.editReply({
+      components: [],
+      embeds: [
+        ...interaction.message.embeds,
+        embedTemplate()
+          .setColor(willTimeout ? embedVariables.TIMEOUT.embedColor : Colors.Red)
+          .setTitle(willTimeout
+            ? `${embedVariables.TIMEOUT.emoji} ${embedVariables.TIMEOUT.embedTitle}`
+            : '❌ Warning rejected')
+          .setDescription(noteToUser),
+      ],
     });
-    await targetChan.guild.members.kick(interaction.user, 'Refused to acknowledge warning');
+    dmDelivered = true;
+  } catch (err) {
+    log.debug(F, `Failed to update the warning message after a refusal: ${err}`);
   }
-  // remove the components from the message
-  await interaction.update({ components: [] });
+
+  const timeoutAction = extended ? 'extending their timeout by' : 'timing them out for';
+  const rejectionEmbed = errorEmbed(willTimeout
+    ? `❌ ${interaction.user} (${interaction.user.username}) has **rejected** their warning, so I'm ${timeoutAction} ${humanDuration}.`
+    : `❌ ${interaction.user} (${interaction.user.username}) has **rejected** their warning.`);
+
+  const existingModThread = await getModThread(targetData);
+  if (existingModThread) {
+    await existingModThread.send({ embeds: [rejectionEmbed] });
+  }
+
+  if (!willTimeout) {
+    // Nothing to action, but mods still need to know why.
+    const reason = `⚠️ I couldn't time ${interaction.user} out: they're no longer in ${guild ? guild.name : 'the guild'}.`;
+    if (existingModThread) {
+      await existingModThread.send({
+        embeds: [errorEmbed(reason)],
+      });
+    }
+    return;
+  }
+
+  const timeoutTarget = targetMember as GuildMember;
+  const timeoutGuild = guild as Guild;
+
+  try {
+    await timeoutTarget.timeout(totalMs, warningRejectionNote);
+  } catch (err) {
+    log.error(F, `Failed to time out ${interaction.user.username} after they rejected a warning: ${err}`);
+    if (existingModThread) {
+      await existingModThread.send({
+        embeds: [errorEmbed(`⚠️ I couldn't time ${timeoutTarget} out, someone will need to do it manually.`)],
+      });
+    }
+    return;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+  const botMember = await timeoutGuild.members.fetch(discordClient.user!.id);
+  const botData = await getOrCreateUser(botMember.id);
+
+  await db.user_actions.create({
+    data: {
+      user_id: targetData.id,
+      target_discord_id: targetData.discord_id,
+      guild_id: timeoutGuild.id,
+      type: 'TIMEOUT' as user_action_type,
+      description: noteToUser,
+      internal_note: warningRejectionNote,
+      expires_at: timeoutEnds,
+      created_by: botData.id,
+    },
+  });
+
+  // The full treatment: mod log, thread, un-timeout button, new icon.
+  const modThread = await messageModThread(
+    null,
+    botMember,
+    timeoutTarget,
+    'TIMEOUT',
+    {
+      internalNote: warningRejectionNote,
+      description: noteToUser,
+      extraMessage: '',
+      duration: `\n**Timeout Duration:** ${msToHuman(totalMs)}\n**Timeout Ends:** ${time(timeoutEnds, 'R')}`,
+      appealData: null,
+      dmDelivered,
+    },
+  );
+
+  // No thread existed earlier, so the rejection notice had nowhere to land.
+  if (!existingModThread && modThread) {
+    await modThread.send({ embeds: [rejectionEmbed] });
+  }
+}
+
+function isAcknowledgeRow(row: APIActionRowComponent<APIButtonComponentWithCustomId>): boolean {
+  return row.components.some(component => component.custom_id?.includes('~ACKN_REPORT~'));
+}
+
+function hasAcknowledgeButton(message: Message): boolean {
+  return buttonRowsOf(message).some(isAcknowledgeRow);
+}
+
+async function removeAcknowledgeRow(message: Message): Promise<void> {
+  const rows = buttonRowsOf(message).filter(row => !isAcknowledgeRow(row));
+  await message.edit({ components: rows }).catch(err => {
+    log.debug(F, `[removeAcknowledgeRow] could not edit message: ${err}`);
+  });
 }
 
 export async function acknowledgeReportButton(
   buttonInt: ButtonInteraction,
-) {
-  if (!buttonInt.guild) return;
+): Promise<boolean> {
+  if (!buttonInt.guild) return false;
   const [, , targetId, reporterId]: [string, ModAction, Snowflake, Snowflake] = buttonInt.customId.split('~') as [string, ModAction, Snowflake, Snowflake];
 
   // Fetch db data for the person who was reported
-  const reporteeData = await db.users.upsert({
-    where: {
-      discord_id: targetId,
-    },
-    create: {
-      discord_id: targetId,
-    },
-    update: {
-    },
-  });
+  const reporteeData = await getOrCreateUser(targetId);
 
-  let modActorMember = null as null | GuildMember;
+  let modActorMember: GuildMember;
   let targetChan: TextChannel | null = null;
   let reporteeMember: GuildMember | null = null;
   let reporteeUser: User | null = null;
@@ -1508,19 +1392,19 @@ export async function acknowledgeReportButton(
   try {
     // Fetch the mod thread
     if (reporteeData.mod_thread_id) {
-      targetChan = await discordClient.channels.fetch(reporteeData.mod_thread_id as Snowflake) as TextChannel;
+      targetChan = await discordClient.channels.fetch(reporteeData.mod_thread_id) as TextChannel;
     }
 
     if (!targetChan) {
       log.info(F, 'Failed to fetch mod thread. It was likely deleted.');
-      return;
+      return false;
     }
 
     try {
       modActorMember = await buttonInt.guild.members.fetch(buttonInt.user.id);
-    } catch (err) {
+    } catch {
       log.info(F, 'Failed to fetch mod actor. They are likely no longer in the server.');
-      return;
+      return false;
     }
 
     // Fetch the reportee member or user
@@ -1549,12 +1433,13 @@ export async function acknowledgeReportButton(
           .setColor(Colors.DarkOrange)
           .setDescription('The original reporter of this user has left the server.')],
       });
+      await removeAcknowledgeRow(buttonInt.message);
       log.info(F, 'Could not determine the reporter user.');
-      return;
+      return false;
     }
   } catch (error) {
     log.info(F, `An unexpected error occurred: ${error}`);
-    return;
+    return false;
   }
 
   if (!reporteeMember && !reporteeUser) {
@@ -1563,40 +1448,60 @@ export async function acknowledgeReportButton(
         .setColor(Colors.DarkOrange)
         .setDescription('The user this mod thread is for has deleted their Discord account.')],
     });
-    return;
+    await removeAcknowledgeRow(buttonInt.message);
+    return false;
   }
 
-  // Determine reportee name
-  // Determine reportee name
-  let reporteeName = reporteeMember?.displayName ?? reporteeUser?.username ?? 'Unknown User';
+  const reporteeName = reporteeMember?.displayName ?? reporteeUser?.username ?? 'Unknown User';
 
-  // If reporteeUser and reporteeMember are not found, try fetching the mod thread name
-  if (!reporteeMember && !reporteeUser && reporteeData.mod_thread_id) {
-    try {
-      const modThread = await buttonInt.guild.channels.fetch(reporteeData.mod_thread_id) as TextChannel;
-      if (modThread) {
-        reporteeName = modThread.name; // Use the thread name as the reportee's name
-      }
-    } catch (err) {
-      log.info(F, `Failed to fetch mod thread channel name: ${err}`);
-      log.error(F, `Failed to fetch reporteeMember, user, and modthread name. ${err}`);
-    }
-  }
+  let guildData: Awaited<ReturnType<typeof getOrCreateGuild>>;
 
   // Send a DM to the user who triggered the report
   try {
     await reporterUser.send(stripIndents`
       Thank you for your report. Users that break our server rules disrupt the server for everyone, and your reports help us identify them.
 
-      While we can't provide specific details about the specific actions taken, your recent report has been acknowledged and action taken. Your reports make TripSit a friendlier place for everyone.
+      While we can't provide specific details about the specific actions taken, your recent report has been acknowledged. Your reports make TripSit a friendlier place for everyone.
 
       If you come across more bad behavior, we hope you'll continue to assist the Tripsit community by reporting it to us.
 
       This was for your report on ${reporteeName}, submitted on <t:${Math.floor(buttonInt.message.createdTimestamp / 1000)}:F>.
 
+      You're receiving this one-time message only because you submitted this report. We won't message you again about it.
+
       Regards,
       Team TripSit
     `);
+
+    guildData = await getOrCreateGuild(buttonInt.guild.id);
+    const actorData = await getOrCreateUser(buttonInt.user.id);
+    await db.user_actions.create({
+      data: {
+        user_id: reporteeData.id,
+        target_discord_id: targetId,
+        guild_id: buttonInt.guild.id,
+        type: 'ACKN_REPORT',
+        created_by: actorData.id,
+        internal_note: 'Report acknowledged.',
+      },
+    });
+  } catch (error) {
+    log.error(F, `Failed to acknowledge report for ${targetId}: ${error}`);
+    // Discord answers 50007 when the reporter has direct messages turned off or has blocked the bot, which is
+    // something the mods can act on, unlike an unexplained error
+    const cannotDm = (error as { code?: number }).code === RESTJSONErrorCodes.CannotSendMessagesToThisUser;
+    const reason = cannotDm
+      ? `${reporterUser} has direct messages turned off (or blocked the bot), so the thank-you message could not be sent and the acknowledgement was not recorded.`
+      : 'there was an error.';
+    await targetChan.send({
+      embeds: [errorEmbed(`${buttonInt.user.username} tried to acknowledge ${reporteeData.username}'s report, but ${reason}`)],
+    });
+    return false;
+  }
+
+  // Once persisted, a failed notification must not report the acknowledgement as unsuccessful.
+  try {
+    await removeAcknowledgeRow(buttonInt.message);
 
     const successEmbed = embedTemplate()
       .setColor(Colors.Green)
@@ -1608,17 +1513,6 @@ export async function acknowledgeReportButton(
       embeds: [successEmbed],
     });
 
-    const guildData = await db.discord_guilds.upsert({
-      where: {
-        id: buttonInt.guild.id,
-      },
-      create: {
-        id: buttonInt.guild.id,
-      },
-      update: {
-      },
-    });
-
     if (guildData.channel_mod_log) {
       const modLog = await buttonInt.guild.channels.fetch(guildData.channel_mod_log) as TextChannel;
       successEmbed.setDescription(
@@ -1627,22 +1521,19 @@ export async function acknowledgeReportButton(
       await modLog.send({
         embeds: [successEmbed],
       });
-      return;
+      return true;
     }
 
     log.info(F, 'Failed to send report acknowledgement to mod log. No mod log channel set.');
+    return true;
   } catch (error) {
-    log.error(F, `Failed to send DM to ${buttonInt.user.username}: ${error}`);
-    await targetChan.send({
-      embeds: [embedTemplate()
-        .setColor(Colors.Red)
-        .setDescription(`${buttonInt.user.username} tried to acknowledged ${reporteeData.username}'s report, but there was an error.`)],
-    });
+    log.error(F, `Report acknowledgement was recorded but its notification failed: ${error}`);
+    return true;
   }
 }
 
 async function wasActionedRecently(actionType: string, targetDiscordId: Snowflake): Promise<boolean> {
-  if (actionType === 'APPROVE_APPEAL' || actionType === 'DENY_APPEAL') {
+  if (actionType === 'APPEAL_ACCEPT' || actionType === 'APPEAL_REJECT') {
     return false;
   }
   const oneMinuteAgo = new Date(Date.now() - 300 * 1000);
@@ -1660,8 +1551,8 @@ async function wasActionedRecently(actionType: string, targetDiscordId: Snowflak
 
 async function onActionedRecently(
   buttonInt: ButtonInteraction,
-  modalInt: ModalSubmitInteraction,
-) {
+  performAction: () => Promise<unknown>,
+): Promise<boolean> {
   const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId('proceedButton')
@@ -1675,47 +1566,48 @@ async function onActionedRecently(
 
   const replyMessage = await buttonInt.followUp({
     content: stripIndents`This action has already been taken by another moderator in the last 5 minutes. Would you like to proceed anyways?
-    
+
     NOTE: These buttons will only remain functional for 1 minute.`,
     components: [actionRow],
     ephemeral: true,
   });
 
-  // Filter only for ButtonInteraction
-  const filter = (i: ButtonInteraction | AnySelectMenuInteraction) => i.isButton() && i.user.id === buttonInt.user.id;
-  const collector = replyMessage.createMessageComponentCollector({ filter, time: 60000 });
+  const filter = (i: ButtonInteraction | AnySelectMenuInteraction) => i.isButton()
+    && i.user.id === buttonInt.user.id && ['proceedButton', 'nahButton'].includes(i.customId);
+  try {
+    const choice = await replyMessage.awaitMessageComponent({ filter, componentType: ComponentType.Button, time: 60000 });
+    if (choice.customId === 'proceedButton') {
+      await choice.update({ content: 'Proceeding with the action...', components: [] });
+      await performAction();
+    } else {
+      await choice.update({ content: 'Action cancelled.', components: [] });
+    }
+    return true;
+  } catch (error) {
+    log.error(F, `Conflict confirmation could not be completed: ${error}`);
+    await replyMessage.edit({ content: failedConflictMessage, components: [] }).catch(err => {
+      log.debug(F, `Could not clear conflict confirmation controls: ${err}`);
+    });
+    return false;
+  }
+}
 
-  return new Promise(resolve => {
-    collector.on('collect', async (i: ButtonInteraction) => {
-      try {
-        // Don't call deferUpdate() if you plan to use update()
-        if (i.customId === 'proceedButton') {
-          await i.update({ content: 'Proceeding with the action...', components: [] });
-          // eslint-disable-next-line @typescript-eslint/no-use-before-define
-          await moderate(buttonInt, modalInt, true);
-          resolve('proceeded');
-        } else if (i.customId === 'nahButton') {
-          await i.update({ content: 'Action cancelled.', components: [] });
-          resolve('cancelled');
-        }
-      } catch (error) {
-        log.error(F, `Error updating message: ${error}`);
-      }
-    });
-    /*
-    collector.on('end', async collected => {
-      if (collected.size === 0) {
-        try {
-          // For timeouts, try to edit the original reply
-          // await buttonInt.editReply({ content: 'No response received. Action cancelled.', components: [] });
-        } catch (error) {
-          log.error(F, `Error updating actioned recently message: ${error}`);
-        }
-        resolve('timeout');
-      }
-    });
-    */
-  });
+/** Runs a Discord moderation call and returns why it failed, or null when it worked (or failed with `okCode`). */
+async function attemptDiscordAction(action: () => Promise<unknown>, okCode?: number): Promise<string | null> {
+  try {
+    await action();
+    return null;
+  } catch (err) {
+    if (okCode !== undefined && err instanceof DiscordAPIError && err.code === okCode) return null;
+    log.error(F, `Error: ${err}`);
+    return err instanceof Error ? err.message : 'unknown error';
+  }
+}
+
+/** The moderator-facing reply when Discord refused the action, so nothing is recorded as done. */
+function actionFailed(targetName: string, reason: string, dmDelivered: boolean | null): InteractionReplyOptions {
+  const dmNote = dmDelivered ? ' The user had already been sent your message.' : '';
+  return { content: `Discord refused the action on ${targetName} (${reason}), so nothing was recorded.${dmNote}` };
 }
 
 export async function moderate(
@@ -1723,7 +1615,8 @@ export async function moderate(
   modalInt: ModalSubmitInteraction,
   ignoreRecentActions: boolean = false,
 ): Promise<InteractionReplyOptions> {
-  if (!buttonInt.guild) return { content: 'This command can only be used in a guild!' };
+  if (!buttonInt.guild) return { content: GUILD_ONLY_TEXT };
+  const { guild } = buttonInt;
   const actor = buttonInt.member as GuildMember;
 
   const [, command, targetId]: [string, ModAction, Snowflake] = buttonInt.customId.split('~') as [string, ModAction, Snowflake];
@@ -1732,9 +1625,9 @@ export async function moderate(
     && !isNote(command)
     && !isReport(command)
     && !ignoreRecentActions && await wasActionedRecently(command, targetId)) {
-    await onActionedRecently(buttonInt, modalInt);
+    const completed = await onActionedRecently(buttonInt, async () => moderate(buttonInt, modalInt, true));
     return {
-      content: 'This action was cancelled due to another taken recently. Proceed or cancel below.',
+      content: completed ? completedConflictMessage : failedConflictMessage,
       components: [],
     }; // Ensure the function returns something
   }
@@ -1745,10 +1638,10 @@ export async function moderate(
   let targetUser = null as null | User;
   try {
     targetMember = await actor.guild.members.fetch(targetId);
-  } catch (err) {
+  } catch {
     try {
       targetUser = await discordClient.users.fetch(targetId);
-    } catch (error) {
+    } catch {
       // Ignore
     }
   }
@@ -1768,6 +1661,7 @@ export async function moderate(
     description = modalInt.fields.getTextInputValue('description');
   }
   let internalNote = modalInt.fields.getTextInputValue('internalNote');
+  ({ internalNote, description } = applyBanReason(selectedBanReason(modalInt), internalNote, description));
 
   // Check if this is a vendor/bot ban (none of these should DM the user)
   const isVendorBotBan = isFullBan(command)
@@ -1787,7 +1681,7 @@ export async function moderate(
       internalNote = stripIndents`
       ${internalNote}`;
     }
-  } catch (err) {
+  } catch {
     // Ignore
   }
 
@@ -1797,7 +1691,6 @@ export async function moderate(
   let durationStr = '';
   let modDurationStr = ''; // For moderator-facing messages
   if (isTimeout(command)) {
-    // log.debug(F, 'Parsing timeout duration');
     let durationVal = modalInt.fields.getTextInputValue('duration');
 
     if (durationVal === '') {
@@ -1830,7 +1723,6 @@ export async function moderate(
     const durationVal = modalInt.fields.getTextInputValue('ban_duration');
 
     if (durationVal !== '') {
-      // durationVal = await makeValid(durationVal);
       let tempBanDuration = parseInt(durationVal, 10);
 
       if (Number.isNaN(tempBanDuration)) {
@@ -1844,9 +1736,6 @@ export async function moderate(
       }
 
       tempBanDuration = await parseDuration(durationVal);
-      if (tempBanDuration && tempBanDuration < 0) {
-        return { content: 'Ban duration must be at least 1 second!' };
-      }
 
       durationStr = `${time(new Date(Date.now() + tempBanDuration), 'R')}`;
       const currentTime = new Date();
@@ -1856,7 +1745,7 @@ export async function moderate(
 
   // Display all properties we're going to use
   log.info(F, `[moderate]
-  actor: ${actor.displayName || actor.user.username}
+  actor: ${actor.displayName ?? actor.user.username}
   command: ${command}
   targetId: ${targetId}
   internalNote: ${internalNote}
@@ -1866,21 +1755,9 @@ export async function moderate(
   `);
 
   // Get the actor and target data from the db
-  const actorData = await db.users.upsert({
-    where: { discord_id: actor.id },
-    create: { discord_id: actor.id },
-    update: {},
-  });
-  const targetData = await db.users.upsert({
-    where: { discord_id: targetId },
-    create: { discord_id: targetId },
-    update: {},
-  });
-  const guildData = await db.discord_guilds.upsert({
-    where: { id: actor.guild.id },
-    create: { id: actor.guild.id },
-    update: {},
-  });
+  const actorData = await getOrCreateUser(actor.id);
+  const targetData = await getOrCreateUser(targetId);
+  const guildData = await getOrCreateGuild(actor.guild.id);
 
   // log.debug(F, `TargetData: ${JSON.stringify(targetData, null, 2)}`);
   // If this is a Warn, ban, timeout or kick, send a message to the user
@@ -1892,81 +1769,85 @@ export async function moderate(
     expiration = `Your ban will be automatically lifted ${durationStr}`;
   } else if (durationStr && isTimeout(command)) {
     expiration = `It will expire in ${durationStr}`;
-  } else {
-    expiration = '';
   }
 
   // null = no DM was attempted, true = DM delivered, false = DM failed (user has DMs off / blocked the bot)
   let dmDelivered: boolean | null = null;
-  if (sendsMessageToUser(command)
-    && !isVendorBotBan
-    && (description !== '' && description !== null)
-    && (targetMember || targetUser)) {
-    log.debug(F, `[moderate] Sending message to ${targetName}`);
-    const openingMessage = isUnTimeout(command)
-      ? `Good news! You've been ${embedVariables[command as keyof typeof embedVariables].pastVerb} by Team TripSit.`
-      : `I regret to inform you that you've been ${embedVariables[command as keyof typeof embedVariables].pastVerb} by Team TripSit.`;
+  const sendUserMessage = async (): Promise<void> => {
+    if (sendsMessageToUser(command)
+      && !isVendorBotBan
+      && (description !== '' && description !== null)
+      && (targetMember || targetUser)) {
+      log.debug(F, `[moderate] Sending message to ${targetName}`);
+      const openingMessage = isUnTimeout(command)
+        ? `Good news! You've been ${embedVariables[command as keyof typeof embedVariables].pastVerb} by Team TripSit.`
+        : `I regret to inform you that you've been ${embedVariables[command as keyof typeof embedVariables].pastVerb} by Team TripSit.`;
 
-    let body = stripIndents`${openingMessage}
+      let body = stripIndents`${openingMessage}
 
-        ${expiration}
-      > ${description}
+          ${expiration}
+        > ${description}
 
-      **Do not message a moderator to talk about this or argue about the rules in public channels!**
-    `;
+        **Do not message a moderator to talk about this or argue about the rules in public channels!**
+      `;
 
-    const appealString = '\nYou can appeal this ban at https://tripsit.me/appeal. Evasion bans are permanent, and underban bans are permanent until you turn 18.'; // eslint-disable-line max-len
-    const evasionString = '\nEvasion bans are permanent, you can appeal the ban on your main account by creating an appeal at https://tripsit.me/appeal, but evading will extend the ban'; // eslint-disable-line max-len
+      const appealString = '\nYou can appeal this ban at https://tripsit.me/appeal. Evasion bans are permanent, and underban bans are permanent until you turn 18.'; // eslint-disable-line @stylistic/max-len
+      const evasionString = '\nEvasion bans are permanent, you can appeal the ban on your main account by creating an appeal at https://tripsit.me/appeal, but evading will extend the ban'; // eslint-disable-line @stylistic/max-len
 
-    // if (guildData.channel_helpdesk) {
-    //   // const channel = await discordClient.channels.fetch(guildData.channel_helpdesk);
-    //   // const discussString = `\nYou can discuss this with the mods in ${channel}.`; // eslint-disable-line max-len
-    //   // const timeoutDiscussString = `\nYou can discuss this with the mods in ${channel} once the timeout expires.`; // eslint-disable-line max-len
-    // }
-
-    if (isBan(command)) {
-      body = stripIndents`${body}\n\n${appealString}`;
-      if (isBanEvasion(command)) {
-        body = stripIndents`${body}\n\n${evasionString}`;
+      if (isBan(command)) {
+        body = stripIndents`${body}\n\n${appealString}`;
+        if (isBanEvasion(command)) {
+          body = stripIndents`${body}\n\n${evasionString}`;
+        }
+        if (isFullBan(command)) {
+          // The message history is only extra evidence: if it can't be collected, the ban and the DM still go ahead
+          try {
+            const response = await last(
+              targetUser ?? targetMember?.user as User,
+              guild,
+            );
+            const extraMessage = `${targetName}'s last ${response.messageCount} (out of ${response.totalMessages}) messages before being banned :\n${response.messageList}`; // eslint-disable-line @stylistic/max-len
+            body = stripIndents`${body}\n\n${extraMessage}`;
+          } catch (err) {
+            log.error(F, `Could not collect the message history for the ban message: ${err}`);
+          }
+        }
       }
-      if (isFullBan(command)) {
-        const response = await last(
-          targetUser ?? targetMember?.user as User,
-          buttonInt.guild,
-        );
-        const extraMessage = `${targetName}'s last ${response.messageCount} (out of ${response.totalMessages}) messages before being banned :\n${response.messageList}`; // eslint-disable-line max-len
-        body = stripIndents`${body}\n\n${extraMessage}`;
+
+      if (isDiscussable(command) && guildData.channel_helpdesk) {
+        const channel = await discordClient.channels.fetch(guildData.channel_helpdesk);
+        const discussString = `\nYou can discuss this with the mods in ${channel}.`; // eslint-disable-line @stylistic/max-len
+        body = stripIndents`${body}\n\n${discussString}`;
       }
-    }
 
-    if (isDiscussable(command) && guildData.channel_helpdesk) {
-      const channel = await discordClient.channels.fetch(guildData.channel_helpdesk);
-      const discussString = `\nYou can discuss this with the mods in ${channel}.`; // eslint-disable-line max-len
-      body = stripIndents`${body}\n\n${discussString}`;
-    }
+      if (isTimeout(command) && guildData.channel_helpdesk) {
+        const channel = await discordClient.channels.fetch(guildData.channel_helpdesk);
+        const timeoutDiscussString = `\nYou can discuss this with the mods in ${channel} once the timeout expires.`; // eslint-disable-line @stylistic/max-len
+        body = stripIndents`${body}\n\n${timeoutDiscussString}`;
+      }
 
-    if (isTimeout(command) && guildData.channel_helpdesk) {
-      const channel = await discordClient.channels.fetch(guildData.channel_helpdesk);
-      const timeoutDiscussString = `\nYou can discuss this with the mods in ${channel} once the timeout expires.`; // eslint-disable-line max-len
-      body = stripIndents`${body}\n\n${timeoutDiscussString}`;
-    }
+      if (isRepeatable(command)) {
+        body = stripIndents`${body}\n\nPlease review the [TripSit Terms](https://wiki.tripsit.me/wiki/Terms_of_Service) so this doesn't happen again!\n`;
+      }
 
-    if (isRepeatable(command)) {
-      body = stripIndents`${body}\n\nPlease review the [TripSit Terms](https://wiki.tripsit.me/wiki/Terms_of_Service) so this doesn't happen again!\n`;
-    }
+      if (isKick(command)) {
+        body = stripIndents`${body}\n\nIf you feel you can follow the rules you can rejoin here: https://discord.gg/tripsit`;
+      }
 
-    if (isKick(command)) {
-      body = stripIndents`${body}\n\nIf you feel you can follow the rules you can rejoin here: https://discord.gg/tripsit`;
+      log.debug(F, `Sending message to ${targetName}`);
+      dmDelivered = await messageUser(
+        targetUser ?? targetMember?.user as User,
+        command,
+        body,
+        isTimeout(command) || isWarning(command),
+      );
     }
-
-    log.debug(F, `Sending message to ${targetName}`);
-    dmDelivered = await messageUser(
-      targetUser ?? targetMember?.user as User,
-      buttonInt.guild,
-      command,
-      body,
-      isTimeout(command) || isWarning(command),
-    );
+  };
+  // Bans and kicks end the user's access, so they are messaged first. Every other action is only announced once
+  // Discord has accepted it, so the user is never told about something that did not happen.
+  const messageBeforeAction = isBan(command) || isFlagBan(command) || isKick(command);
+  if (messageBeforeAction) {
+    await sendUserMessage();
   }
 
   if (command === 'FULL_BAN') {
@@ -1991,7 +1872,7 @@ export async function moderate(
 
   log.debug(F, `[moderate] performing actions for ${targetName}`);
   let extraMessage = '';
-  if (isBan(command)) {
+  if (isBan(command) || isFlagBan(command)) {
     if (isFullBan(command) || isUnderban(command) || isBanEvasion(command)) {
       targetData.removed_at = new Date();
 
@@ -2004,7 +1885,6 @@ export async function moderate(
           deleteMessageValue += 'd';
         }
 
-        // deleteMessageValue = await makeValid(deleteMessageValue);
         deleteDuration = parseInt(deleteMessageValue, 10);
 
         if (Number.isNaN(deleteDuration)) {
@@ -2018,32 +1898,28 @@ export async function moderate(
         }
 
         deleteDuration = await parseDuration(deleteMessageValue);
-        if (deleteDuration && deleteDuration < 0) {
-          return { content: 'Delete duration must be at least 1 second!' };
-        }
       }
 
       try {
         if (deleteDuration > 0 && targetMember) {
-        // log.debug(F, `I am deleting ${deleteMessageValue} days of messages!`);
           const response = await last(targetMember.user, buttonInt.guild);
           extraMessage = `${targetName}'s last ${response.messageCount} (out of ${response.totalMessages}) messages before being banned :\n${response.messageList}`;
         }
         log.debug(F, `Days to delete: ${deleteMessageValue}`);
       } catch (err) {
         log.error(F, `Error: ${err}`);
+        extraMessage = `Could not collect ${targetName}'s message history before the ban.`;
       }
       log.info(F, `target: ${targetId} | deleteMessageValue: ${deleteMessageValue} | internalNote: ${internalNote ?? noReason}`);
 
-      try {
-        log.info(F, `Message delete duration in milliseconds: ${deleteDuration}`);
-        targetObj = await buttonInt.guild.bans.create(targetId, { deleteMessageSeconds: deleteDuration / 1000, reason: internalNote ?? noReason });
-        // Set ban duration if present
-        if (banEndTime !== null) {
-          actionData.expires_at = banEndTime;
-        }
-      } catch (err) {
-        log.error(F, `Error: ${err}`);
+      log.info(F, `Message delete duration in milliseconds: ${deleteDuration}`);
+      const banError = await attemptDiscordAction(async () => {
+        targetObj = await guild.bans.create(targetId, { deleteMessageSeconds: deleteDuration / 1000, reason: internalNote ?? noReason });
+      });
+      if (banError) return actionFailed(targetName, banError, dmDelivered);
+      // Set ban duration if present
+      if (banEndTime !== null) {
+        actionData.expires_at = banEndTime;
       }
     } else if (isTicketBan(command)) {
       targetData.ticket_ban = true;
@@ -2054,15 +1930,14 @@ export async function moderate(
     } else if (isContributorBan(command)) {
       targetData.contributor_role_ban = true;
     }
-  } else if (isUnBan(command)) {
+  } else if (isUnBan(command) || isUnFlagBan(command)) {
     if (isUnFullBan(command) || isUnUnderban(command) || isUnBanEvasion(command)) {
       targetData.removed_at = null;
-      try {
-        await buttonInt.guild.bans.fetch();
-        await buttonInt.guild.bans.remove(targetId, internalNote ?? noReason);
-      } catch (err) {
-        log.error(F, `Error: ${err}`);
-      }
+      // Unknown Ban means they are already unbanned, which is the outcome we want
+      const unbanError = await attemptDiscordAction(async () => {
+        await guild.bans.remove(targetId, internalNote ?? noReason);
+      }, RESTJSONErrorCodes.UnknownBan);
+      if (unbanError) return actionFailed(targetName, unbanError, dmDelivered);
     } else if (isUnTicketBan(command)) {
       targetData.ticket_ban = false;
     } else if (isUnDiscordBotBan(command)) {
@@ -2095,11 +1970,11 @@ export async function moderate(
   } else if (isTimeout(command)) {
     if (targetMember) {
       actionData.expires_at = new Date(Date.now() + (actionDuration as number));
-      try {
-        await targetMember.timeout(actionDuration, internalNote ?? noReason);
-      } catch (err) {
-        log.error(F, `Error: ${err}`);
-      }
+      const member = targetMember;
+      const timeoutError = await attemptDiscordAction(async () => {
+        await member.timeout(actionDuration, internalNote ?? noReason);
+      });
+      if (timeoutError) return actionFailed(targetName, timeoutError, dmDelivered);
     } else {
       return { content: 'User is not in the guild!' };
     }
@@ -2123,26 +1998,29 @@ export async function moderate(
       actionData.repealed_at = new Date();
       actionData.repealed_by = actorData.id;
 
-      try {
-        await targetMember.timeout(null, internalNote ?? noReason);
-        // log.debug(F, `I untimeout ${target.displayName} because\n '${internalNote}'!`);
-      } catch (err) {
-        log.error(F, `Error: ${err}`);
-      }
+      const member = targetMember;
+      const untimeoutError = await attemptDiscordAction(async () => {
+        await member.timeout(null, internalNote ?? noReason);
+      });
+      if (untimeoutError) return actionFailed(targetName, untimeoutError, dmDelivered);
     } else {
       return { content: 'User is not in the guild!' };
     }
   } else if (isKick(command)) {
     if (targetMember) {
       actionData.type = 'KICK' as user_action_type;
-      try {
-        await targetMember.kick();
-      } catch (err) {
-        log.error(F, `Error: ${err}`);
-      }
+      const member = targetMember;
+      const kickError = await attemptDiscordAction(async () => {
+        await member.kick();
+      });
+      if (kickError) return actionFailed(targetName, kickError, dmDelivered);
     } else {
       return { content: 'User is not in the guild!' };
     }
+  }
+
+  if (!messageBeforeAction) {
+    await sendUserMessage();
   }
 
   // This needs to happen before creating the modlog embed
@@ -2170,12 +2048,14 @@ export async function moderate(
     actor,
     targetObj,
     command,
-    internalNote,
-    description,
-    extraMessage,
-    modDurationStr || durationStr,
-    null,
-    dmDelivered,
+    {
+      internalNote,
+      description,
+      extraMessage,
+      duration: modDurationStr || durationStr,
+      appealData: null,
+      dmDelivered,
+    },
   );
 
   const anonSummary = `${targetName} was ${embedVariables[command as keyof typeof embedVariables].pastVerb}${modDurationStr || durationStr}!`;
@@ -2188,11 +2068,10 @@ export async function moderate(
     const newActionFiled = actionField?.value.concat(`
     
     ${buttonInt.user.toString()} muted this user:
-    > ${modalInt.fields.getTextInputValue('internalNote')}
+    > ${internalNote}
     
     Message sent to user:
-    > ${modalInt.fields.getTextInputValue('description')}`);
-    // log.debug(F, `newActionFiled: ${newActionFiled}`);
+    > ${description}`);
 
     // Replace the action field with the new one
     embed.fields?.splice(embed.fields?.findIndex(field => field.name === 'Actions'), 1, {
@@ -2205,10 +2084,10 @@ export async function moderate(
       {
         name: 'Actions',
         value: stripIndents`${buttonInt.user.toString()} muted this user:
-      > ${modalInt.fields.getTextInputValue('internalNote')}
+      > ${internalNote}
   
       Message sent to user:
-      > ${!isNote(command) && !isReport(command) ? modalInt.fields.getTextInputValue('description') : ''}`,
+      > ${!isNote(command) && !isReport(command) ? description : ''}`,
         inline: true,
       },
     );
@@ -2247,54 +2126,60 @@ export async function modModal(
 
   try {
     target = (await interaction.guild.members.fetch(userId)).displayName;
-  } catch (err) {
+  } catch {
     try {
       target = (await discordClient.users.fetch(userId)).username;
-    } catch (error) {
+    } catch {
       // Ignore
     }
   }
 
   if (isReportAcknowledgement(command)) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    await acknowledgeReportButton(interaction);
-    await interaction.editReply({
-      embeds: [embedTemplate()
-        .setColor(Colors.Green)
-        .setDescription(`You have acknowledged the report on ${target}.`)],
-    });
+    const acknowledge = async () => {
+      if (!hasAcknowledgeButton(interaction.message)) {
+        await interaction.editReply({
+          embeds: [embedTemplate()
+            .setColor(Colors.DarkOrange)
+            .setDescription('This report has already been acknowledged.')],
+        });
+        return;
+      }
+      const success = await acknowledgeReportButton(interaction);
+      await interaction.editReply({
+        embeds: [success
+          ? embedTemplate().setColor(Colors.Green).setDescription(`You have acknowledged the report on ${target}.`)
+          : errorEmbed('The report acknowledgement could not be completed.')],
+      });
+    };
+    if (!hasAcknowledgeButton(interaction.message)) {
+      await acknowledge();
+      return;
+    }
+    if (await wasActionedRecently(command, userId)) {
+      const completed = await onActionedRecently(interaction, acknowledge);
+      await interaction.editReply({
+        content: completed ? completedConflictMessage : failedConflictMessage,
+        embeds: [],
+        components: [],
+      });
+    } else {
+      await acknowledge();
+    }
     return;
   }
 
   if (isInfo(command)) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const targetData = await db.users.upsert({
-      where: {
-        discord_id: userId,
-      },
-      create: {
-        discord_id: userId,
-      },
-      update: {},
-    });
-
-    // const guildData = await db.discord_guilds.upsert({
-    //   where: {
-    //     id: interaction.guild.id,
-    //   },
-    //   create: {
-    //     id: interaction.guild.id,
-    //   },
-    //   update: {},
-    // });
+    const targetData = await getOrCreateUser(userId);
 
     let targetObj = userId as TargetObject;
     try {
       targetObj = await interaction.guild.members.fetch(userId);
-    } catch (err) {
+    } catch {
       try {
         targetObj = await discordClient.users.fetch(userId);
-      } catch (error) {
+      } catch {
         // Ignore
       }
     }
@@ -2304,6 +2189,7 @@ export async function modModal(
 
     await interaction.editReply({
       embeds: [modlogEmbed],
+      components: modHistoryRows(userId, await modActionCounts(targetData.id)),
     });
     return;
   }
@@ -2336,14 +2222,14 @@ export async function modModal(
           `;
       }
     }
-  } catch (err) {
-    // log.error(F, `Error: ${err}`);
+  } catch {
+    // The embed has no readable 'Message' field.
   }
 
   try {
     const messageField = (embed.fields as APIEmbedField[]).find(field => field.name === 'Message') as APIEmbedField;
     const messageContent = messageField.value;
-    const urlMatch = messageContent.match(/- (https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+)$/);
+    const urlMatch = /- (https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+)$/.exec(messageContent);
     const extractedUrl = urlMatch ? urlMatch[1] : null;
     const messageWithoutUrl = extractedUrl
       ? messageContent.replace(/\n- https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+$/, '')
@@ -2358,14 +2244,13 @@ export async function modModal(
       
       The offending message
       ${messageWithoutUrl.substring(0, 830)} \n> ${extractedUrl}`;
-  } catch (err) {
-    // log.error(F, `Error: ${err}`);
+  } catch {
+    // The offending message could not be extracted; omit it.
   }
 
-  // Quick vendor/bot ban shortcut: prefill the reason + a 1-day message purge and leave the
-  // user-facing message blank. The 'Vendor'/'Bot' reason triggers isVendorBotBan (no DM).
-  if (isFullBan(command) && (variant === 'vendor' || variant === 'bot')) {
-    modalInternal = variant === 'vendor' ? 'Vendor' : 'Suspected bot';
+  // 'vendor'/'bot' are legacy variants, still live on already-posted embeds.
+  if (isFullBan(command) && ['vendorbot', 'vendor', 'bot'].includes(variant)) {
+    modalInternal = 'Suspected vendor / bot';
     modalDescription = '';
     modalDays = '1 day';
   }
@@ -2394,8 +2279,6 @@ export async function modModal(
   else if (command === 'APPEAL_ACCEPT') verb = 'approving the appeal for';
   else if (command === 'APPEAL_REJECT') verb = 'rejecting the appeal for';
 
-  // log.debug(F, `Verb: ${verb}`);
-
   const modalInputComponent = new TextInputBuilder()
     .setStyle(TextInputStyle.Paragraph)
     .setPlaceholder('Tell moderators why you\'re doing this')
@@ -2404,62 +2287,60 @@ export async function modModal(
     .setRequired(true)
     .setCustomId('internalNote');
 
-  try {
-    // Ensure the label text is within the limit
-    const label = `Why are you ${verb} ${target}?`;
-    const truncatedLabelText = label.length > 45 ? `${label.substring(0, 41)}...?` : label;
+  // Ensure the label text is within the limit
+  const label = `Why are you ${verb} ${target}?`;
+  const modalLabel = label.length > 45 ? `${label.substring(0, 41)}...?` : label;
 
-    modalInputComponent.setLabel(truncatedLabelText);
-  } catch (err) {
-    log.error(F, `Error: ${err}`);
-    log.error(F, `Verb: ${verb}, Target: ${target}`);
-  }
-
-  // log.debug(F, `Verb: ${verb}`);
   const modal = new ModalBuilder()
     .setCustomId(`modModal~${command}~${interaction.id}`)
     .setTitle(`${interaction.guild.name} member ${command.toLowerCase()}`)
-    .addComponents(new ActionRowBuilder<TextInputBuilder>()
-      .addComponents(modalInputComponent));
+    .addLabelComponents(new LabelBuilder().setLabel(modalLabel).setTextInputComponent(modalInputComponent));
 
   // All commands except INFO, NOTE, REPORT, and APPEALS can have a public reason sent to the user
   if (!isNote(command) && !isReport(command) && !isInfo(command) && !isAcceptBanAppeal(command) && !isRejectBanAppeal(command)) {
-    modal.addComponents(new ActionRowBuilder<TextInputBuilder>()
-      .addComponents(new TextInputBuilder()
-        .setLabel('What should we tell the user?')
-        .setStyle(TextInputStyle.Paragraph)
-        .setPlaceholder('Tell the user why you\'re doing this')
-        .setValue(modalDescription)
-        .setMaxLength(1000)
-        .setRequired(command === 'WARNING')
-        .setCustomId('description')));
+    modal.addLabelComponents(new LabelBuilder().setLabel('What should we tell the user?').setTextInputComponent(new TextInputBuilder()
+
+      .setStyle(TextInputStyle.Paragraph)
+      .setPlaceholder('Tell the user why you\'re doing this')
+      .setValue(modalDescription)
+      .setMaxLength(1000)
+      .setRequired(command === 'WARNING')
+      .setCustomId('description')));
   }
+  // Warnings, timeouts and bans can name the rule that was broken, which fills in the message to the user
+  if (isWarning(command) || isTimeout(command) || isFullBan(command)) {
+    modal.addLabelComponents(new LabelBuilder().setLabel('Rule broken (optional)').setStringSelectMenuComponent(
+      new StringSelectMenuBuilder()
+        .setCustomId(BAN_REASON_SELECT_ID)
+        .setPlaceholder('Pick a rule to fill in the message')
+        .setRequired(false)
+        .addOptions(BAN_REASONS.map(reason => ({ label: reason.label, value: reason.value }))),
+    ));
+  }
+
   // Only timeout and full ban can have a duration, but they're different, so separate.
   if (isTimeout(command)) {
-    modal.addComponents(new ActionRowBuilder<TextInputBuilder>()
-      .addComponents(new TextInputBuilder()
-        .setLabel('Timeout for how long?')
-        .setStyle(TextInputStyle.Short)
-        .setPlaceholder('7 days or 1 week, etc. (Max 7 days, Default 7 days)')
-        .setRequired(false)
-        .setCustomId('duration')));
+    modal.addLabelComponents(new LabelBuilder().setLabel('Timeout for how long?').setTextInputComponent(new TextInputBuilder()
+
+      .setStyle(TextInputStyle.Short)
+      .setPlaceholder('7 days or 1 week, etc. (Max 7 days, Default 7 days)')
+      .setRequired(false)
+      .setCustomId('duration')));
   }
   if (isFullBan(command)) {
-    modal.addComponents(new ActionRowBuilder<TextInputBuilder>()
-      .addComponents(new TextInputBuilder()
-        .setLabel('How far back should messages be removed?')
-        .setStyle(TextInputStyle.Short)
-        .setPlaceholder('7 days or 1 week, etc. (Max 7 days, Default 0 days)')
-        .setValue(modalDays)
-        .setRequired(false)
-        .setCustomId('days')));
-    modal.addComponents(new ActionRowBuilder<TextInputBuilder>()
-      .addComponents(new TextInputBuilder()
-        .setLabel('How long should they be banned for?')
-        .setStyle(TextInputStyle.Short)
-        .setPlaceholder('1 year or 365 days, etc. (Empty = Permanent)')
-        .setRequired(false)
-        .setCustomId('ban_duration')));
+    modal.addLabelComponents(new LabelBuilder().setLabel('How far back should messages be removed?').setTextInputComponent(new TextInputBuilder()
+
+      .setStyle(TextInputStyle.Short)
+      .setPlaceholder('7 days or 1 week, etc. (Max 7 days, Default 0 days)')
+      .setValue(modalDays)
+      .setRequired(false)
+      .setCustomId('days')));
+    modal.addLabelComponents(new LabelBuilder().setLabel('How long should they be banned for?').setTextInputComponent(new TextInputBuilder()
+
+      .setStyle(TextInputStyle.Short)
+      .setPlaceholder('1 year or 365 days, etc. (Empty = Permanent)')
+      .setRequired(false)
+      .setCustomId('ban_duration')));
   }
 
   // For appeal actions, always require a message to the user
@@ -2468,15 +2349,14 @@ export async function modModal(
       ? 'Your appeal has been accepted. Welcome back to TripSit!'
       : 'Your appeal has been reviewed and unfortunately denied at this time.';
 
-    modal.addComponents(new ActionRowBuilder<TextInputBuilder>()
-      .addComponents(new TextInputBuilder()
-        .setLabel('Message to send to the user')
-        .setStyle(TextInputStyle.Paragraph)
-        .setPlaceholder('What should we tell the user about their appeal?')
-        .setValue(defaultMessage)
-        .setMaxLength(1000)
-        .setRequired(true)
-        .setCustomId('appealDescription')));
+    modal.addLabelComponents(new LabelBuilder().setLabel('Message to send to the user').setTextInputComponent(new TextInputBuilder()
+
+      .setStyle(TextInputStyle.Paragraph)
+      .setPlaceholder('What should we tell the user about their appeal?')
+      .setValue(defaultMessage)
+      .setMaxLength(1000)
+      .setRequired(true)
+      .setCustomId('appealDescription')));
   }
 
   // When the modal is opened, disable the button on the embed
@@ -2502,19 +2382,16 @@ export async function modModal(
     await interaction.message.edit({
       components: updatedRows,
     });
-  } catch (err) {
+  } catch {
     // This will happen on the initial ephemeral message and idk why
     // log.error(F, `Error: ${err}`);
   }
 
   await interaction.showModal(modal);
 
-  const filter = (i: ModalSubmitInteraction) => i.customId.startsWith('modModal');
+  const filter = (i: ModalSubmitInteraction) => i.customId.startsWith('modModal') && i.customId.split('~')[2] === interaction.id;
   await interaction.awaitModalSubmit({ filter, time: disableButtonTime })
     .then(async i => {
-      if (i.customId.split('~')[2] !== interaction.id) {
-        return;
-      }
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       try {
         if (command === 'REPORT' || command === 'NOTE') {
@@ -2536,15 +2413,11 @@ export async function modModal(
           const result = accept ? await appealAccept(interaction, i) : await appealReject(interaction, i);
 
           // Check if the appeal action succeeded
-          const succeeded = result.content?.includes('unbanned') || result.content?.includes('rejected');
+          const succeeded = result.content?.includes('unbanned') === true || result.content?.includes('rejected') === true;
 
           // Only log action and send embeds if the appeal action actually succeeded
           if (succeeded) {
-            const targetData = await db.users.upsert({
-              where: { discord_id: interaction.user.id },
-              create: { discord_id: interaction.user.id },
-              update: {},
-            });
+            const targetData = await getOrCreateUser(interaction.user.id);
 
             const actionData = {
               user_id: targetData.id,
@@ -2561,15 +2434,7 @@ export async function modModal(
               created_at: new Date(),
             } as user_actions;
 
-            if (actionData.id) {
-              await db.user_actions.upsert({
-                where: { id: actionData.id },
-                create: actionData,
-                update: actionData,
-              });
-            } else {
-              await db.user_actions.create({ data: actionData });
-            }
+            await db.user_actions.create({ data: actionData });
 
             // Send message to thread with embed
             await thread.send({
@@ -2616,76 +2481,13 @@ export async function modModal(
       } catch (err) {
         log.info(F, `[modModal ModalSubmitInteraction]: ${err}`);
       }
-      // const internalNote = i.fields.getTextInputValue('internalNote'); // eslint-disable-line
-
-      // // Only these commands actually have the description input, so only pull it if it exists
-      // const description = isWarning(command) || isKick(command) || isTimeout(command) || isFullBan(command)  // eslint-disable-line
-      //   ? i.fields.getTextInputValue('description')
-      //   : null;
-
-      // let duration = null;
-      // if (isBan(command)) {
-      //   // If the command is ban, then the input value exists, so pull that and try to parse it as an int
-      //   let dayInput = parseInt(i.fields.getTextInputValue('days'), 10);
-
-      //   // If no input was provided, default to 0 days
-      //   if (Number.isNaN(dayInput)) dayInput = 0;
-
-      //   // If the input is a string, or outside the bounds, tell the user and return
-      //   if (dayInput && (dayInput < 0 || dayInput > 7)) {
-      //     await i.editReply({ content: 'Message remove days must be at least 0 and at most 7!' });
-      //     return;
-      //   }
-
-      //   // Get the millisecond value of the input
-      //   const days = await parseDuration(`${dayInput} days`);
-      //   // log.debug(F, `days: ${days}`);
-      //   duration = days;
-      // }
-
-      // if (isTimeout(command)) {
-      //   // If the command is timeout get the value
-      //   let timeoutInput = i.fields.getTextInputValue('duration');
-
-      //   // If the value is blank, set it to 7 days, the maximum
-      //   if (timeoutInput === '') timeoutInput = '7 days';
-
-      //   if (timeoutInput.length === 1) {
-      //     // If the input is a single number, assume it's days
-      //     const numberInput = parseInt(timeoutInput, 10);
-      //     if (Number.isNaN(numberInput)) {
-      //       await i.editReply({ content: 'Timeout must be a number!' });
-      //       return;
-      //     }
-      //     if (numberInput < 0 || numberInput > 7) {
-      //       await i.editReply({ content: 'Timeout must be between 0 and 7 days' });
-      //       return;
-      //     }
-      //     timeoutInput = `${timeoutInput} days`;
-      //   }
 
       //   // log.debug(F, `timeoutInput: ${timeoutInput}`);
-
-      //   const timeout = timeoutInput !== null
-      //     ? await parseDuration(timeoutInput)
-      //     : null;
-
-      //   // If timeout is not null, but is outside the bounds, tell the user and return
-      //   if (timeout && (timeout < 0 || timeout > 7 * 24 * 60 * 60 * 1000)) {
-      //     await i.editReply({ content: 'Timeout must be between 0 and 7 days' });
-      //     return;
-      //   }
-
-      //   // log.debug(F, `timeout: ${timeout}`);
-      //   duration = timeout;
-      // }
 
       // When the modal is submitted, re-enable the button on the embed
       const buttonRow1 = interaction.message.components[0].toJSON() as APIActionRowComponent<APIButtonComponentWithCustomId>;
       const buttonData1 = buttonRow1.components.find(field => field.custom_id.split('~')[1] === command);
       if (buttonData1) {
-        // log.debug(F, `buttonData: ${JSON.stringify(buttonData1, null, 2)}`);
-
         const updatedButton = {
           custom_id: buttonData1.custom_id,
           label: buttonData1.label,
@@ -2702,7 +2504,7 @@ export async function modModal(
           await interaction.message.edit({
             components: [buttonRow1],
           });
-        } catch (err) {
+        } catch {
           // This will happen on the initial ephemeral message and idk why
           // log.error(F, `Error: ${err}`);
         }
@@ -2712,17 +2514,11 @@ export async function modModal(
       }
     })
     .catch(async err => {
-      // log.error(F, `Error: ${JSON.stringify(err as DiscordErrorData, null, 2)}`);
-      // log.error(F, `Error: ${JSON.stringify((err as DiscordErrorData).code, null, 2)}`);
-      // log.error(F, `Error: ${JSON.stringify((err as DiscordErrorData).message, null, 2)}`);
-
       if ((err as DiscordErrorData).message.includes('time')) {
         // When the modal is closed, re-enable the button on the embed
         const buttonRow1 = interaction.message.components[0].toJSON() as APIActionRowComponent<APIButtonComponentWithCustomId>;
         const buttonData1 = buttonRow1.components.find(field => field.custom_id.split('~')[1] === command);
         if (buttonData1) {
-          // log.debug(F, `buttonData: ${JSON.stringify(buttonData1, null, 2)}`);
-
           const updatedButton = {
             custom_id: buttonData1.custom_id,
             label: buttonData1.label,
@@ -2739,7 +2535,7 @@ export async function modModal(
               components: [buttonRow1],
             });
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          } catch (error:any) {
+          } catch {
             // This will happen on the initial ephemeral message and idk why
             // log.error(F, `Error: ${error}`);
           }

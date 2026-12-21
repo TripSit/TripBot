@@ -1,5 +1,4 @@
 import {
-  ActionRowBuilder,
   ModalBuilder,
   TextInputBuilder,
   Colors,
@@ -9,6 +8,7 @@ import {
   ChatInputCommandInteraction,
   ButtonInteraction,
   EmbedBuilder,
+  LabelBuilder,
 } from 'discord.js';
 import {
   MessageFlags,
@@ -19,6 +19,7 @@ import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
 import { embedTemplate } from '../../utils/embedTemplate';
 import tripsitInfo from '../../../global/commands/g.about';
+import { awaitModal } from '../../utils/awaitModal';
 
 const F = f(__filename);
 
@@ -29,23 +30,17 @@ export async function feedbackReportModal(
     new ModalBuilder()
       .setCustomId(`feedbackReportModal~${interaction.id}`)
       .setTitle('TripBot Feedback Report')
-      .addComponents(
-        new ActionRowBuilder<TextInputBuilder>()
-          .addComponents(
-            new TextInputBuilder()
-              .setCustomId('feedbackReport')
-              .setLabel('What would you like to tell the bot dev team?')
-              .setStyle(TextInputStyle.Paragraph),
-          ),
+      .addLabelComponents(
+        new LabelBuilder().setLabel('What would you like to tell the bot dev team?').setTextInputComponent(new TextInputBuilder()
+          .setCustomId('feedbackReport')
+
+          .setStyle(TextInputStyle.Paragraph)),
       ),
   );
 
-  const filter = (i:ModalSubmitInteraction) => i.customId.includes('feedbackReportModal');
-  // log.debug(F, 'Showing the modal');
-  interaction.awaitModalSubmit({ filter, time: 0 })
+  const filter = (i:ModalSubmitInteraction) => i.customId.includes('feedbackReportModal') && i.customId.split('~')[1] === interaction.id;
+  awaitModal(interaction, filter)
     .then(async i => {
-      // log.debug(F, 'Modal submit interaction received');
-      if (i.customId.split('~')[1] !== interaction.id) return;
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       const guildName = ` in ${i.guild?.name}`;
       const guildMessage = `${i.guild ? guildName : 'DM'}`;
@@ -87,14 +82,13 @@ export async function feedbackReportModal(
       const embed = embedTemplate()
         .setColor(Colors.Purple)
         .setTitle('Thank you!')
-        // eslint-disable-next-line max-len
+        // eslint-disable-next-line @stylistic/max-len
         .setDescription(stripIndents`
         Thank you! I\'ve submitted this feedback to Moonbear. 
         
         You\'re more than welcome to join the [TripSit server](${tripsitInfo.discord}) if you want!`);
       await i.editReply({ embeds: [embed] });
     });
-  // log.debug(F, 'Modal submit interaction listener set up');
 }
 export const dFeedback: SlashCommand = {
   data: new SlashCommandBuilder()

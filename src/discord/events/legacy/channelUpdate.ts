@@ -11,13 +11,10 @@ import {
   ChannelUpdateEvent,
 } from '../../@types/eventDef';
 import { checkChannelPermissions, checkGuildPermissions } from '../../utils/checkPermissions';
-// import log from '../../global/utils/log';
 
 const F = f(__filename);
 
 // https://discordjs.guide/popular-topics/audit-logs.html#who-deleted-a-message
-
-export default channelUpdate;
 
 export const channelUpdate: ChannelUpdateEvent = {
   name: 'channelUpdate',
@@ -89,3 +86,5 @@ export const channelUpdate: ChannelUpdateEvent = {
     await channel.send(response);
   },
 };
+
+export default channelUpdate;

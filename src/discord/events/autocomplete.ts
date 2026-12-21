@@ -11,6 +11,8 @@ import timezones from '../../../assets/data/timezones.json';
 import unitsOfMeasurement from '../../../assets/data/units_of_measurement.json';
 import { CbSubstance } from '../../global/@types/combined';
 import { opioids, DEFAULT_OPIOID_SUGGESTIONS } from '../../global/utils/opioids';
+import { getOrCreateUser } from '../../global/utils/dbRecords';
+import { suggestDoseRoutes, suggestDoseUnits } from '../../global/utils/doseOptions';
 
 const drugDataTripsit = tsData as {
   [key: string]: Drug;
@@ -35,24 +37,16 @@ for (const color of pillColors) { // eslint-disable-line
   pillColorNames.push(Object.keys(color)[0]);
 }
 const defaultPillColors = pillColorNames.slice(0, 25);
-// log.debug(F, `pill_color_names: ${pill_color_names}`);
 
 const pillShapeNames: string[] = [];
 for (const shape of pillShapes) { // eslint-disable-line
   pillShapeNames.push(Object.keys(shape)[0]);
 }
 const defaultShapes = pillShapeNames.slice(0, 25);
-// log.debug(F, `pill_shape_names: ${pill_shape_names}`);
 
 const opioidNames = opioids.map(opioid => ({
   name: opioid.name,
   aliases: opioid.aliases,
-}));
-
-// Get a list of drug names and aliases from drugDataAll
-const drugNames = drugDataAll.map(drug => ({
-  name: drug.name.slice(0, 1).toUpperCase() + drug.name.slice(1),
-  aliases: drug.aliases?.map(alias => alias.slice(0, 1).toUpperCase() + alias.slice(1)),
 }));
 
 async function autocompletePills(interaction: AutocompleteInteraction) {
@@ -71,9 +65,9 @@ async function autocompletePills(interaction: AutocompleteInteraction) {
     if (results.length > 0) {
       const top25 = results.slice(0, 25);
       const listResults = top25.map(choice => ({ name: choice.item, value: choice.item }));
-      interaction.respond(listResults);
+      await interaction.respond(listResults);
     } else {
-      interaction.respond(defaultPillColors.map(choice => ({ name: choice, value: choice })));
+      await interaction.respond(defaultPillColors.map(choice => ({ name: choice, value: choice })));
     }
   }
   if (focusedOption === 'shape') {
@@ -83,15 +77,14 @@ async function autocompletePills(interaction: AutocompleteInteraction) {
     if (results.length > 0) {
       const top25 = results.slice(0, 25);
       const listResults = top25.map(choice => ({ name: choice.item, value: choice.item }));
-      interaction.respond(listResults);
+      await interaction.respond(listResults);
     } else {
-      interaction.respond(defaultShapes.map(choice => ({ name: choice, value: choice })));
+      await interaction.respond(defaultShapes.map(choice => ({ name: choice, value: choice })));
     }
   }
 }
 
 async function autocompleteBenzos(interaction: AutocompleteInteraction) {
-  // log.debug(F, `Autocomplete requested for: ${interaction.commandName}`);
   const options = {
     shouldSort: true,
     threshold: 0.2,
@@ -105,18 +98,11 @@ async function autocompleteBenzos(interaction: AutocompleteInteraction) {
     ],
   };
 
-  if (drugDataTripsit === null || drugDataTripsit === undefined) {
-    // log.error(F, 'drugDataAll is null or undefined');
-    return;
-  }
-
   const tsDrugNames = Object.keys(drugDataTripsit);
   const benzoNames = tsDrugNames.filter(drugName => {
     const props = drugDataTripsit[drugName as keyof typeof drugDataTripsit].properties;
     return Object.hasOwn(props, 'dose_to_diazepam');
   });
-
-  // log.debug(F, `benzoNames: ${benzoNames}`);
 
   const benzoCache = benzoNames.map(drugName => {
     const drugObj = {
@@ -124,25 +110,21 @@ async function autocompleteBenzos(interaction: AutocompleteInteraction) {
       aliases: [] as string[],
     };
     if (Object.hasOwn(drugDataTripsit[drugName as keyof typeof drugDataTripsit], 'aliases')) {
-      // @ts-ignore
-      drugObj.aliases = drugDataTripsit[drugName as keyof typeof drugDataTripsit].aliases;
+      // hasOwn above guarantees the aliases list exists on this entry
+      drugObj.aliases = (drugDataTripsit[drugName as keyof typeof drugDataTripsit] as { aliases: string[] }).aliases;
     }
     return drugObj;
   });
 
-  // log.debug(F, `benzoCache: ${JSON.stringify(benzoCache, null, 2)}`);
-
   const fuse = new Fuse(benzoCache, options);
   const focusedValue = interaction.options.getFocused();
-  // log.debug(F, `focusedValue: ${focusedValue}`);
   const results = fuse.search(focusedValue);
-  // log.debug(F, `results: ${JSON.stringify(results, null, 2)}`);
   if (results.length > 0) {
     const top25 = results.slice(0, 25);
-    interaction.respond(top25.map(choice => ({ name: choice.item.name, value: choice.item.name })));
+    await interaction.respond(top25.map(choice => ({ name: choice.item.name, value: choice.item.name })));
   } else {
     const defaultBenzoNames = benzoNames.slice(0, 25);
-    interaction.respond(defaultBenzoNames.map(choice => ({ name: choice, value: choice })));
+    await interaction.respond(defaultBenzoNames.map(choice => ({ name: choice, value: choice })));
   }
 }
 
@@ -156,22 +138,18 @@ async function autocompleteTimezone(interaction: AutocompleteInteraction) {
 
   const fuse = new Fuse(timezones, options);
   const focusedValue = interaction.options.getFocused();
-  // log.debug(F, `focusedValue: ${focusedValue}`);
   const results = fuse.search(focusedValue);
-  // log.debug(F, `Autocomplete results: ${results}`);
   if (results.length > 0) {
     const top25 = results.slice(0, 25);
     const listResults = top25.map(choice => ({
       name: choice.item.label,
       value: choice.item.label,
     }));
-    // log.debug(F, `list_results: ${listResults}`);
-    interaction.respond(listResults);
+    await interaction.respond(listResults);
   } else {
     const defaultTimezones = timezoneNames.slice(0, 25);
     const listResults = defaultTimezones.map(choice => ({ name: choice, value: choice }));
-    // log.debug(F, `list_results: ${listResults}`);
-    interaction.respond(listResults);
+    await interaction.respond(listResults);
   }
 }
 
@@ -183,26 +161,14 @@ async function autocompleteConvert(interaction: AutocompleteInteraction) {
     focusedOption = interaction.options.data[1].focused as boolean;
   }
 
-  let displayUnits = [];
+  // When the first unit is already chosen, only offer units of the same kind of measurement
+  let displayUnits = unitsOfMeasurement;
   let measure = '';
   if (firstUnit !== '' && !focusedOption) {
-    // log.debug(F, `firstUnit: ${firstUnit}`);
-    // eslint-disable-next-line
-    for (const i in unitsOfMeasurement) {
-      if (unitsOfMeasurement[i].abbr.toLowerCase() === (firstUnit as string).toLowerCase()) {
-        measure = unitsOfMeasurement[i].measure;
-        // log.debug(F, `First unit measure: ${measure}`);
-      }
-    }
-    // eslint-disable-next-line
-    for (const i in unitsOfMeasurement) {
-      if (unitsOfMeasurement[i].measure.toLowerCase() === measure.toLowerCase()) {
-        displayUnits.push(unitsOfMeasurement[i]);
-        // log.debug(F, `Added: ${unitsOfMeasurement[i].plural}`);
-      }
-    }
-  } else {
-    displayUnits = unitsOfMeasurement;
+    // The last unit matching the abbreviation decides the measurement
+    measure = unitsOfMeasurement.filter(unit => unit.abbr.toLowerCase() === firstUnit.toLowerCase())
+      .pop()?.measure ?? '';
+    displayUnits = unitsOfMeasurement.filter(unit => unit.measure.toLowerCase() === measure.toLowerCase());
   }
 
   const options = {
@@ -216,30 +182,19 @@ async function autocompleteConvert(interaction: AutocompleteInteraction) {
 
   const fuse = new Fuse(displayUnits, options);
   const focusedValue = interaction.options.getFocused();
-  // log.debug(F, `focusedValue: ${focusedValue}`);
   const results = fuse.search(focusedValue);
-  // log.debug(F, `Autocomplete results: ${results}`);
+  const abbrChoices = (units: { abbr: string }[]) => units.slice(0, 25).map(unit => ({
+    name: unit.abbr,
+    value: unit.abbr,
+  }));
   if (results.length > 0) {
-    const top25 = results.slice(0, 25);
-    const listResults = top25.map(choice => ({
-      name: choice.item.abbr,
-      value: choice.item.abbr,
-    }));
-    // log.debug(F, `list_results: ${listResults}`);
-    interaction.respond(listResults);
+    await interaction.respond(abbrChoices(results.map(choice => choice.item)));
   } else if (measure !== '') {
-    const top25 = displayUnits.slice(0, 25);
-    const listResults = top25.map(choice => ({
-      name: choice.abbr,
-      value: choice.abbr,
-    }));
-    // log.debug(F, `list_results: ${listResults}`);
-    interaction.respond(listResults);
+    await interaction.respond(abbrChoices(displayUnits));
   } else {
     const defaultMeasurements = measurementNames.slice(0, 25);
     const listResults = defaultMeasurements.map(choice => ({ name: choice, value: choice }));
-    // log.debug(F, `list_results: ${listResults}`);
-    interaction.respond(listResults);
+    await interaction.respond(listResults);
   }
 }
 
@@ -256,13 +211,18 @@ async function autocompleteDrugNames(interaction: AutocompleteInteraction) {
       'aliases',
     ],
   };
+  // The updater replaces the shared data in place, so derive names and aliases from the current cache.
+  const drugNames = drugDataAll.map(drug => ({
+    name: drug.name.slice(0, 1).toUpperCase() + drug.name.slice(1),
+    aliases: drug.aliases?.map(alias => alias.slice(0, 1).toUpperCase() + alias.slice(1)),
+  }));
   const fuse = new Fuse(drugNames, options);
   const focusedValue = interaction.options.getFocused();
   const results = fuse.search(focusedValue);
   let top25 = [];
   if (results.length > 0) {
     top25 = results.slice(0, 25);
-    interaction.respond(top25.map(choice => (
+    await interaction.respond(top25.map(choice => (
       { name: choice.item.name, value: choice.item.name })));
   } else {
     const TOP_PSYCHS = ['Cannabis', 'MDMA', 'LSD', 'DMT', 'Mushrooms'];
@@ -271,7 +231,7 @@ async function autocompleteDrugNames(interaction: AutocompleteInteraction) {
     const TOP_BENZOS = ['Alprazolam', 'Clonazepam', 'Diazepam', 'Lorazepam', 'Flunitrazepam'];
     const TOP_SPEEDS = ['Nicotine', 'Amphetamine', 'Cocaine', 'Methamphetamine', 'Methylphenidate'];
     const TOP_DRUGS = TOP_PSYCHS.concat(TOP_DISSOS, TOP_OPIATE, TOP_BENZOS, TOP_SPEEDS);
-    interaction.respond(TOP_DRUGS.map(choice => ({ name: choice, value: choice })));
+    await interaction.respond(TOP_DRUGS.map(choice => ({ name: choice, value: choice })));
   }
 }
 
@@ -320,19 +280,13 @@ async function autocompleteQuotes(interaction: AutocompleteInteraction) {
   // If the user option is filled in, find the user's ID and use that to filter the quotes
   const user = interaction.options.get('user');
   if (user) {
-    // log.debug(F, `User option: ${user.value}`);
     const userValue = user.value as string;
-    const userData = await db.users.upsert({
-      where: { discord_id: userValue },
-      create: { discord_id: userValue },
-      update: {},
-    });
+    const userData = await getOrCreateUser(userValue);
     whereClause = {
       user_id: userData.id,
     };
   }
 
-  // log.debug(F, `whereClause: ${JSON.stringify(whereClause, null, 2)}`);
   const quoteList = await db.quotes.findMany({
     select: {
       quote: true,
@@ -343,21 +297,15 @@ async function autocompleteQuotes(interaction: AutocompleteInteraction) {
     where: whereClause,
   });
 
-  // log.debug(F, `quoteList: ${quoteList.length}`);
-
   const fuse = new Fuse(quoteList, options);
   const focusedValue = interaction.options.getFocused();
-  // log.debug(F, `focusedValue: ${focusedValue}`);
   const results = fuse.search(focusedValue);
-  // log.debug(F, `Autocomplete results: ${results.length}`);
-  // log.debug(F, `Autocomplete results: ${JSON.stringify(results, null, 2)}`);
   if (results.length > 0) {
     const top25 = results.slice(0, 20);
     const listResults = top25.map(choice => ({
-      name: (choice.item as any).quote.slice(0, 99),
-      value: (choice.item as any).quote.slice(0, 99),
+      name: choice.item.quote.slice(0, 99),
+      value: choice.item.quote.slice(0, 99),
     }));
-    // log.debug(F, `list_results: ${listResults}`);
     await interaction.respond(listResults);
   } else if (focusedValue !== '') {
     await interaction.respond([
@@ -371,13 +319,25 @@ async function autocompleteQuotes(interaction: AutocompleteInteraction) {
       name: choice.quote.slice(0, 99),
       value: choice.quote.slice(0, 99),
     }));
-    // log.debug(F, `list_results: ${listResults}`);
-    // log.debug(F, `Returing ${listResults.length} quotes`);
     await interaction.respond(listResults);
   }
 }
 
-export default autocomplete;
+async function autocompleteIdose(interaction: AutocompleteInteraction) {
+  const focused = interaction.options.getFocused(true);
+  const optionValue = (name: string) => {
+    const value = interaction.options.get(name)?.value;
+    return typeof value === 'string' ? value : null;
+  };
+  if (focused.name === 'roa') {
+    await interaction.respond(suggestDoseRoutes(optionValue('substance'), focused.value));
+  } else if (focused.name === 'units') {
+    await interaction.respond(suggestDoseUnits(optionValue('substance'), optionValue('roa'), focused.value));
+  } else {
+    await autocompleteDrugNames(interaction);
+  }
+}
+
 /**
  * Handles autocomplete information
  * @param {AutocompleteInteraction} interaction
@@ -385,8 +345,7 @@ export default autocomplete;
  * @return {Promise<void>}
  */
 
-export async function autocomplete(interaction: AutocompleteInteraction): Promise<void> {
-  // log.debug(F, `Autocomplete requested for: ${interaction.commandName}`);
+async function routeAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
   if (interaction.commandName === 'pill-id') {
     await autocompletePills(interaction);
   } else if (interaction.commandName === 'calc' && interaction.options.getSubcommand() === 'benzo') {
@@ -394,12 +353,25 @@ export async function autocomplete(interaction: AutocompleteInteraction): Promis
   } else if (interaction.commandName === 'timezone') {
     await autocompleteTimezone(interaction);
   } else if (interaction.commandName === 'convert') {
-    autocompleteConvert(interaction);
+    await autocompleteConvert(interaction);
   } else if (interaction.commandName === 'calc' && interaction.options.getSubcommand() === 'opioid') {
     await autocompleteOpioids(interaction);
   } else if (interaction.commandName === 'quote') {
     await autocompleteQuotes(interaction);
+  } else if (interaction.commandName === 'idose') {
+    await autocompleteIdose(interaction);
   } else { // If you don't need a specific autocomplete, return a list of drug names
     await autocompleteDrugNames(interaction);
   }
 }
+
+export async function autocomplete(interaction: AutocompleteInteraction): Promise<void> {
+  // interactionCreate does not await this, so a failed respond (e.g. Discord 503) must not become an unhandled rejection
+  try {
+    await routeAutocomplete(interaction);
+  } catch (error) {
+    log.error(F, `Autocomplete failed: ${error}`);
+  }
+}
+
+export default autocomplete;

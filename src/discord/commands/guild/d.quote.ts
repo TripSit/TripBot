@@ -8,6 +8,7 @@ import {
   DiscordAPIError,
   Guild,
   GuildMember,
+  User,
   MessageContextMenuCommandInteraction,
   MessageFlags,
   SlashCommandBuilder,
@@ -16,6 +17,10 @@ import {
 
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
+import { getOrCreateUser } from '../../../global/utils/dbRecords';
+import orDefault from '../../../global/utils/orDefault';
+import { randomItem } from '../../../global/utils/random';
+import { vipRolesAtOrAbove } from '../../utils/roleGroups';
 
 const F = f(__filename);
 
@@ -198,15 +203,11 @@ function buildQuoteEmbeds(baseEmbed: APIEmbed, media: QuoteMedia, jumpUrl: strin
 
   const embeds: APIEmbed[] = [{
     ...baseEmbed,
-    ...(jumpUrl && { url: jumpUrl }),
+    url: jumpUrl,
     image: { url: firstImage },
   }];
 
-  // Without a shared url the remaining images cannot be grouped onto the first embed
-  if (!jumpUrl) {
-    return embeds;
-  }
-
+  // Images only exist when the quote has a jump link to fetch the message from, so jumpUrl is always set here
   extraImages.slice(0, maxQuoteEmbeds - 1).forEach(url => {
     embeds.push({ url: jumpUrl, image: { url } });
   });
@@ -214,23 +215,13 @@ function buildQuoteEmbeds(baseEmbed: APIEmbed, media: QuoteMedia, jumpUrl: strin
   return embeds;
 }
 
-async function get(interaction: ChatInputCommandInteraction) {
-  if (!interaction.guild) return;
-  const quote = interaction.options.getString('quote', false);
-  const user = interaction.options.getUser('user', false);
+type QuoteRow = NonNullable<Awaited<ReturnType<typeof db.quotes.findFirst>>>;
 
-  if (!quote && !user) {
-    await interaction.reply({
-      content: 'You must provide either a quote or a user to search for quotes.',
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
-
-  log.debug(F, `Searching for quote: ${quote}, user: ${user?.username}`);
-
-  let quoteData;
-
+/** Finds the quote to show, or the message explaining why there isn't one. */
+async function searchQuote(
+  quote: string | null,
+  user: User | null,
+): Promise<{ quoteData: QuoteRow } | { notFound: string }> {
   // Build the search conditions
   const whereCondition: Prisma.quotesWhereInput = {};
 
@@ -249,71 +240,38 @@ async function get(interaction: ChatInputCommandInteraction) {
   // Search for quotes based on conditions
   if (quote) {
     // Quote provided (with or without user) - find first matching quote
-    quoteData = await db.quotes.findFirst({
+    const quoteData = await db.quotes.findFirst({
       where: whereCondition,
     });
-  } else {
-    // Only user provided - find all quotes by user and pick one randomly
-    const quotes = await db.quotes.findMany({
-      where: whereCondition,
-    });
-
-    if (quotes.length === 0) {
-      await interaction.reply({
-        content: `No quotes found for ${user?.username}.`,
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-
-    // Pick a random quote from the user's quotes
-    quoteData = quotes[Math.floor(Math.random() * quotes.length)];
+    if (quoteData) return { quoteData };
+    // Searching by user alone is answered below, so a quote text is always present here
+    const searchType = user
+      ? `quote containing "${quote}" by ${user.username}`
+      : `quote containing "${quote}"`;
+    return { notFound: `No ${searchType} found.` };
   }
 
-  if (!quoteData) {
-    let searchType;
-    if (quote && user) {
-      searchType = `quote containing "${quote}" by ${user?.username}`;
-    } else if (quote) {
-      searchType = `quote containing "${quote}"`;
-    } else {
-      searchType = `quotes by ${user?.username}`;
-    }
-
-    await interaction.reply({
-      content: `No ${searchType} found.`,
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
-
-  log.debug(F, 'Quote found!');
-
-  // Get author data
-  const authorData = await db.users.findFirstOrThrow({
-    where: {
-      id: quoteData.user_id,
-    },
+  // Only user provided - find all quotes by user and pick one randomly
+  const quotes = await db.quotes.findMany({
+    where: whereCondition,
   });
 
-  if (!authorData.discord_id) return; // Type safety
-
-  await interaction.deferReply();
-
-  // Try to fetch the Discord member
-  let target = null;
-  try {
-    target = await interaction.guild.members.fetch(authorData.discord_id);
-  } catch (err) {
-    log.error(F, `Failed to fetch author: ${authorData.discord_id}`);
-    target = null;
+  if (quotes.length === 0) {
+    return { notFound: `No quotes found for ${user?.username}.` };
   }
 
-  const media = await fetchQuoteMedia(interaction.guild, quoteData.url);
+  // Pick a random quote from the user's quotes
+  return { quoteData: randomItem(quotes) };
+}
 
+function buildQuoteDescription(
+  target: GuildMember | null,
+  quoteData: QuoteRow,
+  media: Awaited<ReturnType<typeof fetchQuoteMedia>>,
+): string {
   const descriptionParts = [
-    // eslint-disable-next-line max-len
-    `${target?.displayName || target?.user.username || 'Unknown User'} ${flavorText[Math.floor(Math.random() * flavorText.length)]}`,
+    // eslint-disable-next-line @stylistic/max-len
+    `${target?.displayName ?? target?.user.username ?? 'Unknown User'} ${randomItem(flavorText)}`,
   ];
 
   if (!(quoteData.quote === imageOnlyPlaceholder && media.images.length > 0)) {
@@ -330,7 +288,58 @@ async function get(interaction: ChatInputCommandInteraction) {
     descriptionParts.push(mediaNote);
   }
 
-  descriptionParts.push(`- ${quoteData.url || 'No source URL'}`);
+  descriptionParts.push(`- ${orDefault(quoteData.url, 'No source URL')}`);
+  return descriptionParts.join('\n\n');
+}
+
+async function get(interaction: ChatInputCommandInteraction) {
+  if (!interaction.guild) return;
+  const quote = interaction.options.getString('quote', false);
+  const user = interaction.options.getUser('user', false);
+
+  if (!quote && !user) {
+    await interaction.reply({
+      content: 'You must provide either a quote or a user to search for quotes.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  log.debug(F, `Searching for quote: ${quote}, user: ${user?.username}`);
+
+  const found = await searchQuote(quote, user);
+  if ('notFound' in found) {
+    await interaction.reply({
+      content: found.notFound,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  const { quoteData } = found;
+
+  log.debug(F, 'Quote found!');
+
+  // Get author data
+  const authorData = await db.users.findFirstOrThrow({
+    where: {
+      id: quoteData.user_id,
+    },
+  });
+
+  if (!authorData.discord_id) return; // Type safety
+
+  await interaction.deferReply();
+
+  // Try to fetch the Discord member
+  let target: GuildMember | null = null;
+  try {
+    target = await interaction.guild.members.fetch(authorData.discord_id);
+  } catch {
+    log.error(F, `Failed to fetch author: ${authorData.discord_id}`);
+    target = null;
+  }
+
+  const media = await fetchQuoteMedia(interaction.guild, quoteData.url);
 
   // Reply with the quote embed
   await interaction.editReply({
@@ -340,7 +349,7 @@ async function get(interaction: ChatInputCommandInteraction) {
           url: target.user.displayAvatarURL(),
         },
       }),
-      description: descriptionParts.join('\n\n'),
+      description: buildQuoteDescription(target, quoteData, media),
       ...(target && { color: target.displayColor }),
       timestamp: quoteData.date.toISOString(),
     }, media, quoteData.url),
@@ -377,7 +386,7 @@ async function random(interaction:ChatInputCommandInteraction) {
   let author = null;
   try {
     author = await interaction.guild.members.fetch(authorData.discord_id as string);
-  } catch (err) {
+  } catch {
     log.error(F, `Failed to fetch author: ${authorData.discord_id}`);
     author = null;
   }
@@ -403,9 +412,7 @@ async function random(interaction:ChatInputCommandInteraction) {
   await interaction.editReply({
     embeds: buildQuoteEmbeds({
       author: {
-        name: `${author ? author.displayName : 'Unknown User'} ${
-          flavorText[Math.floor(Math.random() * flavorText.length)]
-        }`,
+        name: `${author ? author.displayName : 'Unknown User'} ${randomItem(flavorText)}`,
         icon_url: author ? author.user.displayAvatarURL() : undefined,
         url: quote.url,
       },
@@ -415,6 +422,21 @@ async function random(interaction:ChatInputCommandInteraction) {
   });
 }
 
+/** The caller's own matching quote wins, so a fragment another member also used never hides it. */
+async function findQuoteToDelete(callerDiscordId: string, text: string) {
+  const caller = await db.users.findFirst({ where: { discord_id: callerDiscordId }, select: { id: true } });
+  const own = caller
+    ? await db.quotes.findFirst({ where: { quote: { contains: text }, user_id: caller.id } })
+    : null;
+  return own ?? db.quotes.findFirst({ where: { quote: { contains: text } } });
+}
+
+/** The author may have left the server, so fall back to a global user lookup. */
+async function fetchQuoteAuthor(guild: Guild, discordId: string) {
+  const member = await guild.members.fetch(discordId).catch(() => null);
+  return member?.user ?? await discordClient.users.fetch(discordId).catch(() => null);
+}
+
 async function del(interaction:ChatInputCommandInteraction) {
   if (!interaction.guild) return;
   if (!interaction.member) return;
@@ -422,13 +444,7 @@ async function del(interaction:ChatInputCommandInteraction) {
 
   log.debug(F, `Searching for quote: ${quote}`);
 
-  const quoteData = await db.quotes.findFirst({
-    where: {
-      quote: {
-        contains: quote,
-      },
-    },
-  });
+  const quoteData = await findQuoteToDelete(interaction.user.id, quote);
 
   if (!quoteData) {
     log.debug(F, 'Quote not found');
@@ -447,9 +463,15 @@ async function del(interaction:ChatInputCommandInteraction) {
     },
   });
 
-  if (!targetData.discord_id) return; // Just to type safe
+  if (!targetData.discord_id) {
+    await interaction.reply({
+      content: 'I can\'t tell who saved that quote, so it can\'t be deleted from here.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
 
-  const target = await interaction.guild.members.fetch(targetData.discord_id);
+  const targetUser = await fetchQuoteAuthor(interaction.guild, targetData.discord_id);
 
   const guildData = await db.discord_guilds.findFirstOrThrow({
     where: {
@@ -459,7 +481,7 @@ async function del(interaction:ChatInputCommandInteraction) {
 
   const actor = interaction.member as GuildMember;
 
-  const isOwner = target.id === interaction.user.id;
+  const isOwner = targetData.discord_id === interaction.user.id;
   const isModerator = guildData.role_moderator && actor.roles.cache.has(guildData.role_moderator);
 
   if (!isOwner && !isModerator) {
@@ -477,19 +499,20 @@ async function del(interaction:ChatInputCommandInteraction) {
     },
   });
 
-  const quoteLog = await discordClient.channels.fetch(env.CHANNEL_QUOTE_LOG) as TextChannel;
-  quoteLog.send({
-    embeds: [
-      {
-        thumbnail: {
-          url: target.user.displayAvatarURL(),
-        },
-        description: stripIndents`${target}
+  const thumbnail = targetUser ? { thumbnail: { url: targetUser.displayAvatarURL() } } : {};
+  const description = stripIndents`<@${targetData.discord_id}>
       
         > **${quoteData.quote}**
         
         - ${quoteData.url}
-        `,
+        `;
+
+  const quoteLog = await discordClient.channels.fetch(env.CHANNEL_QUOTE_LOG) as TextChannel;
+  quoteLog.send({
+    embeds: [
+      {
+        ...thumbnail,
+        description,
         footer: {
           text: `Deleted by ${actor.displayName} (${actor.id})`,
           icon_url: interaction.user.displayAvatarURL(),
@@ -501,15 +524,8 @@ async function del(interaction:ChatInputCommandInteraction) {
 
   await interaction.reply({
     embeds: [{
-      thumbnail: {
-        url: target.user.displayAvatarURL(),
-      },
-      description: stripIndents`${target}
-    
-      > **${quoteData.quote}**
-      
-      - ${quoteData.url}
-      `,
+      ...thumbnail,
+      description,
       footer: {
         text: 'Deleted from the /quote database!',
       },
@@ -551,7 +567,7 @@ export async function quoteAdd(interaction:MessageContextMenuCommandInteraction)
   }
 
   // Don't allow saving your own messages
-  if (target.id === actor.id && !actor.id === env.DISCORD_OWNER_ID) {
+  if (target.id === actor.id && actor.id !== env.DISCORD_OWNER_ID) {
     log.debug(F, 'Target is the actor');
     await interaction.editReply({
       content: 'You can\'t save your own messages!',
@@ -560,22 +576,9 @@ export async function quoteAdd(interaction:MessageContextMenuCommandInteraction)
   }
 
   // Don't allow people under level 10 to save quotes
-  const vipRoles = [
-    env.ROLE_VIP_10,
-    env.ROLE_VIP_20,
-    env.ROLE_VIP_30,
-    env.ROLE_VIP_40,
-    env.ROLE_VIP_50,
-    env.ROLE_VIP_60,
-    env.ROLE_VIP_70,
-    env.ROLE_VIP_80,
-    env.ROLE_VIP_90,
-    env.ROLE_VIP_100,
-  ]
+  const vipRoles = vipRolesAtOrAbove(10)
     .map(role => actor.roles.cache.has(role)) // Check if the actor has any of these roles
     .filter(role => role); // Filter out any non-truthy values
-
-  // log.debug(F, `VIP Roles: ${vipRoles}`);
 
   if (vipRoles.length === 0) {
     log.debug(F, 'Actor has no VIP roles');
@@ -594,27 +597,20 @@ export async function quoteAdd(interaction:MessageContextMenuCommandInteraction)
   if (quoteExists) {
     log.debug(F, 'Quote already exists');
     await interaction.editReply({
-      content: failResponses[Math.floor(Math.random() * failResponses.length)],
+      content: randomItem(failResponses),
     });
     return true;
   }
 
   log.debug(F, `All checks passed, saving quote from ${target.displayName} (${target.id})`);
 
-  const actorData = await db.users.upsert({
-    where: { discord_id: actor.id },
-    create: { discord_id: actor.id },
-    update: {},
-  });
+  const actorData = await getOrCreateUser(actor.id);
 
-  const targetData = await db.users.upsert({
-    where: { discord_id: target.id },
-    create: { discord_id: target.id },
-    update: {},
-  });
+  const targetData = await getOrCreateUser(target.id);
 
   // If empty string or just whitespace, replace it.
-  const fixedQuote = interaction.targetMessage.content.trim() || imageOnlyPlaceholder;
+  const trimmedQuote = interaction.targetMessage.content.trim();
+  const fixedQuote = trimmedQuote.length > 0 ? trimmedQuote : imageOnlyPlaceholder;
   const quoteData = await db.quotes.create({
     data: {
       user_id: targetData.id,
@@ -627,7 +623,7 @@ export async function quoteAdd(interaction:MessageContextMenuCommandInteraction)
 
   await interaction.targetMessage.reply({
     embeds: [{
-      description: stripIndents`${successResponses[Math.floor(Math.random() * successResponses.length)]
+      description: stripIndents`${randomItem(successResponses)
         .replace('{target.displayName}', target.displayName)}
       `,
       // footer: {

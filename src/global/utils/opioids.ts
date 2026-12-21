@@ -10,8 +10,7 @@
  * and say nothing useful about opioid tolerance.
  */
 
-export type Roa =
-  | 'oral'
+export type Roa = 'oral'
   | 'parenteral'
   | 'intranasal'
   | 'sublingual'
@@ -441,15 +440,6 @@ export const opioids: Opioid[] = [
     notes: [RESEARCH_NOTE],
   },
   {
-    name: '7-Hydroxymitragynine',
-    aliases: ['7-hydroxymitragynine', '7-oh', '7oh', '7-hydroxy'],
-    potency: { oral: [17, 17] },
-    notes: [
-      'This is one isolated alkaloid, not kratom leaf. Whole kratom contains it in small and highly '
-        + 'variable amounts, so this figure must not be used to dose plain leaf.',
-    ],
-  },
-  {
     name: 'Butyrfentanyl',
     aliases: ['butyrfentanyl', 'butyrylfentanyl'],
     potency: { oral: [25, 25] },
@@ -766,8 +756,7 @@ export const DEFAULT_OPIOID_SUGGESTIONS = [
   'Morphine', 'Codeine', 'Dihydrocodeine', 'Tramadol', 'Tapentadol', 'Hydrocodone', 'Oxycodone',
   'Oxymorphone', 'Hydromorphone', 'Methadone', 'Buprenorphine', 'Fentanyl', 'Diamorphine (heroin)',
   'Pethidine (meperidine)', 'Levorphanol', 'Nalbuphine', 'Butorphanol', 'Pentazocine',
-  '7-Hydroxymitragynine', 'U-47700', 'Isotonitazene', 'Metonitazene', 'Protonitazene', 'Carfentanil',
-  'Opium',
+  'U-47700', 'Isotonitazene', 'Metonitazene', 'Protonitazene', 'Carfentanil', 'Opium',
 ];
 
 /** Largest dose accepted, in mg. Anything above this is a typo rather than a dose. */
@@ -786,30 +775,32 @@ export interface RouteDose {
 
 export type OpioidCalcFailure = 'invalid_dose' | 'unknown_from' | 'unknown_to' | 'no_potency_data';
 
-export type OpioidCalcResult =
-  | {
-    ok: true;
-    from: Opioid;
-    to: Opioid;
-    fromRoute: Roa;
-    toRoute: Roa;
-    dose: number;
-    /** The intermediate step: the dose expressed as oral morphine. */
-    morphineEquivalent: Range;
-    /** The straight table conversion, before any safety reduction. */
-    equianalgesic: Range;
-    /** A conservative starting range, or null when both sides are the same drug. */
-    cautiousStart: Range | null;
-    /** The same effect delivered by other routes, where the source has data for them. */
-    otherRoutes: RouteDose[];
-    sameDrug: boolean;
-  }
-  | { ok: false; reason: OpioidCalcFailure; message: string };
+export type OpioidCalcResult = {
+  ok: true;
+  from: Opioid;
+  to: Opioid;
+  fromRoute: Roa;
+  toRoute: Roa;
+  dose: number;
+  /** The intermediate step: the dose expressed as oral morphine. */
+  morphineEquivalent: Range;
+  /** The straight table conversion, before any safety reduction. */
+  equianalgesic: Range;
+  /** A conservative starting range, or null when both sides are the same drug. */
+  cautiousStart: Range | null;
+  /** The same effect delivered by other routes, where the source has data for them. */
+  otherRoutes: RouteDose[];
+  sameDrug: boolean;
+} | { ok: false; reason: OpioidCalcFailure; message: string };
 
 /** Case-insensitive, alias-aware lookup. */
 export function findOpioid(input: string): Opioid | undefined {
   const needle = input.trim().toLowerCase();
-  if (!needle) return undefined;
+
+  if (!needle) {
+    return undefined;
+  }
+
   return opioids.find(opioid => opioid.name.toLowerCase() === needle || opioid.aliases.includes(needle));
 }
 
@@ -824,7 +815,10 @@ export function routeIsAssumed(opioid: Opioid, route: Roa): boolean {
 }
 
 function significant(value: number, digits = 3): number {
-  if (!Number.isFinite(value) || value === 0) return 0;
+  if (!Number.isFinite(value) || value === 0) {
+    return 0;
+  }
+
   const factor = 10 ** (digits - Math.ceil(Math.log10(Math.abs(value))));
   return Math.round(value * factor) / factor;
 }
@@ -848,12 +842,15 @@ export function doseUnit(range: Range): DoseUnit {
  */
 export function formatDose(range: Range, unit?: DoseUnit): string {
   const [low, high] = range;
-  if (!Number.isFinite(low) || !Number.isFinite(high)) return 'not calculable';
+  if (!Number.isFinite(low) || !Number.isFinite(high)) {
+    return 'not calculable';
+  }
+
   const resolved = unit ?? doseUnit(range);
   const scale = resolved === 'mcg' ? 1000 : 1;
   const from = significant(low * scale);
   const to = significant(high * scale);
-  return from === to ? `${from} ${resolved}` : `${from} - ${to} ${resolved}`;
+  return from === to ? `${from}${resolved}` : `${from} - ${to}${resolved}`;
 }
 
 /** Renders a potency multiplier, for example "1x" or "3 - 4x". */
@@ -877,7 +874,9 @@ function buildRouteBreakdown(
   const referenceBa = opioid.bioavailability?.[reference];
 
   return ROUTE_ORDER.reduce((routes, roa) => {
-    if (roa === reference) return routes;
+    if (roa === reference) {
+      return routes;
+    }
 
     const potency = opioid.potency[roa];
     if (potency) {

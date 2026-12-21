@@ -1,13 +1,13 @@
 import {
   SlashCommandBuilder,
   ChatInputCommandInteraction,
-  ActionRowBuilder,
   ModalBuilder,
   TextInputBuilder,
   // ButtonBuilder,
   ModalSubmitInteraction,
   // TextChannel,
   Colors,
+  Guild,
   GuildMember,
   Role,
   ThreadChannel,
@@ -22,8 +22,6 @@ import {
   // MessageMentionTypes,
   TextInputStyle,
   TextChannel,
-  PermissionResolvable,
-  MessageMentionTypes,
   InteractionDeferReplyOptions,
   APIModalInteractionResponseCallbackData,
   JSONEncodable,
@@ -34,21 +32,120 @@ import {
   InteractionReplyOptions,
   MessagePayload,
   MessageFlags,
+  LabelBuilder,
 } from 'discord.js';
 import { stripIndents } from 'common-tags';
-import { DateTime } from 'luxon';
-import { ticket_status } from '@db/tripbot';
 import { SlashCommand } from '../../@types/commandDef';
 import { embedTemplate } from '../../utils/embedTemplate';
-// import {embedTemplate} from '../../utils/embedTemplate';
-// import {stripIndents} from 'common-tags';
-// import env from '../../../global/utils/env.config';
-// import log from '../../../global/utils/log';
-import { needsHelpMode, tripSitMe, tripsitmeUserClose } from '../../utils/tripsitme';
-import { checkChannelPermissions } from '../../utils/checkPermissions';
-// import { modmailDMInteraction } from '../archive/modmail';
+import {
+  needsHelpMode, reopenTicket, tripSitMe, tripsitmeUserClose,
+} from '../../utils/tripsitme';
+import {
+  ensurePermissions, TRIPSIT_CHANNEL_PERMS, tripsitChannelOwnerMessage,
+} from '../../utils/checkPermissions';
+import { getOrCreateGuild, getOrCreateUser } from '../../../global/utils/dbRecords';
+import { awaitModal } from '../../utils/awaitModal';
 
 const F = f(__filename);
+
+type GuildRow = Awaited<ReturnType<typeof getOrCreateGuild>>;
+type TicketRow = NonNullable<Awaited<ReturnType<typeof db.user_tickets.findFirst>>>;
+
+/**
+ * Fetches a channel configured on the guild. When it can't be fetched (it was likely deleted)
+ * the setting is cleared, and an empty channel is returned.
+ */
+async function fetchGuildChannel(
+  guild: Guild,
+  guildData: GuildRow,
+  field: 'channel_tripsit' | 'channel_tripsitmeta',
+): Promise<{ channel: TextChannel; guildData: GuildRow }> {
+  let channel = {} as TextChannel;
+  try {
+    if (guildData[field]) {
+      channel = await guild.channels.fetch(guildData[field]) as TextChannel;
+    }
+  } catch {
+    // The channel was likely deleted, so forget about it
+    const updated = await db.discord_guilds.update({
+      where: {
+        id: guild.id,
+      },
+      data: {
+        [field]: null,
+      },
+    });
+    return { channel, guildData: updated };
+  }
+  return { channel, guildData };
+}
+
+/** Re-opens a user's existing ticket thread. Returns false when the thread no longer exists. */
+async function reopenExistingTicket(
+  interaction: ChatInputCommandInteraction,
+  target: GuildMember,
+  guildData: GuildRow,
+  existingTicket: TicketRow,
+): Promise<boolean> {
+  let ticketData = existingTicket;
+  log.debug(F, `Target has tickets: ${JSON.stringify(ticketData, null, 2)}`);
+
+  let threadHelpUser = {} as ThreadChannel;
+  try {
+    if (!ticketData.thread_id) throw new Error('Ticket thread was already removed');
+    threadHelpUser = await interaction.guild?.channels.fetch(ticketData.thread_id) as ThreadChannel;
+  } catch {
+    log.debug(F, 'There was an error updating the help thread, it was likely deleted');
+    ticketData = await db.user_tickets.update({
+      where: {
+        id: ticketData.id,
+      },
+      data: {
+        status: 'DELETED',
+        archived_at: new Date(),
+        deleted_at: new Date(),
+      },
+    });
+
+    log.debug(F, 'Updated ticket status to DELETED');
+    log.debug(F, `Ticket: ${JSON.stringify(ticketData, null, 2)}`);
+  }
+
+  log.debug(F, `ThreadHelpUser: ${threadHelpUser.name}`);
+
+  if (!threadHelpUser.id) return false;
+
+  const ephemeral = interaction.options.getBoolean('ephemeral') ?? true;
+  await interaction.deferReply({ flags: ephemeral ? MessageFlags.Ephemeral : undefined });
+  await needsHelpMode(interaction, target);
+  log.debug(F, 'Added needshelp to user');
+
+  let roleNeedshelp = {} as Role;
+  if (guildData.role_needshelp) {
+    roleNeedshelp = await interaction.guild?.roles.fetch(guildData.role_needshelp) as Role;
+  }
+  log.debug(F, `Needshelp Role : ${roleNeedshelp.name}`);
+
+  await reopenTicket({
+    interaction,
+    target,
+    guildData,
+    ticketData,
+    threadHelpUser,
+    helpMessage: stripIndents`Hey ${target}, the team thinks you could still use some help, lets continue talking here!`, // eslint-disable-line @stylistic/max-len
+    metaSubject: `${interaction.member as GuildMember} has indicated that ${target.displayName} needs assistance!`,
+    status: 'OWNED',
+  });
+
+  // remind the user they have an open thread
+  const embed = embedTemplate()
+    .setColor(Colors.DarkBlue)
+    .setDescription(stripIndents`Hey ${interaction.member as GuildMember}, ${target.displayName} already has an open ticket!
+            I've re-applied the ${roleNeedshelp} role to them, and updated the thread.
+            Check your channel list or click '${threadHelpUser.toString()} to see!`);
+  await interaction.editReply({ embeds: [embed] });
+  return true;
+}
 
 async function tripsitmodeOn(
   interaction:ChatInputCommandInteraction,
@@ -57,123 +154,33 @@ async function tripsitmodeOn(
   if (!interaction.guild) return false;
   if (!interaction.member) return false;
 
-  let guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
+  let guildData = await getOrCreateGuild(interaction.guild?.id);
 
   // Get the tripsit channel from the guild
-  let tripsitChannel = {} as TextChannel;
-  try {
-    if (guildData.channel_tripsit) {
-      tripsitChannel = await interaction.guild?.channels.fetch(guildData.channel_tripsit) as TextChannel;
-    }
-  } catch (err) {
-    // log.debug(F, `There was an error fetching the tripsit channel, it was likely deleted:\n ${err}`);
-    // Update the ticket status to closed
-    guildData = await db.discord_guilds.update({
-      where: {
-        id: interaction.guild.id,
-      },
-      data: {
-        channel_tripsit: null,
-      },
-    });
-  }
+  const tripsitFetch = await fetchGuildChannel(interaction.guild, guildData, 'channel_tripsit');
+  const tripsitChannel = tripsitFetch.channel;
+  guildData = tripsitFetch.guildData;
 
   // Fix tripsitmode causing errors if no channel has been set
   if (!tripsitChannel || !(tripsitChannel instanceof TextChannel)) return false;
 
-  const channelPerms = await checkChannelPermissions(tripsitChannel, [
-    'ViewChannel' as PermissionResolvable,
-    'SendMessages' as PermissionResolvable,
-    'SendMessagesInThreads' as PermissionResolvable,
-    // 'CreatePublicThreads' as PermissionResolvable,
-    'CreatePrivateThreads' as PermissionResolvable,
-    // 'ManageMessages' as PermissionResolvable,
-    'ManageThreads' as PermissionResolvable,
-    // 'EmbedLinks' as PermissionResolvable,
-  ]);
-  if (!channelPerms.hasPermission) {
-    log.error(F, `Missing TS channel permission ${channelPerms.permission} in ${tripsitChannel.name}!`);
-    const guildOwner = await interaction.guild?.fetchOwner() as GuildMember;
-    await guildOwner.send({
-      content: stripIndents`Missing permissions in ${tripsitChannel}!
-      In order to setup the tripsitting feature I need:
-      View Channel - to see the channel
-      Send Messages - to send messages
-      Create Private Threads - to create private threads
-      Send Messages in Threads - to send messages in threads
-      Manage Threads - to delete threads when they're done
-      `}); // eslint-disable-line
-    log.error(F, `Missing TS channel permission ${channelPerms.permission} in ${tripsitChannel.name}!`);
-    return false;
-  }
+  if (!await ensurePermissions(tripsitChannel, TRIPSIT_CHANNEL_PERMS, F, {
+    ownerMessage: () => tripsitChannelOwnerMessage(tripsitChannel, false),
+  })) return false;
 
   // Get the tripsit meta channel from the guild
-  let channelTripsitmeta = {} as TextChannel;
-  try {
-    // log.debug(F, `guildData.channel_tripsitmeta: ${guildData.channel_tripsitmeta}`);
-    if (guildData.channel_tripsitmeta) {
-      channelTripsitmeta = await interaction.guild?.channels.fetch(guildData.channel_tripsitmeta) as TextChannel;
-    }
-  } catch (err) {
-    // log.debug(F, `There was an error fetching the tripsit channel, it was likely deleted:\n ${err}`);
-    // Update the ticket status to closed
-    guildData = await db.discord_guilds.update({
-      where: {
-        id: interaction.guild.id,
-      },
-      data: {
-        channel_tripsitmeta: null,
-      },
-    });
-  }
+  const metaFetch = await fetchGuildChannel(interaction.guild, guildData, 'channel_tripsitmeta');
+  const channelTripsitmeta = metaFetch.channel;
+  guildData = metaFetch.guildData;
 
-  const metaPerms = await checkChannelPermissions(channelTripsitmeta, [
-    'ViewChannel' as PermissionResolvable,
-    'SendMessages' as PermissionResolvable,
-    'SendMessagesInThreads' as PermissionResolvable,
-    // 'CreatePublicThreads' as PermissionResolvable,
-    'CreatePrivateThreads' as PermissionResolvable,
-    // 'ManageMessages' as PermissionResolvable,
-    'ManageThreads' as PermissionResolvable,
-    // 'EmbedLinks' as PermissionResolvable,
-  ]);
-  if (!metaPerms.hasPermission) {
-    log.error(F, `Missing TS channel permission ${channelPerms.permission} in ${channelTripsitmeta.name}!`);
-    const guildOwner = await interaction.guild?.fetchOwner() as GuildMember;
-    await guildOwner.send({
-      content: stripIndents`Missing permissions in ${channelTripsitmeta}!
-    In order to setup the tripsitting feature I need:
-    View Channel - to see the channel
-    Send Messages - to send messages
-    Create Private Threads - to create private threads, when requested through the bot
-    Send Messages in Threads - to send messages in threads
-    Manage Threads - to delete threads when they're done
-    `}); // eslint-disable-line
-    log.error(F, `Missing permission ${metaPerms.permission} in ${tripsitChannel.name}!`);
-    return false;
-  }
-  // const showMentions = actorIsAdmin ? [] : ['users', 'roles'] as MessageMentionTypes[];
+  if (!await ensurePermissions(channelTripsitmeta, TRIPSIT_CHANNEL_PERMS, F, {
+    ownerMessage: () => tripsitChannelOwnerMessage(channelTripsitmeta, true),
+  })) return false;
 
   log.debug(F, `Target: ${target.displayName} (${target.id})`);
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: target.id,
-    },
-    create: {
-      discord_id: target.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(target.id);
   log.debug(F, `Target userData: ${JSON.stringify(userData, null, 2)}`);
-  let ticketData = await db.user_tickets.findFirst({
+  const ticketData = await db.user_tickets.findFirst({
     where: {
       user_id: userData.id,
       type: 'TRIPSIT',
@@ -185,173 +192,32 @@ async function tripsitmodeOn(
   log.debug(F, `Target ticket data: ${JSON.stringify(ticketData, null, 2)}`);
 
   // If a thread exists, re-apply needsHelp, update the thread, remind the user
-  if (ticketData) {
-    log.debug(F, `Target has tickets: ${JSON.stringify(ticketData, null, 2)}`);
-
-    let threadHelpUser = {} as ThreadChannel;
-    try {
-      threadHelpUser = await interaction.guild?.channels.fetch(ticketData.thread_id) as ThreadChannel;
-    } catch (err) {
-      log.debug(F, 'There was an error updating the help thread, it was likely deleted');
-      ticketData = await db.user_tickets.update({
-        where: {
-          id: ticketData.id,
-        },
-        data: {
-          status: 'DELETED',
-          archived_at: new Date(),
-          deleted_at: new Date(),
-        },
-      });
-
-      log.debug(F, 'Updated ticket status to DELETED');
-      log.debug(F, `Ticket: ${JSON.stringify(ticketData, null, 2)}`);
-    }
-
-    log.debug(F, `ThreadHelpUser: ${threadHelpUser.name}`);
-
-    if (threadHelpUser.id) {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      await needsHelpMode(interaction, target);
-      log.debug(F, 'Added needshelp to user');
-      let roleTripsitter = {} as Role;
-      let roleHelper = {} as Role;
-      let roleNeedshelp = {} as Role;
-      if (guildData.role_tripsitter) {
-        roleTripsitter = await interaction.guild?.roles.fetch(guildData.role_tripsitter) as Role;
-      }
-      if (guildData.role_helper) {
-        roleHelper = await interaction.guild?.roles.fetch(guildData.role_helper) as Role;
-      }
-      if (guildData.role_needshelp) {
-        roleNeedshelp = await interaction.guild?.roles.fetch(guildData.role_needshelp) as Role;
-      }
-      log.debug(F, `Helper Role : ${roleHelper.name}`);
-      log.debug(F, `Tripsitter Role : ${roleTripsitter.name}`);
-      log.debug(F, `Needshelp Role : ${roleNeedshelp.name}`);
-
-      // Remind the user that they have a channel open
-      // const recipient = '' as string;
-
-      let helpMessage = stripIndents`Hey ${target}, the team thinks you could still use some help, lets continue talking here!`; // eslint-disable-line max-len
-
-      // If the help ticket was created < 5 mins ago, don't re-ping the team
-      const createdDate = new Date(ticketData.reopened_at ?? ticketData.created_at);
-      const now = new Date();
-      const diff = now.getTime() - createdDate.getTime();
-      const minutes = Math.floor(diff / 1000 / 60);
-      // const seconds = Math.floor(diff / 1000); // Uncomment this for dev server
-      if (minutes > 5) {
-        const helperStr = `and/or ${roleHelper}`;
-        // log.debug(F, `Target has open ticket, and it was created over 5 minutes ago!`);
-        helpMessage += `\n\nSomeone from the ${roleTripsitter} ${guildData.role_helper ? helperStr : ''} team will be with you as soon as they're available!`; // eslint-disable-line max-len
-      }
-      await threadHelpUser.send({
-        content: helpMessage,
-        allowedMentions: {
-          // parse: showMentions,
-          parse: ['users', 'roles'] as MessageMentionTypes[],
-        },
-      });
-
-      log.debug(F, 'Pinged user in help thread');
-      threadHelpUser.setName(`🧡│${target.displayName}'s channel!`);
-      log.debug(F, 'Updated thread name');
-
-      // If the meta thread exists, update the name and ping the team
-      if (ticketData.meta_thread_id) {
-        let metaMessage = '';
-        if (minutes > 5) { // Switch to seconds > 10 for dev server
-          const helperString = `and/or ${roleHelper}`;
-          try {
-            metaMessage = `Hey ${roleTripsitter} ${guildData.role_helper ? helperString : ''} team, ${interaction.member} has indicated that ${target.displayName} needs assistance!`;
-          } catch (err) {
-            // If for example helper role has been deleted but the ID is still stored, do this
-            metaMessage = `Hey ${roleTripsitter} team, ${interaction.member} has indicated that ${target.displayName} needs assistance!`;
-            log.error(F, `Stored Helper ID for guild ${guildData.id} is no longer valid. Role is unfetchable or deleted.`);
-          }
-        } else {
-          metaMessage = `${interaction.member} has indicated that ${target.displayName} needs assistance!`;
-        }
-        // Get the tripsit meta channel from the guild
-        let metaThread = {} as ThreadChannel;
-        try {
-          metaThread = await interaction.guild?.channels.fetch(ticketData.meta_thread_id) as ThreadChannel;
-          metaThread.setName(`🧡│${target.displayName}'s discussion!`);
-          await metaThread.send({
-            content: metaMessage,
-            allowedMentions: {
-              // parse: showMentions,
-              parse: ['users', 'roles'] as MessageMentionTypes[],
-            },
-          });
-          log.debug(F, 'Pinged team in meta thread!');
-        } catch (err) {
-          // log.debug(F, `There was an error fetching the tripsit channel, it was likely deleted:\n ${err}`);
-          // Update the ticket status to closed
-          ticketData = await db.user_tickets.update({
-            where: {
-              id: ticketData.id,
-            },
-            data: {
-              meta_thread_id: null,
-            },
-          });
-        }
-      }
-
-      ticketData = await db.user_tickets.update({
-        where: {
-          id: ticketData.id,
-        },
-        data: {
-          status: 'OPEN' as ticket_status,
-          reopened_at: new Date(),
-          archived_at: env.NODE_ENV === 'production'
-            ? DateTime.local().plus({ days: 3 }).toJSDate()
-            : DateTime.local().plus({ minutes: 1 }).toJSDate(),
-          deleted_at: env.NODE_ENV === 'production'
-            ? DateTime.local().plus({ days: 5 }).toJSDate()
-            : DateTime.local().plus({ minutes: 2 }).toJSDate(),
-        },
-      });
-
-      // remind the user they have an open thread
-      const embed = embedTemplate()
-        .setColor(Colors.DarkBlue)
-        .setDescription(stripIndents`Hey ${interaction.member}, ${target.displayName} already has an open ticket!
-            I've re-applied the ${roleNeedshelp} role to them, and updated the thread.
-            Check your channel list or click '${threadHelpUser.toString()} to see!`);
-      await interaction.editReply({ embeds: [embed] });
-      return true;
-    }
+  if (ticketData && await reopenExistingTicket(interaction, target, guildData, ticketData)) {
+    return true;
   }
 
   // If no existing threads are available, create a new one
   await interaction.showModal(new ModalBuilder()
     .setCustomId(`tripsitmeSubmit~${interaction.id}`)
     .setTitle('TripSit Mode Activated!')
-    .addComponents(
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setCustomId('triageInput')
-            .setLabel('What substance did they take, etc?')
-            .setPlaceholder('This will be posted in the channel for them to see!')
-            .setStyle(TextInputStyle.Short),
-        ),
-      new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder()
+    .addLabelComponents(
+      new LabelBuilder().setLabel('What substance did they take, etc?').setTextInputComponent(new TextInputBuilder()
+        .setCustomId('triageInput')
+
+        .setPlaceholder('This will be posted in the channel for them to see!')
+        .setStyle(TextInputStyle.Short)),
+      new LabelBuilder().setLabel('What\'s going on with them?').setTextInputComponent(new TextInputBuilder()
         .setCustomId('introInput')
-        .setLabel('What\'s going on with them?')
+
         .setPlaceholder('This will be posted in the channel for them to see!')
         .setStyle(TextInputStyle.Paragraph)),
     ));
 
-  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('tripsitmeSubmit');
-  await interaction.awaitModalSubmit({ filter, time: 0 })
+  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('tripsitmeSubmit') && i.customId.split('~')[1] === interaction.id;
+  await awaitModal(interaction, filter)
     .then(async i => {
-      if (i.customId.split('~')[1] !== interaction.id) return;
-      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      const ephemeral = interaction.options.getBoolean('ephemeral') ?? true;
+      await i.deferReply({ flags: ephemeral ? MessageFlags.Ephemeral : undefined });
       const triage = i.fields.getTextInputValue('triageInput');
       const intro = i.fields.getTextInputValue('introInput');
 
@@ -385,14 +251,18 @@ export const tripsitmode: SlashCommand = {
       .addUserOption(option => option
         .setName('user')
         .setDescription('Member to modify')
-        .setRequired(true)))
+        .setRequired(true))
+      .addBooleanOption(option => option.setName('ephemeral')
+        .setDescription('Set to False to show the response to everyone')))
     .addSubcommand(subcommand => subcommand
       .setName('off')
       .setDescription('Turn off tripsit mode for a user')
       .addUserOption(option => option
         .setName('user')
         .setDescription('Member to modify')
-        .setRequired(true))),
+        .setRequired(true))
+      .addBooleanOption(option => option.setName('ephemeral')
+        .setDescription('Set to False to show the response to everyone'))),
   async execute(interaction:ChatInputCommandInteraction) {
     log.info(F, await commandContext(interaction));
     const enable = interaction.options.getSubcommand() as 'on' | 'off';
@@ -412,7 +282,10 @@ export const tripsitmode: SlashCommand = {
         member: interaction.member,
         user: interaction.user,
         channel: interaction.channel,
-        deferReply: (content: InteractionDeferReplyOptions & { withResponse: true; }) => interaction.deferReply(content),
+        deferReply: (content: InteractionDeferReplyOptions & { withResponse: true; }) => interaction.deferReply({
+          ...content,
+          flags: (interaction.options.getBoolean('ephemeral') ?? true) ? MessageFlags.Ephemeral : undefined,
+        }),
         reply: (content: string | MessagePayload | InteractionReplyOptions) => {
           if (interaction.deferred || interaction.replied) {
             return interaction.followUp(content);

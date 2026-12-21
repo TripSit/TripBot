@@ -4,6 +4,8 @@ import {
 
 import trust from '../utils/trust';
 import { giveMilestone } from '../../global/utils/experience';
+import { getOrCreateGuild } from '../../global/utils/dbRecords';
+import { hasRosterRole, scheduleRoster } from '../utils/teamRoster';
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const F = f(__filename);
@@ -11,6 +13,7 @@ const F = f(__filename);
 export const guildMemberAdd: GuildMemberAddEvent = {
   name: 'guildMemberAdd',
   async execute(member) {
+    if (hasRosterRole(member.guild.id, member.roles?.cache.map(role => role.id) ?? [])) scheduleRoster(member.guild);
     try {
       await member.fetch(true);
     } catch (fetchError) {
@@ -24,17 +27,7 @@ export const guildMemberAdd: GuildMemberAddEvent = {
     }
 
     try {
-      const guildData = await db.discord_guilds.upsert({
-        where: {
-          id: member.guild.id,
-        },
-        create: {
-          id: member.guild.id,
-        },
-        update: {},
-      });
-
-      // log.debug(F, `guildData: ${JSON.stringify(guildData)}`);
+      const guildData = await getOrCreateGuild(member.guild.id);
 
       if (!guildData) return;
 

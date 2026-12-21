@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import {
   SlashCommandBuilder,
   ActionRowBuilder,
@@ -10,12 +10,14 @@ import {
   ModalSubmitInteraction,
   PermissionResolvable,
   Guild,
+  TextBasedChannel,
   Colors,
   EmbedBuilder,
   ButtonInteraction,
   GuildMember,
   Role,
   // CategoryChannel,
+  LabelBuilder,
 } from 'discord.js';
 import {
   ButtonStyle, ChannelType, MessageFlags, TextInputStyle,
@@ -23,21 +25,23 @@ import {
 import { stripIndents } from 'common-tags';
 import commandContext from '../../utils/context';
 import { SlashCommand } from '../../@types/commandDef';
-import { checkChannelPermissions, checkGuildPermissions } from '../../utils/checkPermissions';
+import { missingPermission } from '../../utils/checkPermissions';
 import { applicationSetup } from '../../utils/application';
 import { paginationEmbed } from '../../utils/pagination';
 import { embedTemplate } from '../../utils/embedTemplate';
 import { profile } from '../../../global/commands/g.learn';
 import tripsitInfo from '../../../global/commands/g.about';
+import { getOrCreateGuild, getOrCreateUser } from '../../../global/utils/dbRecords';
+import { awaitModal } from '../../utils/awaitModal';
+import { techHelpButtonRows, tripsitIssueTypes } from '../../utils/techHelp';
 
 const F = f(__filename);
 
 const channelOnly = 'You must run this in the channel you want the prompt to be in!';
-const guildOnly = 'You must run this in the guild you want the prompt to be in!';
+const SETUP_GUILD_ONLY = 'You must run this in the guild you want the prompt to be in!';
 const noChannel = 'how to tripsit: no channel';
 const roleQuestion = 'What role are people applying for?';
 const reviewerQuestion = 'What role reviews those applications?';
-// const memberError = 'This must be performed by a member of a guild!';
 
 async function help(
   interaction:ChatInputCommandInteraction,
@@ -77,18 +81,16 @@ async function help(
 
 async function tripsit(
   interaction:ChatInputCommandInteraction,
+  guild: Guild,
+  channel: TextBasedChannel,
 ) {
-  if (!interaction.guild) return;
-  if (!interaction.channel) return;
-  if (interaction.channel.type !== ChannelType.GuildText) return;
+  if (channel.type !== ChannelType.GuildText) return;
 
-  const guildPerms = await checkGuildPermissions(interaction.guild, [
-    'ManageRoles' as PermissionResolvable,
-  ]);
-  if (!guildPerms.hasPermission) {
-    log.error(F, `Missing guild permission ${guildPerms.permission} in ${interaction.guild}!`);
+  const guildMissing = await missingPermission(guild, ['ManageRoles' as PermissionResolvable]);
+  if (guildMissing) {
+    log.error(F, `Missing guild permission ${guildMissing} in ${guild}!`);
     await interaction.reply({
-      content: stripIndents`Missing ${guildPerms.permission} permission in ${interaction.guild}!
+      content: stripIndents`Missing ${guildMissing} permission in ${guild}!
     In order to setup the tripsitting feature I need:
     Manage Roles - In order to take away roles and give them back
     Part of the tripsitting process is to remove all of a user's roles so they can only see the tripsitting channel.
@@ -101,7 +103,7 @@ async function tripsit(
 
   // Can't defer cuz there's a modal
   // await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const channelPerms = await checkChannelPermissions(interaction.channel, [
+  const channelMissing = await missingPermission(channel, [
     'ViewChannel' as PermissionResolvable,
     'SendMessages' as PermissionResolvable,
     'SendMessagesInThreads' as PermissionResolvable,
@@ -111,10 +113,10 @@ async function tripsit(
     'ManageThreads' as PermissionResolvable,
     // 'EmbedLinks' as PermissionResolvable,
   ]);
-  if (!channelPerms.hasPermission) {
-    log.error(F, `Missing TS channel permission ${channelPerms.permission} in ${interaction.channel.name}!`);
+  if (channelMissing) {
+    log.error(F, `Missing TS channel permission ${channelMissing} in ${channel.name}!`);
     await interaction.reply({
-      content: stripIndents`Missing ${channelPerms.permission} permission in ${interaction.channel}!
+      content: stripIndents`Missing ${channelMissing} permission in ${channel}!
     In order to setup the tripsitting feature I need:
     View Channel - to see the channel
     Send Messages - to send messages
@@ -130,7 +132,7 @@ async function tripsit(
 
   const metaChannel = interaction.options.getChannel('metatripsit') as TextChannel;
 
-  const metaPerms = await checkChannelPermissions(metaChannel, [
+  const metaMissing = await missingPermission(metaChannel, [
     'ViewChannel' as PermissionResolvable,
     'SendMessages' as PermissionResolvable,
     'SendMessagesInThreads' as PermissionResolvable,
@@ -140,10 +142,10 @@ async function tripsit(
     'ManageThreads' as PermissionResolvable,
     // 'EmbedLinks' as PermissionResolvable,
   ]);
-  if (!metaPerms.hasPermission) {
-    log.error(F, `Missing TS channel permission ${channelPerms.permission} in ${metaChannel}!`);
+  if (metaMissing) {
+    log.error(F, `Missing TS channel permission ${metaMissing} in ${metaChannel}!`);
     await interaction.reply({
-      content: stripIndents`Missing ${metaPerms.permission} permission in ${metaChannel}!
+      content: stripIndents`Missing ${metaMissing} permission in ${metaChannel}!
     In order to setup the tripsitting feature I need:
     View Channel - to see the channel
     Send Messages - to send messages
@@ -178,40 +180,30 @@ async function tripsit(
   await interaction.showModal(new ModalBuilder()
     .setCustomId(`tripsitmeModal~${interaction.id}`)
     .setTitle('Setup your TripSit room!')
-    .addComponents(
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Title')
-            .setValue(stripIndents`${titleText}`)
-            .setStyle(TextInputStyle.Short)
-            .setRequired(true)
-            .setCustomId('titleMessage'),
-        ),
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Intro Message')
-            .setValue(stripIndents`${modalText}`)
-            .setStyle(TextInputStyle.Paragraph)
-            .setRequired(true)
-            .setCustomId('introMessage'),
-        ),
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Footer')
-            .setValue(stripIndents`${footerText}`)
-            .setStyle(TextInputStyle.Short)
-            .setRequired(true)
-            .setCustomId('footerMessage'),
-        ),
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Title').setTextInputComponent(new TextInputBuilder()
+
+        .setValue(stripIndents`${titleText}`)
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setCustomId('titleMessage')),
+      new LabelBuilder().setLabel('Intro Message').setTextInputComponent(new TextInputBuilder()
+
+        .setValue(stripIndents`${modalText}`)
+        .setStyle(TextInputStyle.Paragraph)
+        .setRequired(true)
+        .setCustomId('introMessage')),
+      new LabelBuilder().setLabel('Footer').setTextInputComponent(new TextInputBuilder()
+
+        .setValue(stripIndents`${footerText}`)
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setCustomId('footerMessage')),
     ));
 
-  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('tripsitmeModal');
-  interaction.awaitModalSubmit({ filter, time: 0 })
+  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('tripsitmeModal') && i.customId.split('~')[1] === interaction.id;
+  awaitModal(interaction, filter)
     .then(async i => {
-      if (i.customId.split('~')[1] !== interaction.id) return;
       if (!i.guild) return;
       await i.deferReply({ flags: MessageFlags.Ephemeral });
 
@@ -219,7 +211,7 @@ async function tripsit(
       const roleTripsitter = interaction.options.getRole('tripsitter');
       const roleHelper = interaction.options.getRole('helper');
       const channelTripsitmeta = interaction.options.getChannel('metatripsit');
-      const channelTripsit = interaction.channel as TextChannel;
+      const channelTripsit = channel;
 
       const channelSanctuary = interaction.options.getChannel('sanctuary');
       const channelGeneral = interaction.options.getChannel('general');
@@ -227,7 +219,7 @@ async function tripsit(
       // Save this info to the DB
       await db.discord_guilds.update({
         where: {
-          id: (interaction.guild as Guild).id,
+          id: guild.id,
         },
         data: {
           channel_sanctuary: channelSanctuary ? channelSanctuary.id : null,
@@ -268,14 +260,14 @@ async function tripsit(
 
 async function techhelp(
   interaction:ChatInputCommandInteraction,
+  guild: Guild,
+  channel: TextBasedChannel,
 ) {
-  if (!interaction.guild) return;
-  if (!interaction.channel) return;
-  if (interaction.channel.type !== ChannelType.GuildText) return;
+  if (channel.type !== ChannelType.GuildText) return;
 
   // Can't defer cuz there's a modal
   // await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const channelPerms = await checkChannelPermissions(interaction.channel, [
+  const channelMissing = await missingPermission(channel, [
     'ViewChannel' as PermissionResolvable,
     'SendMessages' as PermissionResolvable,
     'SendMessagesInThreads' as PermissionResolvable,
@@ -285,10 +277,10 @@ async function techhelp(
     'ManageThreads' as PermissionResolvable,
     // 'EmbedLinks' as PermissionResolvable,
   ]);
-  if (!channelPerms.hasPermission) {
-    log.error(F, `Missing TS channel permission ${channelPerms.permission} in ${interaction.channel}!`);
+  if (channelMissing) {
+    log.error(F, `Missing TS channel permission ${channelMissing} in ${channel}!`);
     await interaction.reply({
-      content: stripIndents`Missing ${channelPerms.permission} permission in ${interaction.channel}!
+      content: stripIndents`Missing ${channelMissing} permission in ${channel}!
     In order to setup the tripsitting feature I need:
     View Channel - to see the channel
     Send Messages - to send messages
@@ -302,24 +294,30 @@ async function techhelp(
     return;
   }
 
-  const titleText = `**Welcome to ${interaction.guild.name}'s technical help channel!**`;
+  // Only TripSit's own guild has the teams behind its own issue buttons.
+  const hasTripsitButtons = guild.id === env.DISCORD_GUILD_ID;
+  const tripsitLines = Object.values(tripsitIssueTypes).map(issue => `• **${issue.name}**: ${issue.blurb}`);
+  const tripsitText = hasTripsitButtons
+    ? `\n\n**These buttons go straight to the team that handles them:**\n${tripsitLines.join('\n')}`
+    : '';
+
+  const titleText = `**Welcome to ${guild.name}'s technical help channel!**`;
   const footerText = '🛑 Please do not message anyone directly! 🛑';
   let modalText = stripIndents`
-      This channel can be used to get in contact with the ${interaction.guild.name}'s team for **technical** assistance/feedback!
+      This channel can be used to get in contact with the ${guild.name}'s team for **technical** assistance/feedback!
 
-      **Discord-specific issues, feedback or questions** can be discussed with the team via the **blue🟦button**.
+      **Discord-specific issues, feedback or questions** can be discussed with the team via the **Discord issue!** button.${tripsitText}
 
-      **Other issues, questions, feedback** can be privately discussed with the team with the **grey button**.
+      **Other issues, questions, feedback** can be privately discussed with the team with the **I have something else!** button.
       
       We value your input, no matter how small. Please let us know if you have any questions or feedback!
       
       Thanks for reading, stay safe!
     `;
 
-  // const guildData = await getGuild(interaction.guild.id);
   const guildData = await db.discord_guilds.update({
     where: {
-      id: interaction.guild.id,
+      id: guild.id,
     },
     data: {
       role_techhelp: interaction.options.getRole('roletechreviewer', true).id,
@@ -327,66 +325,43 @@ async function techhelp(
   });
 
   if (guildData.channel_tripsit) {
-    const channelTripsit = interaction.guild.channels.fetch(guildData.channel_tripsit);
-    modalText += `\n\n**If you need psychological help try ${channelTripsit.toString()}!**`;
+    const channelTripsit = await guild.channels.fetch(guildData.channel_tripsit);
+    modalText += `\n\n**If you need psychological help try ${channelTripsit}!**`;
   }
 
   await interaction.showModal(new ModalBuilder()
     .setCustomId(`helpdeskModal~${interaction.id}`)
     .setTitle('Setup your HelpDesk room!')
-    .addComponents(
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Title')
-            .setValue(stripIndents`${titleText}`)
-            .setStyle(TextInputStyle.Short)
-            .setRequired(true)
-            .setCustomId('titleMessage'),
-        ),
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Intro Message')
-            .setValue(stripIndents`${modalText}`)
-            .setStyle(TextInputStyle.Paragraph)
-            .setRequired(true)
-            .setCustomId('introMessage'),
-        ),
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Footer')
-            .setValue(stripIndents`${footerText}`)
-            .setStyle(TextInputStyle.Short)
-            .setRequired(true)
-            .setCustomId('footerMessage'),
-        ),
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Title').setTextInputComponent(new TextInputBuilder()
+
+        .setValue(stripIndents`${titleText}`)
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setCustomId('titleMessage')),
+      new LabelBuilder().setLabel('Intro Message').setTextInputComponent(new TextInputBuilder()
+
+        .setValue(stripIndents`${modalText}`)
+        .setStyle(TextInputStyle.Paragraph)
+        .setRequired(true)
+        .setCustomId('introMessage')),
+      new LabelBuilder().setLabel('Footer').setTextInputComponent(new TextInputBuilder()
+
+        .setValue(stripIndents`${footerText}`)
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setCustomId('footerMessage')),
     ));
 
-  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('helpdeskModal');
-  interaction.awaitModalSubmit({ filter, time: 0 })
+  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('helpdeskModal') && i.customId.split('~')[1] === interaction.id;
+  awaitModal(interaction, filter)
     .then(async i => {
-      if (i.customId.split('~')[1] !== interaction.id) return;
       if (!i.guild) return;
       await i.deferReply({ flags: MessageFlags.Ephemeral });
 
       const introMessage = i.fields.getTextInputValue('introMessage');
       const titleMessage = i.fields.getTextInputValue('titleMessage');
       const footerMessage = i.fields.getTextInputValue('footerMessage');
-
-      // Create a new button embed
-      const row = new ActionRowBuilder<ButtonBuilder>()
-        .addComponents(
-          new ButtonBuilder()
-            .setCustomId('techHelpClick~discord')
-            .setLabel('Discord issue!')
-            .setStyle(ButtonStyle.Primary),
-          new ButtonBuilder()
-            .setCustomId('techHelpClick~other')
-            .setLabel('I have something else!')
-            .setStyle(ButtonStyle.Secondary),
-        );
 
       const embed = new EmbedBuilder()
         .setTitle(titleMessage)
@@ -395,7 +370,7 @@ async function techhelp(
         .setColor(Colors.Blue);
 
       // We need to send the message, otherwise it has the "user used /setup tripsit" at the top
-      await (i.channel as TextChannel).send({ embeds: [embed], components: [row] });
+      await (i.channel as TextChannel).send({ embeds: [embed], components: techHelpButtonRows(hasTripsitButtons) });
       await i.editReply({ content: 'Setup complete!' });
     });
 }
@@ -406,7 +381,7 @@ async function rules(
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   await (interaction.channel as TextChannel).send({
     content: stripIndents`
-**By using and remaining connected to this discord you signify your agreement of TripSit's full terms and conditions: https://github.com/TripSit/rules/blob/main/termsofservice.md **
+**By using and remaining connected to this discord you signify your agreement of TripSit's full terms and conditions: https://tripsit.me/terms **
 If you do not agree to this policy, do not use this site.
 \u200B
  `,
@@ -519,18 +494,10 @@ async function ticketbooth(
 
 async function helper(
   interaction:ChatInputCommandInteraction,
+  guild: Guild,
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  if (!interaction.guild) return;
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
+  const guildData = await getOrCreateGuild(guild.id);
 
   if (!guildData.channel_tripsit || !guildData.channel_tripsitmeta) {
     await interaction.editReply({
@@ -547,10 +514,9 @@ async function helper(
   }
 
   const channelTripsit = await interaction.client.channels.fetch(guildData.channel_tripsit) as TextChannel;
-  // const channelMetatripsit = await interaction.client.channels.fetch(guildData.channel_tripsitmeta) as TextChannel;
 
   const messageText = stripIndents`
-   ${interaction.guild?.name} is run by volunteers and we're always looking for people who want to help out!
+   ${guild.name} is run by volunteers and we're always looking for people who want to help out!
   
   While we do value lived/living experience with drug use it is not required to be an effective Helper: \
 as long as you have a general understanding of how drugs work and how hey interact with mental health conditions we do not require a formal education for users interested in taking on the helper role. 
@@ -594,25 +560,9 @@ export async function helperButton(
   if (!interaction.member) return;
   // Check that the user has completed the course and wasnt just given the role
 
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
+  const guildData = await getOrCreateGuild(interaction.guild?.id);
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: interaction.user.id,
-    },
-    create: {
-      discord_id: interaction.user.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(interaction.user.id);
   const target = interaction.member as GuildMember;
 
   if (!guildData.role_helper) {
@@ -631,12 +581,40 @@ export async function helperButton(
     return;
   }
 
+  const role = await interaction.guild.roles.fetch(guildData.role_helper);
+  if (!role) {
+    await interaction.reply({
+      content: stripIndents`It looks like the guilds helper role was deleted, talk to the server admin about this! They may need to re-run \`/setup tripsit\``,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  // Removing the role needs no course or account checks, so answer it before the slow Moodle lookup can
+  // run past Discord's three-second window for the first reply.
+  if (target.roles.cache.has(role.id)) {
+    await target.roles.remove(role);
+    await interaction.reply({
+      content: stripIndents`Your helper role has been removed. If you ever want to re-apply it, just click the button again!`,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  if (userData.helper_role_ban) {
+    await interaction.reply({
+      content: 'Unable to add this role. If you feel this is an error, please talk to the team!',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
   const moodleProfile = await profile(interaction.user.id);
   log.debug(F, `Moodle Profile: ${JSON.stringify(moodleProfile, null, 2)}`);
   if (!moodleProfile.fullName) {
     await interaction.reply({
       content: stripIndents`You need to link your Trip Sit Learn account to your Discord account first!
-      
+
       Visit [Trip Sit Learn](<${env.MOODLE_URL}>) to create an account and then use \`/learn link\``,
       flags: MessageFlags.Ephemeral,
     });
@@ -651,45 +629,7 @@ export async function helperButton(
     return;
   }
 
-  // Do everything else
-
-  const role = await interaction.guild?.roles.fetch(guildData.role_helper);
-
-  const user = await db.users.findUnique({
-    where: {
-      discord_id: target.user.id,
-    },
-  });
-
-  const userHasBeenAHelper = user?.last_was_helper !== null;
-
-  if (!user) {
-    log.error(F, `No user found for discord_id: ${target.user.id}`);
-    return;
-  }
-
-  if (!role) {
-    await interaction.reply({
-      content: stripIndents`It looks like the guilds helper role was deleted, talk to the server admin about this! They may need to re-run \`/setup tripsit\``,
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
-
-  // If the role being requested is the Helper or Contributor role, check if they have been banned first
-  if (role.id === guildData.role_helper && userData.helper_role_ban) {
-    await interaction.editReply({ content: 'Unable to add this role. If you feel this is an error, please talk to the team!' });
-    return;
-  }
-
-  if (target.roles.cache.has(role.id)) {
-    await target.roles.remove(role);
-    await interaction.reply({
-      content: stripIndents`Your helper role has been removed. If you ever want to re-apply it, just click the button again!`,
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
+  const userHasBeenAHelper = Boolean(userData.last_was_helper);
 
   if (userHasBeenAHelper && !target.roles.cache.has(role.id)) {
     await target.roles.add(role);
@@ -708,58 +648,46 @@ export async function helperButton(
   const modal = new ModalBuilder()
     .setCustomId(`"ID":"RR","II":"${interaction.id}"`)
     .setTitle(`${role.name} Introduction`)
-    .addComponents(
-      new ActionRowBuilder<TextInputBuilder>().addComponents(
-        new TextInputBuilder()
-          .setCustomId('introduction')
-          .setRequired(true)
-          .setLabel('Tell us a bit about yourself!')
-          .setPlaceholder(`Why do you want to be a ${role.name}? All responses will be sent to the channel!`)
-          .setMaxLength(600)
-          .setStyle(TextInputStyle.Paragraph),
-      ),
-      new ActionRowBuilder<TextInputBuilder>().addComponents(
-        new TextInputBuilder()
-          .setCustomId('strengths')
-          .setRequired(true)
-          .setLabel('What are you good at?')
-          .setPlaceholder('What makes you awesome?')
-          .setMaxLength(500)
-          .setStyle(TextInputStyle.Paragraph),
-      ),
-      new ActionRowBuilder<TextInputBuilder>().addComponents(
-        new TextInputBuilder()
-          .setCustomId('weaknesses')
-          .setRequired(true)
-          .setLabel('What about you could be better?')
-          .setPlaceholder('No one is perfect <3')
-          .setMaxLength(500)
-          .setStyle(TextInputStyle.Paragraph),
-      ),
-      new ActionRowBuilder<TextInputBuilder>().addComponents(
-        new TextInputBuilder()
-          .setCustomId('animal')
-          .setRequired(true)
-          .setLabel('What is your favorite animal?')
-          .setPlaceholder('This is the only question that anyone really cares about, pick carefully!')
-          .setMaxLength(100)
-          .setStyle(TextInputStyle.Paragraph),
-      ),
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Tell us a bit about yourself!').setTextInputComponent(new TextInputBuilder()
+        .setCustomId('introduction')
+        .setRequired(true)
+
+        .setPlaceholder(`Why do you want to be a ${role.name}? All responses will be sent to the channel!`)
+        .setMaxLength(600)
+        .setStyle(TextInputStyle.Paragraph)),
+      new LabelBuilder().setLabel('What are you good at?').setTextInputComponent(new TextInputBuilder()
+        .setCustomId('strengths')
+        .setRequired(true)
+
+        .setPlaceholder('What makes you awesome?')
+        .setMaxLength(500)
+        .setStyle(TextInputStyle.Paragraph)),
+      new LabelBuilder().setLabel('What about you could be better?').setTextInputComponent(new TextInputBuilder()
+        .setCustomId('weaknesses')
+        .setRequired(true)
+
+        .setPlaceholder('No one is perfect <3')
+        .setMaxLength(500)
+        .setStyle(TextInputStyle.Paragraph)),
+      new LabelBuilder().setLabel('What is your favorite animal?').setTextInputComponent(new TextInputBuilder()
+        .setCustomId('animal')
+        .setRequired(true)
+
+        .setPlaceholder('This is the only question that anyone really cares about, pick carefully!')
+        .setMaxLength(100)
+        .setStyle(TextInputStyle.Paragraph)),
     );
   await interaction.showModal(modal);
 
   // Collect a modal submit interaction
   const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('"ID":"RR"');
-  interaction.awaitModalSubmit({ filter, time: 0 })
+  awaitModal(interaction, filter)
     .then(async i => {
-      // log.debug(F, `${JSON.stringify(i.customId)}`);
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       const {
         II,
       } = JSON.parse(`{${i.customId}}`);
-      await (interaction.member as GuildMember).roles.add(role);
-
-      // log.debug(F, `II: ${II}`);
 
       if (II !== interaction.id) return;
       if (!i.guild) return;
@@ -772,7 +700,6 @@ export async function helperButton(
       const strengthMessage = i.fields.getTextInputValue('strengths');
       const weaknessMessage = i.fields.getTextInputValue('weaknesses');
       const animalMessage = i.fields.getTextInputValue('animal');
-      // log.debug(F, `introMessage: ${introMessage}`);
 
       await target.roles.add(role);
 
@@ -950,7 +877,7 @@ export const setup: SlashCommand = {
 
     if (!interaction.guild) {
       log.error(F, 'how to tripsit: no guild');
-      await interaction.reply(guildOnly);
+      await interaction.reply(SETUP_GUILD_ONLY);
       return false;
     }
 
@@ -958,17 +885,17 @@ export const setup: SlashCommand = {
     if (command === 'applications') {
       await applicationSetup(interaction);
     } else if (command === 'techhelp') {
-      await techhelp(interaction);
+      await techhelp(interaction, interaction.guild, interaction.channel);
     } else if (command === 'rules') {
       await rules(interaction);
     } else if (command === 'tripsit') {
-      await tripsit(interaction);
+      await tripsit(interaction, interaction.guild, interaction.channel);
     } else if (command === 'ticketbooth') {
       await ticketbooth(interaction);
     } else if (command === 'help') {
       await help(interaction);
     } else if (command === 'helper') {
-      await helper(interaction);
+      await helper(interaction, interaction.guild);
     }
     return true;
   },

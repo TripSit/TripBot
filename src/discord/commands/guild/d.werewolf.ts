@@ -30,6 +30,7 @@ import {
   renderLobby,
   renderNightPhase,
   WerewolfModalId,
+  WerewolfSelectMenuId,
 } from '../../utils/werewolf';
 
 const F = f(__filename);
@@ -302,6 +303,42 @@ export async function werewolfDiary(interaction: ButtonInteraction): Promise<voi
       }
     })
     .catch(() => null); // benign: the modal was never submitted within the timeout window
+}
+
+const werewolfButtonHandlers: Record<string, (interaction: ButtonInteraction) => Promise<void>> = {
+  werewolfHow,
+  werewolfDiary,
+  werewolfStart,
+  werewolfKill,
+  werewolfHang,
+  werewolfPeek,
+  werewolfProtect,
+  werewolfRevenge,
+  werewolfJoin: async interaction => {
+    await interaction.deferUpdate();
+    await interaction.editReply(await werewolfJoin(interaction));
+  },
+  werewolfLeave: async interaction => {
+    await interaction.deferUpdate();
+    await interaction.editReply(await werewolfLeave(interaction));
+  },
+};
+
+// Single entry point for every werewolf button; the action is the custom id up to the first '~'.
+export async function werewolfButton(interaction: ButtonInteraction): Promise<void> {
+  const handler = werewolfButtonHandlers[interaction.customId.split('~')[0]];
+  if (handler) await handler(interaction);
+}
+
+// The acting player's id is embedded in each select menu's custom id, so anyone else is ignored.
+export async function werewolfSelect(interaction: StringSelectMenuInteraction): Promise<void> {
+  const [menuId, actorId] = interaction.customId.split('~');
+  if (actorId !== interaction.user.id) {
+    log.debug(F, 'Werewolf select menu used by someone other than the authorized player');
+    return;
+  }
+  if (menuId === WerewolfSelectMenuId.PEEK_SELECT) await werewolfPeekSelect(interaction);
+  else if (menuId === WerewolfSelectMenuId.PROTECT_SELECT) await werewolfProtectSelect(interaction);
 }
 
 export const werewolf: SlashCommand = {

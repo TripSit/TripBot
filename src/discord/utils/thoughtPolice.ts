@@ -7,10 +7,6 @@ import { stripIndents } from 'common-tags';
 
 import { bigBrother } from '../../global/utils/thoughtPolice';
 
-// import log from '../../global/utils/log';
-// import {parse} from 'path';
-// const F = f(__filename);
-
 export default thoughtPolice;
 
 /**
@@ -19,12 +15,9 @@ export default thoughtPolice;
  * @return {Promise<void>}
  */
 export async function thoughtPolice(message:Message): Promise<void> {
-  // log.debug(F, `${message.member!.displayName} said "${message.cleanContent}"`);
   const channelModlog = await message.client.channels.fetch(env.CHANNEL_MODLOG) as TextChannel;
 
   const result = await bigBrother(message.cleanContent.toLowerCase());
-
-  // log.debug(F, `result: ${result}`);
 
   if (result && result === 'offensive') {
     message.delete();
@@ -33,10 +26,14 @@ export async function thoughtPolice(message:Message): Promise<void> {
         Please use non-offensive language so we can all have a good time, thank you for cooperating!
         `);
     if (channelModlog) {
-      await channelModlog.send(stripIndents`
+      // The quoted text can contain pings, which must not fire in the log channel
+      await channelModlog.send({
+        content: stripIndents`
             ${message.member?.displayName} said "${message.cleanContent}" in ${(message.channel as TextChannel).name}
             I removed it but keep an eye on them!
-            `);
+            `,
+        allowedMentions: { parse: [] },
+      });
     }
     // case 'harm':
     //   if (channelModerators) {

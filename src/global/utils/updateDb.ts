@@ -3,7 +3,7 @@
 /* eslint-disable no-console */
 /* eslint-disable no-unused-vars */
 /* eslint-disable camelcase */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 
 import fs from 'fs/promises';
 import axios from 'axios';
@@ -16,6 +16,10 @@ import {
   ComboData,
 } from 'tripsit_drug_db';
 import path from 'path';
+import loadedCombinedDb from '../../../assets/data/combinedDB.json';
+import loadedTripsitDb from '../../../assets/data/tripsitDB.json';
+import loadedCombos from '../../../assets/data/tripsitCombos.json';
+import { getOrCreateUser } from './dbRecords';
 import {
   CbSubstance,
   Strength,
@@ -29,101 +33,100 @@ import {
   Duration,
 } from '../@types/combined';
 import {
-  Dose as PwDose,
-  Duration as PwDuration,
   PwSubstance,
   Range,
 } from '../@types/psychonaut';
 
 // Limits API calls during development
 const useCache = env.NODE_ENV === 'development';
+const SOURCE_TIMEOUT_MS = 15_000;
+
+type SourceData<T> = { data: T; downloaded: boolean };
 
 const F = f(__filename);
+
+/** True when a dosage list already has an entry with exactly this name. */
+const hasDoseNamed = (dosage: Dosage[] | undefined, name: string): boolean => (
+  dosage?.some(doseVal => doseVal.name === name) ?? false
+);
+
+const emptyToNull = (value?: string | null): string | null => {
+  const trimmed = value?.trim();
+  return trimmed === undefined || trimmed === '' ? null : trimmed;
+};
 
 const dataFolder = path.join(__dirname, '../../../assets/data');
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function saveData(data: any, fileName: string): Promise<string> {
-  // log.debug(F, 'Starting save!');
-
   const filePath = path.join(dataFolder, `${fileName}.json`);
-
-  // log.debug(F, `Saving ${Object.values(data).length} data  to ${filePath}!`);
 
   await fs.writeFile(filePath, JSON.stringify(data, null, 2));
 
-  return new Promise(resolve => {
-    resolve(filePath);
-  });
+  return Promise.resolve(filePath);
 }
 
-async function getTSData(): Promise<{
-  [key: string]: Drug;
-}> {
+async function getTSData(): Promise<SourceData<Record<string, Drug>>> {
   // Check if the cache exists, and if so, use it.
   if (useCache) {
     try {
       const rawData = await fs.readFile(path.join(dataFolder, 'tripsitDB.json'));
-      // log.debug(F, `Got ${Object.keys(newData).length} drugs from TripSit Drug Cache!`);
-      return JSON.parse(rawData.toString());
+      return { data: JSON.parse(rawData.toString()), downloaded: false };
     } catch (err) {
       log.error(F, `Error reading TripSit Drug Cache: ${err}`);
     }
   }
-
-  // log.debug(F, '[getTSData] Getting data from TripSit API!');
 
   let drugData: {
     [key: string]: Drug;
   };
 
   try {
-    const data = await axios.get('https://raw.githubusercontent.com/TripSit/drugs/main/drugs.json');
+    const data = await axios.get('https://raw.githubusercontent.com/TripSit/drugs/main/drugs.json', {
+      timeout: SOURCE_TIMEOUT_MS,
+      signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+    });
     drugData = data.data as {
       [key: string]: Drug;
     };
-  } catch (err) {
+  } catch (error) {
     log.error(F, 'Error getting data from TripSit API');
-    return {};
+    throw error;
   }
 
   log.info(F, `Got ${Object.keys(drugData).length} drugs from TripSit API!`);
 
-  await saveData(drugData, 'tripsitDB');
-
-  return drugData;
+  return { data: drugData, downloaded: true };
 }
 
-async function getTSCombos(): Promise<Combos> {
+async function getTSCombos(): Promise<SourceData<Combos>> {
   // Check if the cache exists, and if so, use it.
 
   if (useCache) {
     try {
       const rawData = await fs.readFile(path.join(dataFolder, 'tripsitCombos.json'));
-      // log.debug(F, `Got ${Object.keys(newData).length} drugs from TripSit Combo Cache!`);
-      return JSON.parse(rawData.toString());
+      return { data: JSON.parse(rawData.toString()), downloaded: false };
     } catch (err) {
       log.error(F, `Error reading TripSit Combo Cache: ${err}`);
     }
   }
 
-  const tsComboResponse = await axios.get('https://raw.githubusercontent.com/TripSit/drugs/main/combos.json');
+  const tsComboResponse = await axios.get('https://raw.githubusercontent.com/TripSit/drugs/main/combos.json', {
+    timeout: SOURCE_TIMEOUT_MS,
+    signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+  });
   const tsComboData = tsComboResponse.data as Combos;
 
   log.info(F, `Got ${Object.keys(tsComboData).length} combos from TripSit API!`);
 
-  await saveData(tsComboData, 'tripsitCombos');
-
-  return tsComboData;
+  return { data: tsComboData, downloaded: true };
 }
 
-async function getPWData(): Promise<PwSubstance[]> {
-  // log.debug(F, 'Starting!');
+async function getPWData(): Promise<SourceData<PwSubstance[]>> {
   if (useCache) {
     try {
       const rawData = await fs.readFile(path.join(dataFolder, 'psychonautDB.json'));
-      // log.debug(F, `Got ${Object.keys(newData).length} drugs from Psychonaut Drug Cache!`);
-      return JSON.parse(rawData.toString());
+      return { data: JSON.parse(rawData.toString()), downloaded: false };
     } catch (err) {
       log.error(F, `Error reading PW Cache: ${err}`);
     }
@@ -133,7 +136,9 @@ async function getPWData(): Promise<PwSubstance[]> {
     substances: PwSubstance[];
   };
   try {
-    pwResponse = await new GraphQLClient('https://api.psychonautwiki.org').request(`
+    pwResponse = await new GraphQLClient('https://api.psychonautwiki.org', {
+      signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+    }).request(`
     {
       substances(limit: 1000) {
         url
@@ -151,17 +156,16 @@ async function getPWData(): Promise<PwSubstance[]> {
         roa {oral {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}} sublingual {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}} buccal {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}} insufflated {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}} rectal {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}} transdermal {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}} subcutaneous {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}} intramuscular {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}} intravenous {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}} smoked {name dose {units threshold heavy common {min max} light {min max} strong {min max}} duration { afterglow {min max units} comeup {min max units} duration {min max units} offset {min max units} onset {min max units} peak {min max units} total {min max units}} bioavailability {min max}}}    }
     }
     `);
-  } catch (err) {
+  } catch (error) {
     log.error(F, 'Error getting data from Psychonaut API');
-    return [];
+    throw error;
   }
 
   const { substances } = pwResponse;
 
   log.info(F, `Got ${substances.length} drugs from Psychonaut API!`);
 
-  await saveData(substances, 'psychonautDB');
-  return substances;
+  return { data: substances, downloaded: true };
 }
 
 async function formatTsDuration(
@@ -175,11 +179,9 @@ async function formatTsDuration(
   const periodName = type.slice(0, 1).toUpperCase() + type.slice(1) as Period; // Capitalize the first letter
 
   if (durationData.value) {
-    const roaEntry = combinedDrug.roas?.find(roa => roa.name === 'Oral') || {} as Roa;
+    const roaEntry = combinedDrug.roas?.find(roa => roa.name === 'Oral') ?? {} as Roa;
 
-    if (!roaEntry.duration) {
-      roaEntry.duration = [];
-    }
+    roaEntry.duration ??= [];
 
     // Check if the periodName already exists in the roaEntry duration list
     if (roaEntry.duration.find(duration => duration.name === periodName)) {
@@ -193,11 +195,9 @@ async function formatTsDuration(
   } else {
     Object.entries(durationData).forEach(([durationKey, durationValue]) => {
       if (durationKey !== '_unit') {
-        const roaEntry = combinedDrug.roas?.find(roa => roa.name === durationKey) || {} as Roa;
+        const roaEntry = combinedDrug.roas?.find(roa => roa.name === durationKey) ?? {} as Roa;
 
-        if (!roaEntry.duration) {
-          roaEntry.duration = [];
-        }
+        roaEntry.duration ??= [];
 
         // Check if the periodName already exists in the roaEntry duration list
         if (roaEntry.duration.find(duration => duration.name === periodName)) {
@@ -218,7 +218,7 @@ async function combinePw(
 ) {
   pwData.forEach(pwDrug => {
     // Check if the drug already exists in the combinedDb
-    const combinedDrug = combinedDb.find(drug => drug.name.toLowerCase() === pwDrug.name.toLowerCase()) || {} as CbSubstance;
+    const combinedDrug = combinedDb.find(drug => drug.name.toLowerCase() === pwDrug.name.toLowerCase()) ?? {} as CbSubstance;
 
     combinedDrug.url = pwDrug.url;
     // combinedDrug.experiencesUrl = // Tripsit only
@@ -226,15 +226,12 @@ async function combinePw(
     combinedDrug.aliases = pwDrug.commonNames ?? undefined;
     combinedDrug.aliasesStr = pwDrug.commonNames ? pwDrug.commonNames.join(', ') : undefined;
     combinedDrug.summary = pwDrug.summary.length > 0 ? pwDrug.summary : undefined;
-    // combinedDrug.reagents = // Tripsit only
-    // combinedDrug.classes = pwDrug.class;
     combinedDrug.toxicity = pwDrug.toxicity ?? undefined;
     combinedDrug.addictionPotential = pwDrug.addictionPotential ?? undefined;
     combinedDrug.tolerance = pwDrug.tolerance ?? undefined;
     combinedDrug.crossTolerances = pwDrug.crossTolerances ?? undefined;
 
     if (pwDrug.roa) {
-      // combinedDrug.roas = [];
       Object.entries(pwDrug.roa).forEach(([roaName, pwRoa]) => {
         if (!pwRoa) return;
         const roaEntry = {
@@ -265,7 +262,7 @@ async function combinePw(
               const { max } = doseData as Range;
               doseString = `${min}-${max} ${units}`;
             } else {
-              doseString = `${doseData} ${units}`;
+              doseString = `${JSON.stringify(doseData)} ${units}`;
             }
 
             const doseEntry = {
@@ -279,7 +276,7 @@ async function combinePw(
           if (pwRoa.duration) {
             roaEntry.duration = [];
             Object.keys(pwRoa.duration).forEach(durationName => {
-              const duration = (pwRoa.duration as PwDuration)[durationName as keyof typeof pwRoa.duration];
+              const duration = pwRoa.duration[durationName as keyof typeof pwRoa.duration];
               if (!duration) return;
               if (!duration.min) return;
               const durationMax = duration.max ? `-${duration.max}` : null;
@@ -299,9 +296,7 @@ async function combinePw(
           }
 
           if (roaEntry.dosage && roaEntry.dosage.length > 0 && roaEntry.duration && roaEntry.duration.length > 0) {
-            if (!combinedDrug.roas) {
-              combinedDrug.roas = [] as Roa[];
-            }
+            combinedDrug.roas ??= [] as Roa[];
             combinedDrug.roas.push(roaEntry);
           }
         }
@@ -382,6 +377,83 @@ async function combinePw(
   });
 }
 
+// This is the order we want the strengths to be in
+const TS_STRENGTHS = [
+  'Threshold',
+  'Light',
+  'Common',
+  'Strong',
+  'Heavy',
+  'Dangerous',
+  'Fatal',
+];
+
+/**
+ * Turns plain doses like "10-20mg" into "10-20 mg". Anything that does not fit that exact shape ("200mg+",
+ * "50mg-70mg", "100+mg", "7.5-15mg/kg") keeps the TripSit wording, because rebuilding it would drop the "or more",
+ * the unit or the upper bound. Returns null when the text has no number.
+ */
+export function parseDoseValue(strengthData: string): string | null {
+  const trimmed = strengthData.trim();
+  let end = trimmed.length;
+  while (end > 0 && trimmed[end - 1] === '.') end -= 1;
+  const text = trimmed.slice(0, end);
+  if (!/\d/.test(text)) return null;
+
+  const plain = /^(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?([a-zA-Z]+)?$/.exec(text);
+  if (!plain) return text;
+
+  const [, min, max, unit = ''] = plain;
+  const maxString = max ? `-${parseFloat(max)}` : '';
+  return `${parseFloat(min)}${maxString} ${unit}`;
+}
+
+/** Adds the dosage of one route of administration from the TripSit data to the combined drug. */
+function addTsDoseRoa(tsDrug: Drug, combinedDrug: CbSubstance, doseRoa: string, dosage: NonNullable<TsDose[keyof TsDose]>): void {
+  const roaEntry = combinedDrug.roas?.find(roa => roa.name === doseRoa) ?? {} as Roa;
+  roaEntry.name = doseRoa;
+  let roaNote = tsDrug.dose_note;
+
+  // Sort the keys according to that order
+  const sortedKeys = Object.keys(dosage).sort(
+    (a, b) => TS_STRENGTHS.indexOf(a) - TS_STRENGTHS.indexOf(b),
+  );
+
+  // For each strength in the ROA
+  sortedKeys.forEach(strength => {
+    // Check if the strength already exists from PW and if so, skip it
+    if (hasDoseNamed(roaEntry.dosage, strength)) {
+      return;
+    }
+
+    const strengthData = dosage[strength as keyof typeof dosage] as string;
+
+    if (strength.toLowerCase() === 'note') {
+      roaNote = strengthData;
+      return;
+    }
+
+    const value = parseDoseValue(strengthData);
+    if (value === null) return;
+
+    roaEntry.dosage ??= [];
+
+    // Check if the strength is included as a Name value
+    if (TS_STRENGTHS.includes(strength)) {
+      roaEntry.dosage.push({
+        name: strength.slice(0, 1).toUpperCase() + strength.slice(1) as Strength,
+        value,
+        note: roaNote,
+      });
+    } else {
+      log.info(F, `[combineTs] ${tsDrug.name} has an unrecognized strength: ${strength}`);
+    }
+  });
+  const roas = combinedDrug.roas ?? [] as Roa[];
+  roas.push(roaEntry);
+  Object.assign(combinedDrug, { roas });
+}
+
 async function combineTs(
   tsData: {
     [key: string]: Drug;
@@ -389,57 +461,46 @@ async function combineTs(
   combinedDb: CbSubstance[],
 ) {
   Object.keys(tsData).forEach(key => {
-    const tsDrug = tsData[key as keyof typeof tsData] as Drug;
+    const tsDrug = tsData[key as keyof typeof tsData];
 
     // Check if the drug already exists in the combinedDb
-    let combinedDrug = combinedDb.find(drug => drug.name.toLowerCase() === tsDrug.name.toLowerCase());
+    // Add the drug when psychonaut did not list it. A const keeps the narrowing inside the callbacks below.
+    const combinedDrug = combinedDb.find(drug => drug.name.toLowerCase() === tsDrug.name.toLowerCase())
+      ?? (() => {
+        const added = {
+          name: tsDrug.name,
+          url: `https://wiki.tripsit.me/wiki/${tsDrug.name}`,
+        } as CbSubstance;
+        combinedDb.push(added);
+        return added;
+      })();
 
-    // if (combinedDrug) {
-    //   log.debug(F, `[combineData] ${tsDrug.name} already exists in the combined DB!`);
-    // }
-
-    if (!combinedDrug) {
-      // log.debug(F, `(${combinedDbLength}) ${tsDrug.name} does not exist in the combined DB!`);
-      combinedDb.push({
-        name: tsDrug.name,
-        url: `https://wiki.tripsit.me/wiki/${tsDrug.name}`,
-      } as CbSubstance);
-
-      combinedDrug = combinedDb.find(drug => drug.name.toLowerCase() === tsDrug.name.toLowerCase()) as CbSubstance;
-    }
-
-    if (tsDrug.links && tsDrug.links.experiences) {
+    if (tsDrug.links?.experiences) {
       combinedDrug.experiencesUrl = tsDrug.links.experiences;
     }
 
-    // combinedDrug.name = tsDrug.pretty_name;
-
     if (tsDrug.aliases) {
       // Go through combinedDrug.aliases and add any aliases that don't already exist
-      if (!combinedDrug.aliases) {
-        combinedDrug.aliases = [];
-      }
+      combinedDrug.aliases ??= [];
       tsDrug.aliases.forEach(alias => {
         if (!combinedDrug?.aliases?.includes(alias)) {
           combinedDrug?.aliases?.push(alias);
         }
       });
 
-      if (!combinedDrug.aliasesStr) {
-        combinedDrug.aliasesStr = tsDrug.aliases.join(', ');
-      }
+      combinedDrug.aliasesStr ??= tsDrug.aliases.join(', ');
       tsDrug.aliases.forEach(alias => {
         if (!combinedDrug?.aliasesStr?.includes(alias)) {
-          (combinedDrug as CbSubstance).aliasesStr = `${(combinedDrug as CbSubstance).aliasesStr}, ${alias}`;
+          combinedDrug.aliasesStr = `${combinedDrug.aliasesStr}, ${alias}`;
         }
       });
     }
 
-    if (tsDrug.properties && tsDrug.properties.summary) {
+    if (tsDrug.properties?.summary) {
       combinedDrug.summary = tsDrug.properties.summary;
     }
 
-    if (tsDrug.properties && tsDrug.properties['test-kits']) {
+    if (tsDrug.properties?.['test-kits']) {
       combinedDrug.reagents = tsDrug.properties['test-kits'];
     }
 
@@ -584,15 +645,17 @@ async function combineTs(
           chemicalList.push(chemFound as Chemical);
         } else if (psychoactiveFound) {
           psychoactiveList.push(psychoactiveFound as Psychoactive);
+        /* v8 ignore start -- the tables above are static and consistent; this only fires if a category is added without a name */
         } else {
           log.info(F, `[combineTs] ${tsDrug.name} has an unrecognized category: ${mappedCategory}`);
           log.info(F, `Originally ${category} > ${mappedCategory}`);
         }
+        /* v8 ignore stop */
       });
 
       combinedDrug.classes = {
-        psychoactive: psychoactiveList.sort() as [Psychoactive],
-        chemical: chemicalList.sort() as [Chemical],
+        psychoactive: [...psychoactiveList].sort((a, b) => a.localeCompare(b)) as [Psychoactive],
+        chemical: [...chemicalList].sort((a, b) => a.localeCompare(b)) as [Chemical],
       };
     }
 
@@ -609,98 +672,26 @@ async function combineTs(
        || tsDrug.properties.bioavailability
     ) {
       if (tsDrug.formatted_dose) {
-        const dose = tsDrug.formatted_dose as TsDose;
-        Object.entries(dose).forEach(([doseRoa, dosage]) => {
-          if (!combinedDrug) return;
-          const roaEntry = combinedDrug.roas?.find(roa => roa.name === doseRoa) || {} as Roa;
-          roaEntry.name = doseRoa;
-          let roaNote = tsDrug.dose_note;
-
-          // This is the order we want them to be in
-          const strengths = [
-            'Threshold',
-            'Light',
-            'Common',
-            'Strong',
-            'Heavy',
-            'Dangerous',
-            'Fatal',
-          ];
-
-          // Sort the keys according to that order
-          const sortedKeys = Object.keys(dosage).sort(
-            (a, b) => strengths.indexOf(a) - strengths.indexOf(b),
-          );
-
-          // For each strength in the ROA
-          sortedKeys.forEach(strength => {
-            // Check if the strength already exists from PW and if so, skip it
-            if (roaEntry.dosage?.find(doseVal => doseVal.name === strength as Strength)) {
-              return;
-            }
-
-            const strengthData = dosage[strength as keyof typeof dosage] as string;
-
-            if (strength.toLowerCase() === 'note') {
-              roaNote = strengthData;
-            } else {
-              // This essentially looks for "(any digit) (optional dash) (any digit) (optional unit)"
-              const regex = /(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?([a-zA-Z]+)?/;
-              const match = RegExp(regex).exec(strengthData);
-
-              // This is mostly for type-safety
-              if (match) {
-                // The minimum number is the first number to appear
-                const strengthMinNumber = parseFloat(match[1]);
-
-                // The max number m ay not appear at all
-                const strengthMaxNumber = match[2]
-                  ? parseFloat(match[2])
-                  : null;
-
-                if (!roaEntry.dosage) {
-                  roaEntry.dosage = [];
-                }
-
-                const roaUnit = match[3] ? match[3] : '';
-                const maxString = strengthMaxNumber ? `-${strengthMaxNumber}` : '';
-
-                // Check if the strength is included as a Name value
-                if (strengths.includes(strength as Strength)) {
-                  roaEntry.dosage.push({
-                    name: strength.slice(0, 1).toUpperCase() + strength.slice(1) as Strength,
-                    value: `${strengthMinNumber}${maxString} ${roaUnit}`,
-                    note: roaNote,
-                  });
-                } else {
-                  log.info(F, `[combineTs] ${tsDrug.name} has an unrecognized strength: ${strength}`);
-                }
-              }
-            }
-          });
-          if (!combinedDrug.roas) {
-            combinedDrug.roas = [] as Roa[];
-          }
-          combinedDrug.roas.push(roaEntry);
-        });
+        const dose = tsDrug.formatted_dose;
+        Object.entries(dose).forEach(([doseRoa, dosage]) => addTsDoseRoa(tsDrug, combinedDrug, doseRoa, dosage));
       }
 
       if (tsDrug.formatted_onset) {
-        formatTsDuration(tsDrug.formatted_onset as TsDuration, 'Onset', combinedDrug);
+        formatTsDuration(tsDrug.formatted_onset, 'Onset', combinedDrug);
       }
       if (tsDrug.formatted_duration) {
-        formatTsDuration(tsDrug.formatted_duration as TsDuration, 'Duration', combinedDrug);
+        formatTsDuration(tsDrug.formatted_duration, 'Duration', combinedDrug);
       }
       if (tsDrug.formatted_aftereffects) {
-        formatTsDuration(tsDrug.formatted_aftereffects as TsDuration, 'After Effects', combinedDrug);
+        formatTsDuration(tsDrug.formatted_aftereffects, 'After Effects', combinedDrug);
       }
     }
 
     if (tsDrug.combos) {
       combinedDrug.interactions = [];
-      Object.keys(tsDrug.combos).forEach(comboName => {
-        if (!tsDrug.combos) return;
-        const combo = tsDrug.combos[comboName as keyof typeof tsDrug.combos] as ComboData;
+      const { combos } = tsDrug;
+      Object.keys(combos).forEach(comboName => {
+        const combo = combos[comboName as keyof typeof combos] as ComboData;
         const interactionEntry = {
           status: combo.status as Status,
           name: comboName,
@@ -714,11 +705,67 @@ async function combineTs(
           interactionEntry.sources = combo.sources;
         }
 
-        if (!combinedDrug) return;
         combinedDrug.interactions?.push(interactionEntry);
       });
     }
   });
+}
+
+export async function syncDrugNames(combinedDb: CbSubstance[]): Promise<void> {
+  const rows = await db.drug_names.findMany({ select: { name: true } });
+  const known = new Set(rows.map(row => row.name.trim().toLowerCase()));
+  const missing = combinedDb.filter(drug => !known.has(drug.name.trim().toLowerCase()));
+  if (missing.length === 0) return;
+
+  const botUser = await getOrCreateUser(env.DISCORD_CLIENT_ID);
+
+  let added = 0;
+  for (const drug of missing) { // eslint-disable-line no-restricted-syntax
+    const name = drug.name.trim();
+    // The same name can appear twice in the batch, or as an earlier drug's alias; it must only be created once
+    if (!known.has(name.toLowerCase())) {
+      known.add(name.toLowerCase());
+      const aliases = (drug.aliases ?? []).map(alias => alias.trim()).filter(alias => {
+        const isNew = !known.has(alias.toLowerCase());
+        known.add(alias.toLowerCase());
+        return isNew;
+      });
+
+      // eslint-disable-next-line no-await-in-loop
+      await db.drugs.create({
+        data: {
+          summary: emptyToNull(drug.summary),
+          psychonaut_wiki_url: emptyToNull(drug.url),
+          errowid_experiences_url: emptyToNull(drug.experiencesUrl),
+          last_updated_by: botUser.id,
+          drug_names: {
+            create: [
+              { name, type: 'COMMON', is_default: true },
+              ...aliases.map(alias => ({ name: alias, type: 'COMMON' as const, is_default: false })),
+            ],
+          },
+        },
+      });
+      added += 1;
+    }
+  }
+
+  log.info(F, `Added ${added} new drugs to drug_names`);
+}
+
+/**
+ * The drug data is loaded from the JSON files once, when each module is first imported, so a refreshed file on
+ * disk would never be seen until a restart. Every importer holds the same module object, so replacing its
+ * contents in place makes /drug, /combo and the API serve the new data immediately.
+ */
+function refreshLoadedData(combinedDb: CbSubstance[], tsData: { [key: string]: Drug }, tsCombos: Combos): void {
+  const combined = loadedCombinedDb as unknown as CbSubstance[];
+  combined.splice(0, combined.length, ...combinedDb);
+  const tripsit = loadedTripsitDb as unknown as Record<string, Drug>;
+  Object.keys(tripsit).forEach(key => { delete tripsit[key]; });
+  Object.assign(tripsit, tsData);
+  Object.keys(loadedCombos).forEach(key => { Reflect.deleteProperty(loadedCombos, key); });
+  Object.assign(loadedCombos, tsCombos);
 }
 
 export default async function updateDrugDb():Promise<void> {
@@ -728,21 +775,35 @@ export default async function updateDrugDb():Promise<void> {
   //   fs.mkdirSync(assetFolder);
   // }
 
-  // // Check if the data folder exists and if not, create  it
-  // if (!fs.existsSync(dataFolder)) {
-  //   fs.mkdirSync(dataFolder);
-  // }
+  let tsCombos: SourceData<Combos>;
+  let pwData: SourceData<PwSubstance[]>;
+  let tsData: SourceData<Record<string, Drug>>;
+  try {
+    tsCombos = await getTSCombos();
+    pwData = await getPWData();
+    tsData = await getTSData();
+    await combinePw(pwData.data, combinedDb);
+    await combineTs(tsData.data, combinedDb);
+    if (!combinedDb.length || !Object.keys(tsData.data).length) {
+      throw new Error('Downloaded drug data is empty');
+    }
+  } catch (error) {
+    if (!loadedCombinedDb.length || !Object.keys(loadedTripsitDb).length) throw error;
+    log.warn(F, 'Drug data refresh failed; keeping cached data until the next update attempt.');
+    return;
+  }
 
-  await getTSCombos();
-  const pwData = await getPWData();
-  // log.debug(F, `Got ${pwData.length} drugs from Psychonaut Wiki`);
-  await combinePw(pwData, combinedDb);
-  // const pwDrugs = combinedDb.length;
-  // log.debug(F, `Added ${combinedDb.length} drugs to the combined DB!`);
-  const tsData = await getTSData();
-  // log.debug(F, `Got ${Object.keys(tsData).length} drugs from TripSit`);
-  await combineTs(tsData, combinedDb);
-  // log.debug(F, `Added ${combinedDb.length - pwDrugs} drugs to the combined DB (and merged the rest) !`);
+  // Publish only after every source has downloaded and combined successfully.
+  if (tsCombos.downloaded) await saveData(tsCombos.data, 'tripsitCombos');
+  if (pwData.downloaded) await saveData(pwData.data, 'psychonautDB');
+  if (tsData.downloaded) await saveData(tsData.data, 'tripsitDB');
   const filePath = await saveData(combinedDb, 'combinedDB');
   log.info(F, `Updated combinedDB of ${combinedDb.length} drugs to ${filePath}`);
+  refreshLoadedData(combinedDb, tsData.data, tsCombos.data);
+
+  try {
+    await syncDrugNames(combinedDb);
+  } catch (err) {
+    log.error(F, `Error syncing drug_names: ${err}`);
+  }
 }

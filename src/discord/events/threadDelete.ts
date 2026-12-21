@@ -1,3 +1,6 @@
+import postAuditLog from '@discord/utils/auditLog';
+import { restoreRolesForDeletedTicket } from '@discord/utils/tripsitme';
+import { AuditLogEvent } from 'discord.js';
 import {
   ThreadDeleteEvent,
 } from '../@types/eventDef';
@@ -9,10 +12,15 @@ const F = f(__filename); // eslint-disable-line @typescript-eslint/no-unused-var
 export const threadDelete: ThreadDeleteEvent = {
   name: 'threadDelete',
   async execute(thread) {
-    // Only run on Tripsit, we don't want to snoop on other guilds ( ͡~ ͜ʖ ͡°)
     if (!thread.guild) return;
-    if (thread.guild.id !== env.DISCORD_GUILD_ID) return;
-    log.info(F, `Thread ${thread.name} was deleted.`);
+    await postAuditLog({
+      guild: thread.guild,
+      type: AuditLogEvent.ThreadDelete,
+      subject: `Thread **${thread.toString()}**`,
+      action: 'deleted',
+      targetId: thread.id,
+      caller: F,
+    });
 
     // Find if the channel is used as a thread_id in any tickets
     const ticketData = await db.user_tickets.findFirst({
@@ -35,6 +43,13 @@ export const threadDelete: ThreadDeleteEvent = {
           status: 'DELETED',
         },
       });
+
+      // Maintenance skips DELETED tickets, so give the member their roles back now
+      try {
+        await restoreRolesForDeletedTicket(thread.guild, ticketData);
+      } catch (err) {
+        log.error(F, `Failed to restore roles for a deleted ticket thread: ${err}`);
+      }
     }
   },
 };

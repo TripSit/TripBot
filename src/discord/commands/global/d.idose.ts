@@ -1,22 +1,19 @@
-import { drug_mass_unit, drug_roa } from '@db/tripbot';
-import { ButtonStyle, ChannelType, MessageFlags } from 'discord-api-types/v10';
+import { MessageFlags } from 'discord-api-types/v10';
 import {
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonInteraction,
   ChatInputCommandInteraction,
   Colors,
-  ComponentType,
   EmbedBuilder,
   SlashCommandBuilder,
   time,
 } from 'discord.js';
 import { idose } from '../../../global/commands/g.idose';
+import {
+  DOSE_ROUTES, DOSE_UNITS, doseUnitShort, parseDoseRoute, parseDoseUnit,
+} from '../../../global/utils/doseOptions';
 import { parseDuration } from '../../../global/utils/parseDuration';
 import { SlashCommand } from '../../@types/commandDef';
 import { embedTemplate } from '../../utils/embedTemplate';
-
-// const F = f(__filename);
+import { runPager } from '../../utils/pager';
 
 /**
  * Shows iDose history one entry at a time, most recent first.
@@ -24,59 +21,16 @@ import { embedTemplate } from '../../utils/embedTemplate';
  * Next button is disabled on the last (oldest) entry.
  * @param {ChatInputCommandInteraction} interaction The deferred interaction to edit
  * @param {EmbedBuilder[]} pages One embed per dose entry, ordered most recent first
- * @param {number} timeout How long (ms) to keep the buttons active
  * @return {Promise<void>}
  */
 async function idoseHistoryPagination(
   interaction: ChatInputCommandInteraction,
   pages: EmbedBuilder[],
-  timeout = 120000,
 ): Promise<void> {
-  let page = 0;
-
-  const buildRow = (current: number) => new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId('idoseBack')
-      .setLabel('Back')
-      .setStyle(ButtonStyle.Primary)
-      .setDisabled(current === 0),
-    new ButtonBuilder()
-      .setCustomId('idoseNext')
-      .setLabel('Next')
-      .setStyle(ButtonStyle.Primary)
-      .setDisabled(current === pages.length - 1),
-  );
-
-  const message = await interaction.editReply({
-    embeds: [pages[page]],
-    components: [buildRow(page)],
-  });
-
-  const collector = message.createMessageComponentCollector({
-    filter: i => i.user.id === interaction.user.id && (i.customId === 'idoseBack' || i.customId === 'idoseNext'),
-    componentType: ComponentType.Button,
-    time: timeout,
-  });
-
-  collector.on('collect', async (i: ButtonInteraction) => {
-    if (i.customId === 'idoseNext') {
-      page = Math.min(page + 1, pages.length - 1);
-    } else {
-      page = Math.max(page - 1, 0);
-    }
-    await i.update({
-      embeds: [pages[page]],
-      components: [buildRow(page)],
-    });
-  });
-
-  collector.on('end', async () => {
-    const disabledRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      ...buildRow(page).components.map(button => button.setDisabled(true)),
-    );
-    await interaction.editReply({ components: [disabledRow] }).catch(() => {
-      // Message was deleted before the collector ended — nothing to disable.
-    });
+  await runPager(interaction, {
+    pageCount: pages.length,
+    idPrefix: 'idose',
+    renderPage: async index => ({ embeds: [pages[index]] }),
   });
 }
 
@@ -89,19 +43,7 @@ export const dIdose: SlashCommand = {
     .addSubcommand(subcommand => subcommand
       .setName('set')
       .setDescription('Record when you dosed something')
-      .addNumberOption(option => option.setName('volume').setDescription('How much?').setRequired(true))
-      .addStringOption(option => option
-        .setName('units')
-        .setDescription('What units?')
-        .setRequired(true)
-        .addChoices(
-          { name: 'mg (milligrams)', value: 'MG' },
-          { name: 'mL (milliliters)', value: 'ML' },
-          { name: 'µg (micrograms/ug/mcg)', value: 'µG' },
-          { name: 'g (grams)', value: 'G' },
-          { name: 'oz (ounces)', value: 'OZ' },
-          { name: 'fl oz (fluid ounces)', value: 'FLOZ' },
-        ))
+      // Substance and route come first so the unit and route suggestions can use them
       .addStringOption(option => option
         .setName('substance')
         .setDescription('What Substance?')
@@ -111,19 +53,13 @@ export const dIdose: SlashCommand = {
         .setName('roa')
         .setDescription('How did you take it?')
         .setRequired(true)
-        .addChoices(
-          { name: 'Oral', value: 'ORAL' },
-          { name: 'Insufflated (Snorted)', value: 'INSUFFLATED' },
-          { name: 'Inhaled', value: 'INHALED' },
-          { name: 'Sublingual (Tongue)', value: 'SUBLINGUAL' },
-          { name: 'Buccal (Gums)', value: 'BUCCAL' },
-          { name: 'Rectal (Butt)', value: 'RECTAL' },
-          { name: 'Intramuscular (IM)', value: 'INTRAMUSCULAR' },
-          { name: 'Intravenous (IV)', value: 'INTRAVENOUS' },
-          { name: 'Subcutanious (IM)', value: 'SUBCUTANIOUS' },
-          { name: 'Topical (On Skin)', value: 'TOPICAL' },
-          { name: 'Transdermal (Past Skin)', value: 'TRANSDERMAL' },
-        ))
+        .setAutocomplete(true))
+      .addNumberOption(option => option.setName('volume').setDescription('How much?').setRequired(true))
+      .addStringOption(option => option
+        .setName('units')
+        .setDescription('What units?')
+        .setRequired(true)
+        .setAutocomplete(true))
       .addStringOption(option => option.setName('offset').setDescription('How long ago? EG: 4 hours 32 mins ago')))
     .addSubcommand(subcommand => subcommand.setName('get').setDescription('Get your dosage records!'))
     .addSubcommand(subcommand => subcommand
@@ -134,8 +70,8 @@ export const dIdose: SlashCommand = {
         .setDescription('Which record? (0, 1, 2, etc)')
         .setRequired(true))),
   async execute(interaction) {
-    const ephemeral = interaction.channel?.type !== ChannelType.DM ? MessageFlags.Ephemeral : undefined;
-    await interaction.deferReply({ flags: ephemeral });
+    // Dose records are private health information: always reply ephemerally, and never copy them into a DM.
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const command = interaction.options.getSubcommand() as 'get' | 'set' | 'delete';
     const embed = embedTemplate();
 
@@ -144,8 +80,8 @@ export const dIdose: SlashCommand = {
 
     const substance = interaction.options.getString('substance');
     const volume = interaction.options.getNumber('volume');
-    const units = interaction.options.getString('units') as drug_mass_unit | null;
-    const roa = interaction.options.getString('roa') as drug_roa | null;
+    const units = parseDoseUnit(interaction.options.getString('units'));
+    const roa = parseDoseRoute(interaction.options.getString('roa'));
     const offset = interaction.options.getString('offset');
 
     // log.debug(`[${PREFIX}]
@@ -165,9 +101,21 @@ export const dIdose: SlashCommand = {
       date.setTime(date.getTime() - out);
     }
 
-    const response = await idose(command, recordNumber, userId, substance, volume, units, roa, date);
+    // Route and unit are autocomplete fields, so they may hold anything the user typed
+    if (command === 'set' && (!roa || !units)) {
+      await interaction.editReply({
+        content: !roa
+          ? `Pick a route from the list: ${DOSE_ROUTES.map(route => route.label).join(', ')}.`
+          : `Pick a unit from the list: ${DOSE_UNITS.map(unit => unit.short).join(', ')}.`,
+      });
+      return false;
+    }
 
-    if (response[0] && response[0].name === 'Error') {
+    const response = await idose(command, recordNumber, userId, {
+      substance, volume, units, roa, date,
+    });
+
+    if (response[0]?.name === 'Error') {
       await interaction.editReply({ content: response[0].value });
       return false;
     }
@@ -184,30 +132,21 @@ export const dIdose: SlashCommand = {
 
       await idoseHistoryPagination(interaction, pages);
     }
-    if (command === 'set') {
-      if (roa === null) {
-        return false;
-      }
-
+    if (command === 'set' && roa && units) {
       const timeString = time(date).valueOf().toString();
       const relative = time(date, 'R');
 
       const routeStr = roa.charAt(0).toUpperCase() + roa.slice(1).toLowerCase();
 
       const embedField = {
-        name: `You dosed ${volume} ${units} of ${substance} ${routeStr}`,
+        name: `You dosed ${volume} ${doseUnitShort(units)} of ${substance} ${routeStr}`,
         value: `${relative} on ${timeString}`,
       };
       embed.setColor(Colors.DarkBlue);
       embed.setTitle('New iDose entry:');
       embed.addFields(embedField);
 
-      if (interaction.channel?.type === ChannelType.DM) {
-        await interaction.editReply({ embeds: [embed] });
-      } else {
-        await interaction.editReply({ embeds: [embed] });
-        await interaction.user.send({ embeds: [embed] });
-      }
+      await interaction.editReply({ embeds: [embed] });
     }
     return true;
   },

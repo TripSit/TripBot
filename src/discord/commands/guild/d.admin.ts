@@ -1,5 +1,6 @@
 import {
   ChatInputCommandInteraction,
+  GuildMember,
   SlashCommandBuilder,
   TextChannel,
   ActivityType,
@@ -14,6 +15,7 @@ import { findXPfromLevel } from '../../../global/utils/experience';
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
 import deployCommands from '../../utils/commandDeploy';
+import { getOrCreateUser } from '../../../global/utils/dbRecords';
 
 const F = f(__filename);
 
@@ -24,7 +26,7 @@ async function restart(
   await interaction.editReply('Restarting');
   const channelTripbot = interaction.guild?.channels.cache.get(env.CHANNEL_BOTLOG) as TextChannel;
   if (channelTripbot) {
-    await channelTripbot.send(`${interaction.member} restarted the bot <@${env.DISCORD_OWNER_ID}>.`);
+    await channelTripbot.send(`${interaction.member as GuildMember} restarted the bot <@${env.DISCORD_OWNER_ID}>.`);
   }
   // This doesn't work for some reason
   // Process.exit() doesn't work in a lambda function
@@ -38,7 +40,7 @@ async function rebuild(
   await interaction.editReply('Rebuilding');
   const channelTripbot = interaction.guild?.channels.cache.get(env.CHANNEL_BOTLOG) as TextChannel;
   if (channelTripbot) {
-    await channelTripbot.send(`${interaction.member} triggered a rebuild <@${env.DISCORD_OWNER_ID}>.`);
+    await channelTripbot.send(`${interaction.member as GuildMember} triggered a rebuild <@${env.DISCORD_OWNER_ID}>.`);
   }
 
   axios.post('https://drone.tripsit.me/api/repos/TripSit/TripBot/builds', {}, {
@@ -59,10 +61,9 @@ async function deploy(
   await interaction.editReply('Deploying commands!!');
   const channelTripbot = interaction.guild?.channels.cache.get(env.CHANNEL_BOTLOG) as TextChannel;
   if (channelTripbot) {
-    await channelTripbot.send(`${interaction.member} triggered a command deploy <@${env.DISCORD_OWNER_ID}>.`);
+    await channelTripbot.send(`${interaction.member as GuildMember} triggered a command deploy <@${env.DISCORD_OWNER_ID}>.`);
   }
   const commandData = await deployCommands();
-  // log.debug(F, `CommandData: ${JSON.stringify(commandData, null, 2)}`);
   log.info(F, stripIndents`
     I deployed ${commandData.globalCommands.length + commandData.guildCommands.length} commands!
     ${commandData.globalCommands.length} global commands and ${commandData.guildCommands.length} guild commands`);
@@ -145,7 +146,7 @@ async function setStatus(
     default:
       statusType = ActivityType.Playing;
   }
-  await interaction.client.user?.setActivity(status, { type: statusType });
+  interaction.client.user?.setActivity(status, { type: statusType });
   await interaction.editReply(`Status set to ${statusType} ${status}`);
 }
 
@@ -167,15 +168,7 @@ async function overwriteUserData(
     return;
   }
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: member.id,
-    },
-    create: {
-      discord_id: member.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(member.id);
 
   const experienceData = await db.user_experience.findFirst({
     where: {

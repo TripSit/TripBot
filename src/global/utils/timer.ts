@@ -1,18 +1,21 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import {
   ActivityType,
   CategoryChannel,
   ChannelType,
   Colors,
+  DiscordAPIError,
   Guild,
+  GuildBasedChannel,
   GuildMember,
   PermissionResolvable,
+  RESTJSONErrorCodes,
   TextChannel,
   ThreadChannel,
+  User,
 } from 'discord.js';
 import Parser from 'rss-parser';
 import { DateTime } from 'luxon';
-import axios from 'axios'; // eslint-disable-line
 import { stripIndents } from 'common-tags';
 import {
   experience_category, experience_type, ticket_status, ticket_type,
@@ -24,14 +27,17 @@ import { embedTemplate } from '../../discord/utils/embedTemplate';
 import { experience } from './experience';
 import { profile } from '../commands/g.learn';
 import getTripSitStatistics from '../commands/g.tripsitstats';
+import { getOrCreateGuild } from './dbRecords';
+import {
+  pruneModerationActions, pruneModThreads, purgeInactiveUsers, reconcileLiftedBans,
+} from '../commands/g.privacy';
+import { deleteDiscordPrivacyData, deleteStaleModThread } from '../../discord/utils/privacyDeletion';
+import { fetchGuildBanIds } from '../../discord/utils/guildBans';
+import deleteGuestAnnouncement from '../../discord/utils/guestRetention';
+import { remindUnansweredTripSitTicket } from '../../discord/utils/tripsitResponseReminder';
+import { readdHelperToActiveThreads } from '../../discord/utils/tripsitme';
 
 const F = f(__filename);
-
-// const lastReminder = {} as {
-//   [key: string]: DateTime;
-// };
-
-// const newRecordString = '🎈🎉🎊 New Record 🎊🎉🎈';
 
 type RedditItem = {
   title: string,
@@ -52,9 +58,14 @@ type RedditFeed = {
   items: RedditItem[];
 };
 
-// const intervalP = env.NODE_ENV === 'production' ? 1000 * 30 : 1000 * 1;
-
 export default runTimer;
+
+async function waitForTimerTasks(tasks: Promise<unknown>[]): Promise<void> {
+  const results = await Promise.allSettled(tasks);
+  results.forEach(result => {
+    if (result.status === 'rejected') log.error(F, `Timer task failed: ${result.reason}`);
+  });
+}
 
 async function checkReminders() { // eslint-disable-line @typescript-eslint/no-unused-vars
   // log.debug(F, 'Checking reminders...');
@@ -64,7 +75,7 @@ async function checkReminders() { // eslint-disable-line @typescript-eslint/no-u
   if (reminderData.length > 0) {
     // Loop through each reminder
     // for (const reminder of reminderData) {
-    reminderData.forEach(async reminder => {
+    await waitForTimerTasks(reminderData.map(async reminder => {
       // Check if the reminder is ready to be triggered
       if (reminder.trigger_at) {
         if (DateTime.fromJSDate(reminder.trigger_at) <= DateTime.local()) {
@@ -101,265 +112,354 @@ async function checkReminders() { // eslint-disable-line @typescript-eslint/no-u
       } else {
         log.error(F, `Reminder ${reminder.id} has no trigger date!`);
       }
-    });
+    }));
   }
 }
 
+type TicketRow = Awaited<ReturnType<typeof db.user_tickets.findMany>>[number];
+type GuildRow = Awaited<ReturnType<typeof db.discord_guilds.findMany>>[number];
+type UserRow = Awaited<ReturnType<typeof db.users.upsert>>;
+
+async function restoreTicketRoles(ticket: TicketRow, userData: UserRow): Promise<void> {
+  /* v8 ignore next -- tickets belong to users that were seen on Discord */
+  if (!userData.discord_id || !ticket.thread_id) return;
+  const discordUser = await discordClient.users.fetch(userData.discord_id);
+  /* v8 ignore next -- users.fetch rejects instead of resolving empty */
+  if (!discordUser) return;
+  try {
+    const threadChannel = await discordClient.channels.fetch(ticket.thread_id) as ThreadChannel;
+    const guild = await discordClient.guilds.fetch(threadChannel.guild.id);
+    const guildData = await getOrCreateGuild(guild.id);
+    const searchResults = await guild.members.search({ query: discordUser.username });
+    /* v8 ignore next -- members that left the guild are not found; nothing to restore */
+    if (searchResults.size === 0) return;
+    const member = await guild.members.fetch(discordUser);
+    if (!member || !userData.roles) return;
+
+    const myMember = guild.members.me as GuildMember;
+    const myRole = myMember.roles.highest;
+
+    // Restore the old roles
+    const restoredRoleIds: string[] = [];
+    await waitForTimerTasks(userData.roles.split(',').map(async role => {
+      const roleObj = await guild.roles.fetch(role);
+      if (roleObj && roleObj.name !== '@everyone'
+          && roleObj.id !== guildData.role_needshelp
+          && roleObj.comparePositionTo(myRole) < 0
+          && member.guild.id !== env.DISCORD_BL_ID
+      ) {
+        // Check if the bot has permission to add the role
+        log.debug(F, `Adding ${userData.discord_id}'s ${role} role`);
+        try {
+          await member.roles.add(roleObj);
+          restoredRoleIds.push(roleObj.id);
+        } catch (err) {
+          log.error(F, stripIndents`Failed to add ${member.displayName}'s ${roleObj.name}\
+           role in ${member.guild.name}: ${err}`);
+        }
+      }
+    }));
+
+    await readdHelperToActiveThreads(guild, guildData, member, restoredRoleIds, ticket.thread_id);
+
+    // Remove the needshelp role
+    const needshelpRole = await guild.roles.fetch(guildData.role_needshelp as string);
+    if (needshelpRole && needshelpRole.comparePositionTo(myRole) < 0) {
+      await member.roles.remove(needshelpRole);
+    }
+  } catch {
+    // Thread was likely manually deleted
+  }
+}
+
+async function archiveTicket(ticket: TicketRow): Promise<void> {
+  // Keep the original six-day deletion deadline; archiving must not extend ticket retention.
+  const updatedTicket = ticket;
+  updatedTicket.status = 'ARCHIVED' as ticket_status;
+  updatedTicket.type ??= 'TRIPSIT' as ticket_type;
+  updatedTicket.deleted_at ??= DateTime.fromJSDate(ticket.archived_at).plus(
+    env.NODE_ENV === 'production' ? { days: 3 } : { minutes: 15 },
+  ).toJSDate();
+
+  await db.user_tickets.update({
+    where: {
+      id: updatedTicket.id,
+    },
+    data: {
+      status: updatedTicket.status,
+      deleted_at: updatedTicket.deleted_at,
+      type: updatedTicket.type,
+      first_message_id: updatedTicket.first_message_id,
+    },
+  });
+
+  // Archive the thread on discord
+  if (ticket.thread_id) {
+    try {
+      const thread = await global.discordClient.channels.fetch(ticket.thread_id) as ThreadChannel;
+      await thread.setArchived(true);
+      log.debug(F, `Archived thread ${thread.name}`);
+    } catch {
+      // Thread was likely manually deleted
+    }
+  }
+
+  // Restore roles on the user
+  const userData = await db.users.upsert({
+    where: {
+      id: ticket.user_id,
+    },
+    create: {},
+    update: {},
+  });
+  await restoreTicketRoles(ticket, userData);
+
+  // Roles are only kept while a ticket is open
+  if (userData.roles) {
+    await db.users.update({ where: { id: userData.id }, data: { roles: null } });
+  }
+}
+
+async function deleteTicket(ticket: TicketRow): Promise<void> {
+  log.debug(F, `Deleting ticket ${ticket.id}...`);
+
+  await deleteGuestAnnouncement(ticket);
+
+  // Delete ticket and metadata threads before clearing their IDs from the retention row.
+  const threadIds = [ticket.thread_id, ticket.meta_thread_id].filter((id): id is string => Boolean(id));
+  for (const threadId of threadIds) { // eslint-disable-line no-restricted-syntax
+    try {
+      const channel = await global.discordClient.channels.fetch(threadId); // eslint-disable-line no-await-in-loop
+      if (!channel) continue; // eslint-disable-line no-continue
+      if (!channel.isThread()) throw new Error(`Ticket cleanup target ${threadId} is not a thread`);
+      const thread = channel as ThreadChannel;
+      await thread.delete(); // eslint-disable-line no-await-in-loop
+      log.debug(F, `Ticket thread ${threadId} was deleted`);
+    } catch (error) {
+      if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownChannel) continue; // eslint-disable-line no-continue
+      // The bot cannot see or manage the thread (removed from the guild or channel, or permissions revoked),
+      // so retrying every run only spams the error channel. Clear the reference instead.
+      if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.MissingAccess) {
+        log.debug(F, `Ticket thread ${threadId} is not accessible; clearing its reference`);
+        continue; // eslint-disable-line no-continue
+      }
+      log.error(F, 'Failed to delete a ticket thread; ticket cleanup will retry.');
+      throw error;
+    }
+  }
+  await db.user_tickets.update({
+    where: {
+      id: ticket.id,
+    },
+    data: {
+      status: 'DELETED' as ticket_status,
+      thread_id: null,
+      meta_thread_id: null,
+      first_message_id: null,
+      closed_by: null,
+      reopened_by: null,
+    },
+  });
+}
+
+async function processTicket(ticket: TicketRow): Promise<void> {
+  // Retry cleanup of legacy deleted rows that still contain Discord references.
+  if (ticket.status === 'DELETED' && (ticket.thread_id || ticket.meta_thread_id || ticket.first_message_id)) {
+    await deleteTicket(ticket);
+    return;
+  }
+
+  // Check if the ticket is ready to be archived
+  if (ticket.archived_at
+    && ticket.status !== 'ARCHIVED'
+    && ticket.status !== 'DELETED'
+    && DateTime.fromJSDate(ticket.archived_at) <= DateTime.local()) {
+    await archiveTicket(ticket);
+  }
+
+  // Check if the ticket is ready to be deleted
+  if (ticket.deleted_at
+    && ticket.status === 'ARCHIVED'
+    && DateTime.fromJSDate(ticket.deleted_at) <= DateTime.local()
+  ) {
+    await deleteTicket(ticket);
+  }
+  await remindUnansweredTripSitTicket(ticket);
+}
+
+// Archived threads in the meta channel that no ticket tracks (made with Discord's own "Create Thread") are deleted
+// after this many days without a message.
+const META_THREAD_IDLE_DAYS = 30;
+
+async function deleteStaleThread(thread: ThreadChannel, channel: TextChannel, idleDays = 6): Promise<void> {
+  // Failsafe for orphaned archived threads after their retention window (six days for TripSit threads).
+  try {
+    await thread.fetch();
+
+    // Get messages and filter out system messages
+    const messages = await thread.messages.fetch({ limit: 10 }); // Fetch more to account for system messages
+    const userMessages = messages.filter(msg => !msg.system);
+    const lastUserMessage = userMessages.first();
+
+    if (lastUserMessage && DateTime.fromJSDate(lastUserMessage.createdAt) <= DateTime.local().minus({ days: idleDays })) {
+      await thread.delete();
+      log.debug(F, `Deleted thread ${thread.name} in ${channel.name} after ${idleDays} days of inactivity`);
+    }
+  } catch {
+    // Thread was likely manually deleted
+  }
+}
+
+async function cleanTripsitThreads(guildData: GuildRow): Promise<void> {
+  let guild: Guild;
+  try {
+    guild = await discordClient.guilds.fetch(guildData.id);
+  } catch {
+    // Guild was likely deleted
+    return;
+  }
+  if (!guild || !guildData.channel_tripsit) return;
+
+  let channel: TextChannel;
+  try {
+    channel = await guild.channels.fetch(guildData.channel_tripsit) as TextChannel;
+  } catch {
+    // Channel was likely deleted, remove it from the db
+    const newGuildData = guildData;
+    newGuildData.channel_tripsit = null;
+
+    await db.discord_guilds.update({
+      where: {
+        id: newGuildData.id,
+      },
+      data: {
+        channel_tripsit: newGuildData.channel_tripsit,
+      },
+    });
+    return;
+  }
+  const tripsitPerms = await checkChannelPermissions(channel, [
+    'ViewChannel' as PermissionResolvable,
+    'ManageThreads' as PermissionResolvable,
+  ]);
+
+  if (!tripsitPerms.hasPermission) {
+    return;
+  }
+
+  const threadList = await channel.threads.fetch({
+    archived: {
+      type: 'private',
+      fetchAll: true,
+      before: new Date().setDate(new Date().getDate() - 6),
+    },
+  });
+  await waitForTimerTasks(threadList.threads.map(thread => deleteStaleThread(thread, channel)));
+}
+
+async function cleanMetaThreads(guildData: GuildRow): Promise<void> {
+  if (!guildData.channel_tripsitmeta) return;
+  let channel: TextChannel;
+  try {
+    const guild = await discordClient.guilds.fetch(guildData.id);
+    channel = await guild.channels.fetch(guildData.channel_tripsitmeta) as TextChannel;
+  } catch {
+    // Guild or channel is gone; the meta channel setting is managed by /setup, so leave it alone.
+    return;
+  }
+  if (!channel) return;
+  const metaPerms = await checkChannelPermissions(channel, [
+    'ViewChannel' as PermissionResolvable,
+    'ManageThreads' as PermissionResolvable,
+  ]);
+  if (!metaPerms.hasPermission) return;
+
+  // Threads a ticket still points at are deleted together with that ticket, so leave them to the ticket cleanup.
+  const ticketThreads = await db.user_tickets.findMany({
+    where: { meta_thread_id: { not: null } },
+    select: { meta_thread_id: true },
+  });
+  const ticketThreadIds = new Set(ticketThreads.map(ticket => ticket.meta_thread_id));
+
+  const before = new Date().setDate(new Date().getDate() - META_THREAD_IDLE_DAYS);
+  const archived = await Promise.all((['public', 'private'] as const).map(type => channel.threads.fetch({
+    archived: { type, fetchAll: true, before },
+  })));
+  const untracked = archived
+    .flatMap(list => [...list.threads.values()])
+    .filter(thread => !ticketThreadIds.has(thread.id));
+  await waitForTimerTasks(untracked.map(thread => deleteStaleThread(thread, channel, META_THREAD_IDLE_DAYS)));
+}
+
 async function checkTickets() { // eslint-disable-line @typescript-eslint/no-unused-vars
-  // log.debug(F, 'Checking tickets...');
   // Process tickets
   const ticketData = await db.user_tickets.findMany();
   // Loop through each ticket
-  if (ticketData.length > 0) {
-    ticketData.forEach(async ticket => {
-      // const archiveDate = DateTime.fromJSDate(ticket.archived_at);
-      // const deleteDate = DateTime.fromJSDate(ticket.deleted_at);
-      // log.debug(F, `Ticket: ${ticket.id} archives on ${archiveDate.toLocaleString(DateTime.DATETIME_FULL)} deletes on ${deleteDate.toLocaleString(DateTime.DATETIME_FULL)}`);
-      // Check if the ticket is ready to be archived
-      if (ticket.archived_at
-        && ticket.status !== 'ARCHIVED'
-        && ticket.status !== 'DELETED'
-        && ticket.status !== 'PAUSED'
-        && DateTime.fromJSDate(ticket.archived_at) <= DateTime.local()) {
-        // log.debug(F, `Archiving ticket ${ticket.id}...`);
+  await waitForTimerTasks(ticketData.map(ticket => processTicket(ticket)));
 
-        // Archive the ticket set the deleted time to 1 week from now
+  // Empty guest sessions and deleted guest tickets retain no identity metadata.
+  const expiredGuests = await db.webchat_sessions.findMany({
+    where: {
+      OR: [{ ticket: { status: 'DELETED' } }, { expires_at: { lte: new Date() }, ticket_id: null }],
+    },
+  });
+  await waitForTimerTasks((expiredGuests ?? []).map(session => db.$transaction(async tx => {
+    await tx.user_tickets.deleteMany({ where: { user_id: session.user_id } });
+    await tx.users.delete({ where: { id: session.user_id } });
+  })));
 
-        const updatedTicket = ticket;
-        updatedTicket.status = 'ARCHIVED' as ticket_status;
-        updatedTicket.deleted_at = env.NODE_ENV === 'production'
-          ? DateTime.local().plus({ days: 3 }).toJSDate()
-          : DateTime.local().plus({ minutes: 1 }).toJSDate();
-        if (!updatedTicket.description) {
-          updatedTicket.description = 'Ticket archived';
-        }
-        if (!updatedTicket.type) {
-          updatedTicket.type = 'TRIPSIT' as ticket_type;
-        }
-        if (!updatedTicket.first_message_id) {
-          updatedTicket.first_message_id = '123';
-        }
+  // As a failsafe, delete orphaned archived TripSit threads after six days of inactivity.
+  const guildDataList = await db.discord_guilds.findMany();
+  await waitForTimerTasks(guildDataList.map(guildData => cleanTripsitThreads(guildData)));
+  await waitForTimerTasks(guildDataList.map(guildData => cleanMetaThreads(guildData)));
+}
 
-        // await ticketUpdate(updatedTicket);
-        await db.user_tickets.update({
-          where: {
-            id: updatedTicket.id,
-          },
-          data: {
-            status: updatedTicket.status,
-            deleted_at: updatedTicket.deleted_at,
-            description: updatedTicket.description,
-            type: updatedTicket.type,
-            first_message_id: updatedTicket.first_message_id,
-          },
-        });
-
-        // Archive the thread on discord
-        if (ticket.thread_id) {
-          try {
-            const thread = await global.discordClient.channels.fetch(ticket.thread_id) as ThreadChannel;
-            await thread.setArchived(true);
-            log.debug(F, `Archived thread ${thread.name}`);
-          } catch (err) {
-            // Thread was likely manually deleted
-          }
-        }
-
-        // Restore roles on the user
-        const userData = await db.users.upsert({
-          where: {
-            id: ticket.user_id,
-          },
-          create: {},
-          update: {},
-        });
-        if (userData.discord_id) {
-          const discordUser = await discordClient.users.fetch(userData.discord_id);
-          if (discordUser) {
-            let threadChannel = {} as ThreadChannel;
-            try {
-              threadChannel = await discordClient.channels.fetch(ticket.thread_id) as ThreadChannel;
-              const guild = await discordClient.guilds.fetch(threadChannel.guild.id);
-              const guildData = await db.discord_guilds.upsert({
-                where: {
-                  id: guild.id,
-                },
-                create: {
-                  id: guild.id,
-                },
-                update: {},
-              });
-              const searchResults = await guild.members.search({ query: discordUser.username });
-              // log.debug(F, `searchResults: ${JSON.stringify(searchResults)}`);
-              if (searchResults.size > 0) {
-                const member = await guild.members.fetch(discordUser);
-                if (member) {
-                  const myMember = guild.members.me as GuildMember;
-                  const myRole = myMember.roles.highest;
-
-                  // Restore the old roles
-                  if (userData.roles) {
-                    // log.debug(F, `Restoring ${userData.discord_id}'s roles: ${userData.roles}`);
-                    const roles = userData.roles.split(',');
-                    // for (const role of roles) {
-                    roles.forEach(async role => {
-                      const roleObj = await guild.roles.fetch(role);
-                      if (roleObj && roleObj.name !== '@everyone'
-                          && roleObj.id !== guildData.role_needshelp
-                          && roleObj.comparePositionTo(myRole) < 0
-                          && member.guild.id !== env.DISCORD_BL_ID
-                          // && member.guild.id !== env.DISCORD_GUILD_ID // Patch for BL not to re-add roles
-                      ) {
-                        // Check if the bot has permission to add the role
-                        log.debug(F, `Adding ${userData.discord_id}'s ${role} role`);
-                        try {
-                          await member.roles.add(roleObj);
-                        } catch (err) {
-                          log.error(F, stripIndents`Failed to add ${member.displayName}'s ${roleObj.name}\
-                           role in ${member.guild.name}: ${err}`);
-                        }
-                      }
-                    });
-
-                    // Remove the needshelp role
-                    const needshelpRole = await guild.roles.fetch(guildData.role_needshelp as string);
-                    if (needshelpRole && needshelpRole.comparePositionTo(myRole) < 0) {
-                      await member.roles.remove(needshelpRole);
-                    }
-                  }
-                }
-              }
-            } catch (err) {
-              // Thread was likely manually deleted
-            }
-          }
-        }
-      }
-
-      // Check if the ticket is ready to be deleted
-      if (ticket.deleted_at
-        && ticket.status === 'ARCHIVED'
-        && DateTime.fromJSDate(ticket.deleted_at) <= DateTime.local()
-      ) {
-        log.debug(F, `Deleting ticket ${ticket.id}...`);
-
-        // Delete the thread on discord
-        if (ticket.thread_id) {
-          try {
-            const thread = await global.discordClient.channels.fetch(ticket.thread_id) as ThreadChannel;
-            await thread.delete();
-            log.debug(F, `Thread ${ticket.thread_id} was deleted`);
-          } catch (err) {
-            // Thread was likely manually deleted
-            log.debug(F, `Thread ${ticket.thread_id} was likely manually deleted`);
-          }
-        }
-        await db.user_tickets.update({
-          where: {
-            id: ticket.id,
-          },
-          data: {
-            status: 'DELETED' as ticket_status,
-          },
-        });
-      }
-    });
+async function expireMindsetRole(mindsetUser: UserRow): Promise<void> {
+  // Check if the user has a mindset role that has expired
+  if (!mindsetUser.mindset_role
+    || !mindsetUser.mindset_role_expires_at
+    || DateTime.fromJSDate(mindsetUser.mindset_role_expires_at) > DateTime.local()
+    || !mindsetUser.discord_id
+  ) {
+    return;
   }
 
-  // As a failsafe, loop through the Tripsit room and delete any threads that are older than 7 days and are archived
-  const guildDataList = await db.discord_guilds.findMany();
-  if (guildDataList.length > 0) {
-    guildDataList.forEach(async guildData => {
-      // log.debug(F, `Checking guild  room for old threads...`);
-      let guild = {} as Guild;
-      try {
-        guild = await discordClient.guilds.fetch(guildData.id);
-      } catch (err) {
-        // Guild was likely deleted
-        return;
-      }
-      if (guild && guildData.channel_tripsit) {
-        // log.debug(F, 'Checking Tripsit room for old threads...');
-        // log.debug(F, `Tripsit room: ${guildData.channel_tripsit}`);
-        let channel = {} as TextChannel;
-        try {
-          channel = await guild.channels.fetch(guildData.channel_tripsit) as TextChannel;
-        } catch (err) {
-          // Channel was likely deleted, remove it from the db
-          const newGuildData = guildData;
-          newGuildData.channel_tripsit = null;
+  // Get the user's discord object
+  const user = await global.discordClient.users.fetch(mindsetUser.discord_id);
+  const guild = await global.discordClient.guilds.fetch(env.DISCORD_GUILD_ID);
+  /* v8 ignore next -- fetch rejects instead of resolving empty */
+  if (!user || !guild) return;
 
-          await db.discord_guilds.update({
-            where: {
-              id: newGuildData.id,
-            },
-            data: {
-              channel_tripsit: newGuildData.channel_tripsit,
-            },
-          });
-          return;
-        }
-        // log.debug(F, `Tripsit room: ${channel.name} (${channel.id})`);
-        const tripsitPerms = await checkChannelPermissions(channel, [
-          'ViewChannel' as PermissionResolvable,
-          'ManageThreads' as PermissionResolvable,
-        ]);
+  const searchResults = await guild.members.search({ query: user.username });
+  if (searchResults.size === 0) return;
 
-        if (!tripsitPerms.hasPermission) {
-          // // Check if you have reminder the guild owner in the last 24 hours
-          // const lastRemdinerSent = lastReminder[guild.id];
-          // if (!lastRemdinerSent || lastRemdinerSent < DateTime.local().minus({ hours: 24 })) {
-          //   // log.debug(F, `Sending reminder to ${(await guild.fetchOwner()).user.username}...`);
-          //   // const guildOwner = await channel.guild.fetchOwner();
-          //   // await guildOwner.send({
-          //   //   content: `I am trying to prune threads in ${channel} but
-          //   //  I don't have the ${tripsitPerms.permission} permission.`, // eslint-disable-line max-len
-          //   // });
-          //   const botOwner = await discordClient.users.fetch(env.DISCORD_OWNER_ID);
-          //   await botOwner.send({
-          //     content: `I am trying to prune threads in ${channel} of ${channel.guild.name} but I don't have the ${tripsitPerms.permission} permission.`, // eslint-disable-line max-len
-          //   });
-          //   lastReminder[guild.id] = DateTime.local();
-          // }
-          return;
-        }
+  // Get the user's discord member object
+  const member = await guild.members.fetch(user.id);
+  const role = await guild.roles.fetch(mindsetUser.mindset_role);
+  if (!member || !role) return;
 
-        // log.debug(F, 'Deleting old threads...');
-        const threadList = await channel.threads.fetch({
-          archived: {
-            type: 'private',
-            fetchAll: true,
-            before: new Date().setDate(new Date().getDate() - 5),
-          },
-        });
-        // const threadList = await channel.threads.fetchArchived({ type: 'private', fetchAll: true });
-        // log.debug(F, `Found ${threadList.threads.size} archived threads in Tripsit room`);
-        threadList.threads.forEach(async thread => {
-          // Check if the thread was created over a week ago
-          try {
-            await thread.fetch();
+  // Remove the role from the member
+  await member.roles.remove(role);
 
-            // Get messages and filter out system messages
-            const messages = await thread.messages.fetch({ limit: 10 }); // Fetch more to account for system messages
-            const userMessages = messages.filter(msg => !msg.system);
-            const lastUserMessage = userMessages.first();
+  // Update the user's mindset role in the database
+  const updatedUser = mindsetUser;
+  updatedUser.mindset_role = null;
+  updatedUser.mindset_role_expires_at = null;
 
-            // Determine if this message was sent longer than a week ago
-            if (lastUserMessage && DateTime.fromJSDate(lastUserMessage.createdAt) >= DateTime.local().minus({ days: 5 })) {
-              thread.delete();
-              log.debug(F, `Deleted thread ${thread.name} in ${channel.name} because the last user message was sent over 5 days ago`);
-            }
-          } catch (err) {
-            // Thread was likely manually deleted
-          }
-        });
-      }
+  if (updatedUser.discord_id) {
+    await db.users.update({
+      where: {
+        discord_id: updatedUser.discord_id,
+      },
+      data: {
+        mindset_role: updatedUser.mindset_role,
+        mindset_role_expires_at: updatedUser.mindset_role_expires_at,
+      },
     });
   }
 }
 
 async function checkMindsets() { // eslint-disable-line @typescript-eslint/no-unused-vars
-  // log.debug(F, 'Checking mindsets...');
   // Process mindset roles
   const mindsetRoleData = await db.users.findMany({
     where: {
@@ -368,102 +468,31 @@ async function checkMindsets() { // eslint-disable-line @typescript-eslint/no-un
       },
     },
   });
-  if (mindsetRoleData.length > 0) {
-    // Loop through each user
-    // for (const user of mindsetRoleData) {
-    mindsetRoleData.forEach(async mindsetUser => {
-      // log.debug(F, `mindsetUser: ${JSON.stringify(mindsetUser, null, 2)}`);
-      // log.debug(F, `Expires: ${DateTime.fromJSDate(mindsetUser.mindset_role_expires_at!) <= DateTime.local()}`);
-
-      // Check if the user has a mindset role
-      if (mindsetUser.mindset_role
-              && mindsetUser.mindset_role_expires_at
-              && DateTime.fromJSDate(mindsetUser.mindset_role_expires_at) <= DateTime.local()
-              && mindsetUser.discord_id
-      ) {
-        // const expires = DateTime.fromJSDate(user.mindset_role_expires_at);
-        // log.debug(F, `${DateTime.fromJSDate(mindsetUser.mindset_role_expires_at)}`); // eslint-disable-line max-len
-        // Check if the user's mindset role has expired
-        // Get the user's discord id
-        // Get the user's discord object
-        const user = await global.discordClient.users.fetch(mindsetUser.discord_id);
-        const guild = await global.discordClient.guilds.fetch(env.DISCORD_GUILD_ID);
-        if (user && guild) {
-          const searchResults = await guild.members.search({ query: user.username });
-          // log.debug(F, `searchResults: ${JSON.stringify(searchResults)}`);
-          // log.debug(F, `searchResults.keys: ${searchResults.size}`);
-          if (searchResults.size > 0) {
-            // Get the user's discord member object
-            const member = await guild.members.fetch(user.id);
-            const role = await guild.roles.fetch(mindsetUser.mindset_role);
-            // log.debug(F, `member: ${JSON.stringify(member, null, 2)}`);
-            // log.debug(F, `role: ${JSON.stringify(role, null, 2)}`);
-            if (member && role) {
-              // Get the reaction role info from the db
-              // const reactionRoleData = await db<ReactionRoles>('reaction_roles')
-              //   .select(
-              //     db.ref('message_id'),
-              //     db.ref('emoji'),
-              //   )
-              //   .where('role_id', user.mindset_role)
-              //   .first();
-
-              // Remove the reaction from the role message
-              await member.roles.remove(role);
-              // log.debug(F, `Removed ${user.discord_id}'s ${user.mindset_role} role`);
-              // Update the user's mindset role in the database
-
-              const updatedUser = mindsetUser;
-              updatedUser.mindset_role = null;
-              updatedUser.mindset_role_expires_at = null;
-
-              // await usersUpdate(updatedUser);
-              if (updatedUser.discord_id) {
-                await db.users.update({
-                  where: {
-                    discord_id: updatedUser.discord_id,
-                  },
-                  data: {
-                    mindset_role: updatedUser.mindset_role,
-                    mindset_role_expires_at: updatedUser.mindset_role_expires_at,
-                  },
-                });
-              }
-            }
-          }
-        }
-      }
-    });
-  }
+  // Loop through each user
+  await waitForTimerTasks(mindsetRoleData.map(mindsetUser => expireMindsetRole(mindsetUser)));
 }
 
 async function checkRss() { // eslint-disable-line @typescript-eslint/no-unused-vars
   // log.debug(F, 'Checking rss...');
   const parser: Parser<RedditFeed, RedditItem> = new Parser();
-  (async () => {
+  await (async () => {
     const guild = await global.discordClient.guilds.fetch(env.DISCORD_GUILD_ID);
 
-    // log.debug(F, `guild: ${JSON.stringify(guild, null, 2)}\n`);
     const rssData = await db.rss.findMany({
       where: {
         guild_id: guild.id,
       },
     });
-    // log.debug(F, `rssData: ${JSON.stringify(rssData, null, 2)}\n`);
 
-    rssData.forEach(async feed => {
-      let mostRecentPost = {} as RedditItem & Parser.Item;
+    await waitForTimerTasks(rssData.map(async feed => {
+      let mostRecentPost: RedditItem & Parser.Item;
       try {
         [mostRecentPost] = (await parser.parseURL(feed.url)).items;
-      } catch (error) {
-        // log.debug(F, `Error parsing ${feed.url}: ${error}`);
+      } catch {
         return;
       }
-      // log.debug(F, `mostRecentPost: ${JSON.stringify(mostRecentPost, null, 2)}`);
 
       if (feed.last_post_id === mostRecentPost.id) return;
-
-      // log.debug(F, `New post: ${JSON.stringify(mostRecentPost, null, 2)}`);
 
       const channelBotlog = await guild.channels.fetch(feed.destination) as TextChannel;
 
@@ -482,8 +511,6 @@ async function checkRss() { // eslint-disable-line @typescript-eslint/no-unused-
         mostRecentPost.contentSnippet.indexOf('[link]'),
       ).replaceAll('    ', ' ')}`;
 
-      // log.debug(F, `submittedBy: ${submittedBy}`);
-
       const subreddit = mostRecentPost.link.slice(
         mostRecentPost.link.indexOf('/r/') + 3,
         mostRecentPost.link.indexOf('/comments'),
@@ -496,9 +523,7 @@ async function checkRss() { // eslint-disable-line @typescript-eslint/no-unused-
         embed.setURL(mostRecentPost.link);
         embed.setFooter({ text: submittedBy, iconURL: env.FLAME_ICON_URL });
         embed.setTimestamp(new Date(mostRecentPost.pubDate));
-      } catch (error) {
-        // log.debug(F, `Error creating embed: ${error}`);
-        // log.debug(F, `mostRecentPost: ${JSON.stringify(mostRecentPost, null, 2)}`);
+      } catch {
         return;
       }
 
@@ -508,7 +533,7 @@ async function checkRss() { // eslint-disable-line @typescript-eslint/no-unused-
         `);
       }
 
-      channelBotlog.send({ embeds: [embed] });
+      await channelBotlog.send({ embeds: [embed] });
 
       const newFeed = feed;
       newFeed.last_post_id = mostRecentPost.id;
@@ -521,15 +546,44 @@ async function checkRss() { // eslint-disable-line @typescript-eslint/no-unused-
           last_post_id: newFeed.last_post_id,
         },
       });
-    });
+    }));
   })();
 }
 
-async function callUptime() { // eslint-disable-line @typescript-eslint/no-unused-vars
-  if (env.NODE_ENV !== 'production') return;
-  axios.get(`https://uptime.tripsit.me/api/push/B11H5MbsKx?status=up&msg=OK&ping=${discordClient.ws.ping}`).catch(e => {
-    log.debug(F, `Error when calling uptime monitor! ${e}`);
-  });
+/** A member only earns voice exp when they are actually participating in the voice channel. */
+function isEligibleForVoiceExp(member: GuildMember, channelMemberCount: number): boolean {
+  const { voice } = member;
+  const ineligible = [
+    member.user.bot,
+    voice.selfDeaf,
+    voice.serverDeaf,
+    voice.selfMute,
+    voice.serverMute,
+    voice.suppress,
+    voice.channel?.type === ChannelType.GuildStageVoice,
+    member.roles.cache.has(env.ROLE_NEEDS_HELP),
+  ].some(Boolean);
+  if (ineligible) {
+    return false;
+  }
+  return !(channelMemberCount < 2 && env.NODE_ENV === 'production');
+}
+
+async function awardVoiceExpInChannel(channel: GuildBasedChannel, category: experience_category): Promise<void> {
+  if (channel.type !== ChannelType.GuildVoice || channel.id === env.CHANNEL_CAMPFIRE) {
+    return;
+  }
+  // Check to see if the people in the channel meet the right requirements
+  if (channel.members.size < 1) {
+    return;
+  }
+  const humansInChat = channel.members.filter(member => isEligibleForVoiceExp(member, channel.members.size));
+  const minimumHumans = env.NODE_ENV === 'production' ? 1 : 0;
+  if (humansInChat.size > minimumHumans) {
+    // For each human in chat, check if they have been awarded voice exp in the last 5 minutes
+    // If they have not, award them voice exp
+    await waitForTimerTasks(humansInChat.map(member => experience(member, category, 'VOICE' as experience_type, channel)));
+  }
 }
 
 async function checkVoice() {
@@ -553,8 +607,7 @@ async function checkVoice() {
 
   // The amount of of voice gained is ((A random value between 15 and 25) / 2)
 
-  // log.info('voiceExp', 'Checking voice channels...');
-  (async () => {
+  await (async () => {
     // Define each category type and the category channel id
     const categoryDefs = [
       { category: 'GENERAL' as experience_category, id: env.CATEGORY_CAMPGROUND },
@@ -566,274 +619,32 @@ async function checkVoice() {
     ];
 
     // For each of the above types, check each voice channel in the category
-    categoryDefs.forEach(async categoryDef => {
+    await waitForTimerTasks(categoryDefs.map(async categoryDef => {
       const category = await discordClient.channels.fetch(categoryDef.id) as CategoryChannel;
-      category.children.cache.forEach(async channel => {
-        if (channel.type === ChannelType.GuildVoice
-        && channel.id !== env.CHANNEL_CAMPFIRE
-        /* && channel.members.size > 1 */) { // For testing
-          // Check to see if the people in the channel meet the right requirements
-          if (channel.members.size < 1) {
-            return;
-          }
-          // log.info('voiceExp', `${channel.name} has ${channel.members.size} people in it`);
-          const humansInChat = channel.members.filter(member => {
-            if (member.user.bot) {
-              // log.info('voiceExp', `${member.displayName} is a bot`);
-              return false;
-            }
-            if (member.voice.selfDeaf) {
-              // log.info('voiceExp', `${member.displayName} is self deafened`);
-              return false;
-            }
-            if (member.voice.serverDeaf) {
-              // log.info('voiceExp', `${member.displayName} is server deafened`);
-              return false;
-            }
-            if (member.voice.selfMute) {
-              // log.info('voiceExp', `${member.displayName} is self muted`);
-              return false;
-            }
-            if (member.voice.serverMute) {
-              // log.info('voiceExp', `${member.displayName} is server muted`);
-              return false;
-            }
-            // if (member.voice.streaming) {
-            //   // log.info('voiceExp', `${member.displayName} is streaming`);
-            //   return false;
-            // }
-            if (member.voice.suppress) {
-              // log.info('voiceExp', `${member.displayName} is suppressed`);
-              return false;
-            }
-            if (member.voice.channel?.type === ChannelType.GuildStageVoice) {
-              // log.info('voiceExp', `${member.displayName} is in a stage channel`);
-              return false;
-            }
-            if (member.roles.cache.has(env.ROLE_NEEDS_HELP)) {
-              // log.info('voiceExp', `${member.displayName} has the NeedsHelp role`);
-              return false;
-            }
-            return !(channel.members.size < 2 && env.NODE_ENV === 'production');
-          });
-          // log.info('voiceExp', `${channel.name} has ${humansInChat.size} people actively chatting in it`);
-          if ((env.NODE_ENV === 'production' && humansInChat && humansInChat.size > 1)
-          || (env.NODE_ENV !== 'production' && humansInChat && humansInChat.size > 0)) {
-            // log.info('voiceExp', `Attempting to give experience to ${humansInChat.size} people in ${channel.name}: ${humansInChat.map(member => member.displayName).join(', ')}`);
-            // For each human in chat, check if they have been awarded voice exp in the last 5 minutes
-            // If they have not, award them voice exp
-            humansInChat.forEach(async member => {
-              await experience(member, categoryDef.category, 'VOICE' as experience_type, channel);
-            });
-          }
-        }
-      });
-    });
+      await waitForTimerTasks(category.children.cache.map(channel => awardVoiceExpInChannel(channel, categoryDef.category)));
+    }));
   })();
 }
-
-// async function changeStatus() {
-//   discordClient.user?.setActivity('with a test kit', { type: ActivityType.Playing });
-//   // let state = 0;
-//   // let presence = activities[state];
-//   // log.debug(F, `Setting presence to ${presence.message}`);
-//   // log.debug(F, `Setting presence type to ${presence.type}`);
-//   // @ts-ignore
-//   // discordClient.user?.setActivity(presence.message, {type: presence.type});
-//   // setInterval(() => {
-//   //   state = (state + 1) % activities.length;
-//   //   presence = activities[state];
-//   //   // log.debug(F, `Setting activity to ${presence.type} ${presence.message}`);
-//   //   // @ts-ignore
-//   //   discordClient.user?.setActivity(presence.message, {type: presence.type});
-//   // }, delay);
-// }
-
-// async function checkStats() {
-//   // log.debug(F, 'Checking stats...');
-//   // Determine how many people are in the tripsit guild
-//   const tripsitGuild = await global.discordClient.guilds.fetch(env.DISCORD_GUILD_ID);
-//   if (!tripsitGuild) return;
-//
-//   const { memberCount } = tripsitGuild;
-//
-//   // Total member count
-//   // Check if the total members is divisible by 100
-//   if (memberCount % 100 === 0) {
-//     const embed = embedTemplate()
-//       .setTitle(newRecordString)
-//       .setDescription(`We have reached ${memberCount} total members!`);
-//     const channelLounge = await tripsitGuild.channels.fetch(env.CHANNEL_LOUNGE) as TextChannel;
-//     if (channelLounge) {
-//       await channelLounge.send({ embeds: [embed] });
-//     }
-//     const channelTeamtripsit = await tripsitGuild.channels.fetch(env.CHANNEL_TEAMTRIPSIT) as TextChannel;
-//     if (channelTeamtripsit) {
-//       await channelTeamtripsit.send({ embeds: [embed] });
-//     }
-//   }
-// }
-
-// async function checkLpm() { // eslint-disable-line
-//   const channels = [
-//     env.CHANNEL_LOUNGE,
-//     // env.CATEGORY_HARMREDUCTIONCENTRE,
-//     env.CHANNEL_TRIPSITMETA,
-//     env.CHANNEL_TRIPSIT,
-//     env.CHANNEL_OPENTRIPSIT1,
-//     env.CHANNEL_OPENTRIPSIT2,
-//     env.CHANNEL_WEBTRIPSIT1,
-//     env.CHANNEL_WEBTRIPSIT2,
-//     env.CHANNEL_CLOSEDTRIPSIT,
-//     env.CHANNEL_RTRIPSIT,
-//     // env.CATEGORY_BACKSTAGE,
-//     env.CHANNEL_PETS,
-//     env.CHANNEL_FOOD,
-//     env.CHANNEL_OCCULT,
-//     env.CHANNEL_MUSIC,
-//     env.CHANNEL_MEMES,
-//     env.CHANNEL_MOVIES,
-//     env.CHANNEL_GAMING,
-//     env.CHANNEL_SCIENCE,
-//     env.CHANNEL_CREATIVE,
-//     env.CHANNEL_COMPSCI,
-//     env.CHANNEL_REPLICATIONS,
-//     env.CHANNEL_PHOTOGRAPHY,
-//     // env.CHANNEL_RECOVERY,
-//     // env.CATEGORY_CAMPGROUND,
-//     env.CHANNEL_VIPLOUNGE,
-//     env.CHANNEL_GOLDLOUNGE,
-//     env.CHANNEL_SANCTUARY,
-//     env.CHANNEL_TREES,
-//     env.CHANNEL_OPIATES,
-//     env.CHANNEL_STIMULANTS,
-//     env.CHANNEL_DEPRESSANTS,
-//     env.CHANNEL_DISSOCIATIVES,
-//     env.CHANNEL_PSYCHEDELICS,
-//   ];
-
-//   const startTime = Date.now();
-//   // log.debug(F, 'Checking LPM...');
-
-//   if (!global.lpmDict) {
-//     global.lpmDict = {};
-//   }
-
-//   const guild = await discordClient.guilds.fetch(env.DISCORD_GUILD_ID);
-//   await guild.channels.fetch();
 
 //   async function getLpm(channelId:string, index:number) {
 //     // const channel = await guild.channels.fetch(channelId) as TextChannel;
 //     const channel = guild.channels.cache.get(channelId) as TextChannel;
 //     const messages = await channel.messages.fetch({ limit: 100 }); // eslint-disable-line no-await-in-loop
 
-//     // Filter bots out of messages
-//     const filteredMessages = messages.filter(message => !message.author.bot);
-
-//     const lines1 = filteredMessages.reduce((acc, cur) => {
-//       if (Date.now() - cur.createdTimestamp > 1000 * 60) return acc;
-//       return acc + cur.content.split('\n').length;
-//     }, 0);
-
-//     const lines5 = filteredMessages.reduce((acc, cur) => {
-//       if (Date.now() - cur.createdTimestamp > 1000 * 60 * 5) return acc;
-//       return acc + cur.content.split('\n').length;
-//     }, 0);
-
-//     const lines10 = filteredMessages.reduce((acc, cur) => {
-//       if (Date.now() - cur.createdTimestamp > 1000 * 60 * 10) return acc;
-//       return acc + cur.content.split('\n').length;
-//     }, 0);
-
-//     const lines30 = filteredMessages.reduce((acc, cur) => {
-//       if (Date.now() - cur.createdTimestamp > 1000 * 60 * 30) return acc;
-//       return acc + cur.content.split('\n').length;
-//     }, 0);
-
-//     const lines60 = filteredMessages.reduce((acc, cur) => {
-//       if (Date.now() - cur.createdTimestamp > 1000 * 60 * 60) return acc;
-//       return acc + cur.content.split('\n').length;
-//     }, 0);
-
-//     if (lines5) {
-//       if (global.lpmDict[channelId]) {
-//         // log.debug(F, `lpmDict: ${JSON.stringify(global.lpmDict[channelId])}`);
-//         if (global.lpmDict[channelId].lp1 === lines1 && global.lpmDict[channelId].lp60 === lines60) {
-//           return;
-//         }
-//         if (global.lpmDict[channelId].lp1Max < lines1) {
-//           global.lpmDict[channelId].lp1Max = lines1;
-//         }
-//         if (global.lpmDict[channelId].lp5Max < lines5) {
-//           global.lpmDict[channelId].lp5Max = lines5;
-//         }
-//         if (global.lpmDict[channelId].lp10Max < lines10) {
-//           global.lpmDict[channelId].lp10Max = lines10;
-//         }
-//         if (global.lpmDict[channelId].lp30Max < lines30) {
-//           global.lpmDict[channelId].lp30Max = lines30;
-//         }
-//         if (global.lpmDict[channelId].lp60Max < lines60) {
-//           global.lpmDict[channelId].lp60Max = lines60;
-//         }
-//         global.lpmDict[channelId].position = index;
-//         global.lpmDict[channelId].name = channel.name;
-//         global.lpmDict[channelId].lp1 = lines1;
-//         global.lpmDict[channelId].lp5 = lines5;
-//         global.lpmDict[channelId].lp10 = lines10;
-//         global.lpmDict[channelId].lp30 = lines30;
-//         global.lpmDict[channelId].lp60 = lines60;
-//       } else {
-//         global.lpmDict[channelId] = {
-//           position: index,
-//           name: channel.name,
-//           alert: 0,
-//           lp1: lines1,
-//           lp1Max: lines1,
-//           lp5: lines5,
-//           lp5Max: lines5,
-//           lp10: lines10,
-//           lp10Max: lines10,
-//           lp30: lines30,
-//           lp30Max: lines30,
-//           lp60: lines60,
-//           lp60Max: lines60,
-//         };
-//       }
-//     }
-//   }
-
-//   await Promise.all(channels.map(async (channelId, index) => {
-//     await getLpm(channelId, index + 1);
-//   }));
-//   if (global.lpmTime) {
-//     global.lpmTime.push(Date.now() - startTime);
-//   } else {
-//     global.lpmTime = [Date.now() - startTime];
-//   }
-//   // log.debug(F, `LPM check took ${Date.now() - startTime}ms`);
-// }
-
 async function checkMoodle() { // eslint-disable-line
   // This function will pull all users from postgres that have a moodle_id
   // It will loop through each of those users and check their enrollments and course status in moodle
   // If the user has completed a course, it will attempt to give that user a role in discord
 
-  // log.debug(F, 'Starting checkMoodle');
-
   // Set the connection status on first run
-  if (global.moodleConnection === undefined) {
-    // log.debug(F, 'moodleConnection is undefined setting it to true and now');
-    global.moodleConnection = {
-      status: true,
-      date: DateTime.now(),
-    };
-  }
+  global.moodleConnection ??= {
+    status: true,
+    date: DateTime.now(),
+  };
 
   // If the connection is bad and it has been less than 5 minutes, return;
   if (!global.moodleConnection.status
     && DateTime.now().diff(global.moodleConnection.date, 'minutes').minutes <= 5) {
-    // log.debug(F, 'Connection is bad and it has been less than 5 minutes, returning...');
     return;
   }
 
@@ -844,7 +655,6 @@ async function checkMoodle() { // eslint-disable-line
       },
     },
   });
-  // log.debug(F, `userDataList: ${JSON.stringify(userDataList, null, 2)}`);
 
   const courseRoleMap = {
     'Intro to Tripsitting': env.ROLE_TS100,
@@ -854,8 +664,6 @@ async function checkMoodle() { // eslint-disable-line
   const channelHowToVolunteer = await guild.channels.fetch(env.CHANNEL_HOW_TO_VOLUNTEER);
   const channelContent = await guild.channels.fetch(env.CHANNEL_CONTENT);
 
-  // log.debug(F, 'Starting to check each user');
-
   // FIXED: Use reduce to process users sequentially instead of concurrent forEach
   await userDataList.reduce(async (previousPromise, user) => {
     await previousPromise; // Wait for the previous user to complete
@@ -863,53 +671,42 @@ async function checkMoodle() { // eslint-disable-line
     let member = {} as GuildMember;
     try {
       member = await guild.members.fetch(user.discord_id as string);
-    } catch (error) {
-      // log.debug(F, `Error fetching member: ${error}`);
+    } catch {
       return; // Skip this user and continue with the next one
     }
 
-    let moodleProfile: { completedCourses?: string[] | undefined };
+    let moodleProfile: { completedCourses?: string[] };
     try {
       // Add timeout protection for the profile lookup
       moodleProfile = await Promise.race([
         profile(user.discord_id as string),
         new Promise((_, reject) => { setTimeout(() => reject(new Error('Profile lookup timeout')), 8000); }),
-      ]) as { completedCourses?: string[] | undefined };
+      ]) as { completedCourses?: string[] };
     } catch (error) {
       log.error(F, `Error getting moodle profile for user ${user.discord_id}: ${error}`);
       return; // Skip this user and continue with the next one
     }
 
-    // log.debug(F, `Checking ${member.user.username}...`);
     if (moodleProfile.completedCourses && moodleProfile.completedCourses.length > 0) {
       // FIXED: Also use reduce for sequential course processing
       await moodleProfile.completedCourses.reduce(async (coursePrevious: Promise<void>, course: string) => {
         await coursePrevious; // Wait for the previous course to complete
 
         try {
-          // log.debug(F, `${member.user.username} completed ${course}...`);
+          if (!Object.hasOwn(courseRoleMap, course)) return;
           const roleId = courseRoleMap[course as keyof typeof courseRoleMap];
+          // Without an ID, Discord.js fetches every guild role instead of a single reward role.
+          if (!roleId) return;
           const role = await guild.roles.fetch(roleId);
 
           if (role) {
             // log.debug(F, `Found role: ${JSON.stringify(role, null, 2)}`);
             // check if the member already has the role
             if (member.roles.cache.has(role.id)) {
-              // log.debug(F, `${member.user.username} already has the ${role.name} role`);
               return; // Skip to next course
             }
 
-            if (channelContent) {
-              // log.debug(F, `Sending message to ${channelContent.name}`);
-              await (channelContent as TextChannel).send({
-                embeds: [
-                  embedTemplate()
-                    .setColor(Colors.Green)
-                    .setDescription(`Congratulate ${member} on completing "${course}"!`),
-                ],
-              }); // eslint-disable-line
-            }
-
+            // Completions are not announced in a server channel: only the member is told, by DM below.
             if (!member.roles.cache.has(env.ROLE_NEEDS_HELP)) {
               await member.roles.add(role);
               log.info(F, `Gave ${member.user.username} the ${role.name} role`);
@@ -917,7 +714,7 @@ async function checkMoodle() { // eslint-disable-line
               log.info(F, `Skipped giving ${member.user.username} the ${role.name} because they have the Needs Help role`);
             }
 
-            // eslint-disable max-len
+            // eslint-disable @stylistic/max-len
             try {
               await member.user.send({
                 embeds: [
@@ -941,10 +738,11 @@ async function checkMoodle() { // eslint-disable-line
                     Finally, if you have any feedback on the course, please let us know in the ${channelContent} channel, or on the forum in the course!
 
                     Thanks so much for taking the time to learn with us, we hope you enjoyed it!
+
+                    You're receiving this one-time message because you linked your TripSit Learn account with \`/learn\` and completed this course.
                     `),
                 ],
               });
-              // log.debug(F, `Sent ${member.user.username} a message!`);
             } catch (error) {
               log.info(F, `Could not send DM to ${member.user.username}: ${error}`);
             }
@@ -955,111 +753,24 @@ async function checkMoodle() { // eslint-disable-line
       }, Promise.resolve());
     }
   }, Promise.resolve());
-
-  // log.debug(F, 'Finished checking moodle!');
-  // log.debug(F, `connection: ${JSON.stringify(global.moodleConnection, null, 2)}`);
-
-  // if (!global.moodleConnection.status) {
-  //   log.debug(F, 'moodleConnection failed, hopefully you\'re in dev LMAO');
-  // }
 }
 
-/* async function pruneInactiveHelpers() {
-  const inactiveThreshold = new Date();
-  // 2 months for production, 1 minute for dev
-  if (env.NODE_ENV === 'production') {
-    inactiveThreshold.setMonth(inactiveThreshold.getMonth() - 2);
-  } else {
-    inactiveThreshold.setMinutes(inactiveThreshold.getMinutes() - 1);
+/** Lifts a ban on Discord. Returns false when Discord has no ban left to lift because someone already lifted it. */
+async function liftDiscordBan(guild: Guild, user: User): Promise<boolean> {
+  try {
+    await guild.bans.remove(user, 'Temporary ban expired');
+    return true;
+  } catch (error) {
+    if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownBan) return false;
+    throw error;
   }
-
-  const inactiveHelpers = await db.users.findMany({
-    where: {
-      last_helper_activity: {
-        lt: inactiveThreshold,
-      },
-    },
-  });
-
-  const guild = discordClient.guilds.cache.get(env.DISCORD_GUILD_ID);
-  if (!guild) {
-    log.error(F, `Guild with ID ${env.DISCORD_GUILD_ID} not found.`);
-    return;
-  }
-
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: guild.id,
-    },
-    create: {
-      id: guild.id,
-    },
-    update: {},
-  });
-
-  if (!guildData.role_helper) {
-    log.error(F, `Unable to fetch helper role from db in pruneInactiveHelpers for guild ID ${env.DISCORD_GUILD_ID}`);
-    return;
-  }
-
-  const role = guild.roles.cache.get(guildData.role_helper);
-  if (!role) {
-    log.error(F, `Unable to fetch helper role from Discord in pruneInactiveHelpers for guild ID ${env.DISCORD_GUILD_ID}`);
-    return;
-  }
-
-  // Loop through the inactive helpers and check their guild membership
-  const promises = inactiveHelpers.map(async user => {
-    if (!user.discord_id) {
-      log.info(F, `Failed to fetch discord ID for db entry ${user.id}`);
-      return; // No need to continue for this user
-    }
-
-    const member = await guild.members.fetch(user.discord_id).catch(() => null);
-    if (member) {
-      await member.roles.remove(role);
-
-      try {
-        const channelHowToVolunteer = await guild.channels.fetch(env.CHANNEL_HOW_TO_VOLUNTEER);
-        await member.send(stripIndents`
-          Your helper role has been automatically removed on TripSit due to inactivity,
-          but no worries—you can easily reapply for it at any time through ${channelHowToVolunteer}
-          if you’d like to start helping out again.
-
-          Thank you for all your past contributions, and we’d love to have you back whenever you're ready!
-        `);
-      } catch (error) {
-        log.error(F, `Failed to send DM to ${member.user.username}: ${error}`);
-      }
-    } else { // If we run into a Helper who is no longer a member, then notify the Tripsitters.
-      const target = await guild.client.users.fetch(user.discord_id);
-      log.info(F, `Helper ${target.username}(${user.discord_id}) is no longer a member of the guild :(`);
-      const channelTripsitters = await guild.channels.fetch(env.CHANNEL_TRIPSITTERS) as TextChannel;
-      await channelTripsitters.send(stripIndents`Helper ${target.username}(${user.discord_id}) is no longer a member of the guild :(`);
-    }
-
-    // Reset activity to prevent looping the same user again
-    await db.users.upsert({
-      where: {
-        discord_id: user.discord_id,
-      },
-      create: {
-        discord_id: user.discord_id,
-      },
-      update: {
-        last_helper_activity: null,
-      },
-    });
-  });
-
-  await Promise.all(promises); // Wait for all promises to resolve
-  log.info(F, `${inactiveHelpers.length} inactive helpers have been pruned and notified.`);
-} */
+}
 
 async function undoExpiredBans() {
   const expiredBans = await db.user_actions.findMany({
     where: {
       expires_at: { not: null, lte: new Date() },
+      repealed_at: null,
       type: 'FULL_BAN',
     },
   });
@@ -1075,23 +786,42 @@ async function undoExpiredBans() {
       const user = await global.discordClient.users.fetch(activeBan.target_discord_id);
       if (!user) return;
 
+      const targetUserData = activeBan.user_id
+        ? await db.users.findUnique({ where: { id: activeBan.user_id } })
+        : null;
+
       targetGuild = await global.discordClient.guilds.fetch(activeBan.guild_id);
 
       // Ensure guild exists
       if (!targetGuild) return;
 
-      const targetGuildData = await db.discord_guilds.findUnique({ where: { id: activeBan.guild_id } });
-
-      // Unban user
-      await targetGuild.bans.remove(user, 'Temporary ban expired');
+      // Unban user. Discord answering that there is no ban also confirms the ban is gone.
+      const liftedNow = await liftDiscordBan(targetGuild, user);
+      // Only stop retrying once Discord confirms the unban, independently of notifications.
+      if (!targetUserData?.discord_id) {
+        await db.user_actions.delete({ where: { id: activeBan.id } });
+        log.info(F, 'Expired temporary ban lifted; deleted its privacy-limited timer record.');
+        return;
+      }
+      // Record the lift as a repeal, keeping the expiry for the history. An unrepealed full ban keeps a user out of
+      // the inactive-account purge and moderation-history pruning, so a lifted ban must not stay unrepealed.
+      await db.user_actions.update({
+        where: { id: activeBan.id },
+        data: { repealed_at: new Date() },
+      });
+      if (!liftedNow) {
+        log.info(F, `Temporary ban for ${activeBan.target_discord_id} in ${targetGuild.name} was already lifted on Discord.`);
+        return;
+      }
       log.info(F, `Temporary ban for ${user.username} (${activeBan.target_discord_id}) in ${targetGuild.name} has expired and been lifted!`);
 
+      const targetGuildData = await db.discord_guilds.findUnique({ where: { id: activeBan.guild_id } });
+
       // Ensure mod log channel exists
-      if (!targetGuildData || !targetGuildData.channel_mod_log) return;
+      if (!targetGuildData?.channel_mod_log) return;
       const modlog = await targetGuild.channels.fetch(targetGuildData.channel_mod_log) as TextChannel | null;
 
       // Fetch mod thread & user data
-      const targetUserData = await db.users.findUnique({ where: { discord_id: activeBan.target_discord_id } });
       const modThread = targetUserData?.mod_thread_id
         ? await targetGuild.channels.fetch(targetUserData.mod_thread_id) as ThreadChannel | null
         : null;
@@ -1109,23 +839,17 @@ async function undoExpiredBans() {
 
       if (modThread) await modThread.send({ embeds: [embed] });
       if (modlog) await modlog.send({ embeds: [embed] });
-    } catch (err) {
-      log.error(F, `Failed to remove temporary ban on ${activeBan.target_discord_id} in ${targetGuild?.name}. Likely already unbanned.`);
-    } finally {
-      // Reset expires_at to null
-      await db.user_actions.update({
-        where: { id: activeBan.id },
-        data: { expires_at: null },
-      });
+    } catch {
+      log.error(F, 'Failed to process an expired temporary ban.');
     }
   }));
 }
 
 async function monthlySessionStats() {
   const now = new Date();
-  // Get the last day of current month (handles 28, 29, 30, or 31 days automatically)
-  const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const currentDay = now.getDate();
+  // Get the last day of current month (handles 28, 29, 30, or 31 days automatically), in UTC like the schedule
+  const lastDayOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+  const currentDay = now.getUTCDate();
 
   // Check if we're on the last day of the month
   if (currentDay === lastDayOfMonth) {
@@ -1147,8 +871,8 @@ async function checkBirthdays() {
   try {
     // Get today's date in MM-DD format for comparison
     const today = new Date();
-    const todayMonth = String(today.getMonth() + 1).padStart(2, '0');
-    const todayDay = String(today.getDate()).padStart(2, '0');
+    const todayMonth = String(today.getUTCMonth() + 1).padStart(2, '0');
+    const todayDay = String(today.getUTCDate()).padStart(2, '0');
     const todayMMDD = `${todayMonth}-${todayDay}`;
 
     // Find users whose birthday is today
@@ -1164,10 +888,13 @@ async function checkBirthdays() {
     // Filter users whose birthday is today
     const todaysBirthdayUsers = birthdayUsers.filter((user: typeof birthdayUsers[0]) => {
       if (!user.birthday) return false;
+      // Already wished today (UTC)
+      if (user.birthday_wished_at?.toISOString().slice(0, 10) === today.toISOString().slice(0, 10)) return false;
 
       const birthdayDate = new Date(user.birthday);
-      const birthdayMonth = String(birthdayDate.getMonth() + 1).padStart(2, '0');
-      const birthdayDay = String(birthdayDate.getDate()).padStart(2, '0');
+      // Birthdays are stored as UTC midnight dates, so they are read in UTC too
+      const birthdayMonth = String(birthdayDate.getUTCMonth() + 1).padStart(2, '0');
+      const birthdayDay = String(birthdayDate.getUTCDate()).padStart(2, '0');
       const birthdayMMDD = `${birthdayMonth}-${birthdayDay}`;
 
       return birthdayMMDD === todayMMDD;
@@ -1176,10 +903,6 @@ async function checkBirthdays() {
     // Send birthday messages to the lounge channel
     const birthdayPromises = todaysBirthdayUsers.map(async (user: typeof birthdayUsers[0]) => {
       try {
-        if (!user.birthday) {
-          return;
-        }
-
         if (!user.discord_id) {
           log.debug(F, `User ${user.id} has no discord_id, skipping birthday message`);
           return;
@@ -1198,6 +921,8 @@ async function checkBirthdays() {
         const vipLounge = await discordClient.channels.fetch(env.CHANNEL_VIPLOUNGE) as TextChannel;
         await vipLounge.send(`Happy Birthday, <@${user.discord_id}>! 🎉`);
         log.info(F, `Birthday message sent for user: ${user.discord_id}`);
+        // Remembered in the database, so a restart in the run hour cannot wish them a second time
+        await db.users.update({ where: { id: user.id }, data: { birthday_wished_at: new Date() } });
       } catch (messageError) {
         log.error(F, `Failed to send birthday message for user ${user.id}: ${messageError}`);
       }
@@ -1232,14 +957,53 @@ async function checkWerewolfPhase() {
   }));
 }
 
+/**
+ * Wraps a job that acts on a calendar day. The job is polled all day and runs at most once per UTC day, so a restart
+ * or a drifting timer chain can no longer skip the day or fire around midnight. With an `hourUtc` it runs only during
+ * that hour. With `null` it runs at the first poll of each UTC day, including the first poll after a restart, so a bot
+ * that restarts more often than daily still runs it every day.
+ * Nothing is persisted: a restart can repeat the job on the same day.
+ */
+function oncePerUtcDay(job: () => Promise<void>, hourUtc: number | null = 12): () => Promise<void> {
+  let lastRunDay = '';
+  return async () => {
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    if ((hourUtc !== null && now.getUTCHours() !== hourUtc) || lastRunDay === day) return;
+    lastRunDay = day;
+    await job();
+  };
+}
+
+/**
+ * Daily retention. Ban records are first checked against Discord, so only users who are still banned stay out of the
+ * inactive-account purge and moderation-history pruning. If that check fails, unchecked bans keep protecting their
+ * users, so the purge can still run safely.
+ */
+async function enforceRetention(): Promise<void> {
+  try {
+    await reconcileLiftedBans(fetchGuildBanIds);
+  } catch (error) {
+    log.error(F, `Ban reconciliation failed; unchecked bans still count as active: ${error}`);
+  }
+  await purgeInactiveUsers(new Date(), deleteDiscordPrivacyData);
+  await pruneModerationActions();
+  await pruneModThreads(deleteStaleModThread);
+}
+
 async function checkEvery(
   callback: () => Promise<void>,
   interval: number,
 ) {
   setTimeout(
     async () => {
-      await callback();
-      checkEvery(callback, interval);
+      try {
+        await callback();
+      } catch (error) {
+        log.error(F, `Timer job ${callback.name} failed: ${error}`);
+      } finally {
+        checkEvery(callback, interval);
+      }
     },
     interval,
   );
@@ -1255,7 +1019,7 @@ async function runTimer() {
   const seconds10 = 1000 * 10;
   const seconds30 = 1000 * 30;
   const seconds60 = 1000 * 60;
-  // const minutes5 = 1000 * 60 * 5;
+  const hours1 = 1000 * 60 * 60;
   const hours24 = 1000 * 60 * 60 * 24;
   const hours48 = 1000 * 60 * 60 * 48;
 
@@ -1264,7 +1028,6 @@ async function runTimer() {
     { callback: checkWerewolfPhase, interval: env.NODE_ENV === 'production' ? seconds10 : seconds5 },
     { callback: checkTickets, interval: env.NODE_ENV === 'production' ? seconds60 : seconds10 },
     { callback: checkMindsets, interval: env.NODE_ENV === 'production' ? seconds60 : seconds5 },
-    { callback: callUptime, interval: env.NODE_ENV === 'production' ? seconds60 : seconds5 },
     { callback: checkRss, interval: env.NODE_ENV === 'production' ? seconds30 : seconds5 },
     { callback: checkVoice, interval: env.NODE_ENV === 'production' ? seconds60 : seconds5 },
     // { callback: changeStatus, interval: env.NODE_ENV === 'production' ? hours24 : seconds5 },
@@ -1273,9 +1036,13 @@ async function runTimer() {
     // { callback: checkLpm, interval: env.NODE_ENV === 'production' ? seconds10 : seconds5 },
     { callback: updateDb, interval: env.NODE_ENV === 'production' ? hours24 : hours48 },
     // { callback: pruneInactiveHelpers, interval: env.NODE_ENV === 'production' ? hours48 : seconds60 },
-    { callback: undoExpiredBans, interval: env.NODE_ENV === 'production' ? hours24 / 2 : seconds10 },
-    { callback: monthlySessionStats, interval: env.NODE_ENV === 'production' ? hours24 : hours24 / 3 }, // 8 hours on dev
-    { callback: checkBirthdays, interval: env.NODE_ENV === 'production' ? hours24 : hours24 / 3 }, // 8 hours on dev
+    // Hourly, so a restart delays lifting an expired ban by an hour at most instead of half a day
+    { callback: undoExpiredBans, interval: env.NODE_ENV === 'production' ? hours1 : seconds10 },
+    // Calendar jobs are polled every hour and run once, at 12:00 UTC (see oncePerUtcDay)
+    { callback: oncePerUtcDay(monthlySessionStats), interval: hours1 },
+    { callback: oncePerUtcDay(checkBirthdays), interval: hours1 },
+    // Polled hourly and run at the first poll of each UTC day, so restarts cannot keep postponing it
+    { callback: oncePerUtcDay(enforceRetention, null), interval: hours1 },
   ];
 
   timers.forEach(timer => {

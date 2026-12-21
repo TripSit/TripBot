@@ -1,4 +1,4 @@
-import { personas } from '@db/tripbot';
+import { getOrCreateUser } from '../utils/dbRecords';
 
 export default profile;
 
@@ -10,17 +10,9 @@ export default profile;
 export async function profile(
   memberId: string,
 ):Promise<ProfileData> {
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: memberId,
-    },
-    create: {
-      discord_id: memberId,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(memberId);
 
-  const values = await Promise.allSettled([
+  const values = [
     await db.user_experience.findMany({
       where: {
         user_id: userData.id,
@@ -31,10 +23,10 @@ export async function profile(
         user_id: userData.id,
       },
     }),
-  ]);
+  ] as const;
 
-  const expData = values[0].status === 'fulfilled' ? values[0].value : [];
-  const personaData = values[1].status === 'fulfilled' ? values[1].value : {} as personas;
+  const expData = values[0];
+  const personaData = values[1];
 
   // Sum up every experience point as long as the type isn't ignored or total
   const totalTextExp = expData

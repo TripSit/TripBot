@@ -13,10 +13,10 @@ import { botStats } from '../../global/commands/g.botstats';
 import { fact } from '../../global/commands/g.fact';
 import runTimer from '../../global/utils/timer'; // eslint-disable-line
 import { ReadyEvent } from '../@types/eventDef';
-import { checkGuildPermissions } from '../utils/checkPermissions';
+import { checkGuildPermissions, ensurePermissions, permissionName } from '../utils/checkPermissions';
 import { emojiCache } from '../utils/emoji';
 import { populateBans } from '../utils/populateBotBans'; // eslint-disable-line
-// import { runLpm } from '../utils/lpm';
+import { refreshRoster, withRosterQueue } from '../utils/teamRoster';
 
 const F = f(__filename);
 
@@ -33,52 +33,30 @@ async function getInvites(discordClient: Client) {
   discordClient.guilds.fetch();
   discordClient.guilds.cache.forEach(async (guild:Guild) => {
     if (guild.id !== env.DISCORD_GUILD_ID) return;
-    const perms = await checkGuildPermissions(guild, [
-      'ManageGuild' as PermissionResolvable,
-    ]);
-
-    if (perms.hasPermission) {
+    if (await ensurePermissions(guild, ['ManageGuild' as PermissionResolvable], F, { reason: 'fetch invites' })) {
       // Fetch all Guild Invites
       const firstInvites = await guild.invites.fetch();
       // Set the key as Guild ID, and create a map which has the invite code, and the number of uses
       global.guildInvites
         .set(guild.id, new Collection(firstInvites
           .map((invite:Invite) => [invite.code, invite.uses])));
-    } else {
-      const guildOwner = await guild.fetchOwner();
-      await guildOwner.send({ content: `Please make sure I can ${perms.permission} in ${guild} so I can fetch invites!` }); // eslint-disable-line
     }
   });
 }
-
-// async function refreshCache() {
-//   // Loop over all the guilds
-//   await discordClient.guilds.fetch();
-//   discordClient.guilds.cache.forEach(async (guild:Guild) => {
-//     await guild.members.fetch();
-//     await guild.roles.fetch();
-//     await guild.channels.fetch();
-//     try {
-//       await guild.bans.fetch();
-//     } catch (e) {
-//       // log.error(F, `Error fetching bans for guild ${guild.name} (${guild.id}): ${e}`);
-//     }
-//     await guild.emojis.fetch();
-//   });
-// }
 
 export const ready: ReadyEvent = {
   name: 'clientReady',
   once: true,
   async execute(client) {
-    // log.debug(F, 'ready event fired');
     await setTimeout(1000);
     const hostGuild = await discordClient.guilds.fetch(env.DISCORD_GUILD_ID);
+    await withRosterQueue(hostGuild.id, () => refreshRoster(hostGuild))
+      .catch(() => log.error(F, 'Team roster startup refresh failed. Run /team roster refresh to retry.'));
     await checkGuildPermissions(hostGuild, [
       // 'Administrator' as PermissionResolvable,
     ]).then(async result => {
       if (!result.hasPermission) {
-        log.error(F, `I do not have the '${result.permission}' permission in ${hostGuild.name}!`);
+        log.error(F, `I do not have the '${permissionName(result.permission ?? [])}' permission in ${hostGuild.name}!`);
         process.exit(1);
       }
       Promise.all([
@@ -93,12 +71,8 @@ export const ready: ReadyEvent = {
         const bootDuration = (new Date().getTime() - global.bootTime.getTime()) / 1000;
         log.info(F, `Discord finished booting in ${bootDuration}s!`);
         if (env.NODE_ENV !== 'development') {
-          const channelTripbot = await discordClient.channels.fetch(env.CHANNEL_TRIPBOT) as TextChannel;
-          // log.debug(F, `channelTripbot: ${JSON.stringify(channelTripbot, null, 2)}`);
+          const channelBoot = await discordClient.channels.fetch(env.CHANNEL_BOTERRORS) as TextChannel;
           const botOwner = await discordClient.users.fetch(env.DISCORD_OWNER_ID);
-          // log.debug(F, `botOwner: ${JSON.stringify(botOwner, null, 2)}`);
-          // const guild = await discordClient.guilds.fetch(env.DISCORD_GUILD_ID);
-          // const tripbotDevRole = await guild.roles.fetch(env.ROLE_TRIPBOTDEV);
           const newFact = await fact();
           const statData = await botStats();
           const drivePercentPadded = `${statData.driveUsage.toString()}%`.padEnd(3, ' ');
@@ -130,7 +104,7 @@ export const ready: ReadyEvent = {
           const longest = columns.reduce((long, str) => Math.max(long, str[0].length), 0);
           const message = columns.map(col => `${col[0].padEnd(longest)}  ${col[1]}`).join('\n');
 
-          await channelTripbot.send(stripIndents`
+          await channelBoot.send(stripIndents`
         Hey ${botOwner} I just rebooted in ${bootDuration} seconds!
         \`\`\`${message}\`\`\`*${newFact}*
         `);

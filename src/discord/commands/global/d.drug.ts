@@ -73,7 +73,7 @@ async function addClasses(
       classInfo += `**Chemical**: ${drugData.classes.chemical}\n`;
     }
     if (drugData.classes.psychoactive) {
-      classInfo += `**Physical**: ${drugData.classes.chemical}\n`;
+      classInfo += `**Psychoactive**: ${drugData.classes.psychoactive}\n`;
     }
     embed.addFields({ name: 'ℹ️ Class', value: stripIndents`${classInfo}`, inline: true });
   }
@@ -110,7 +110,7 @@ async function addReagents(
   drugData: CbSubstance,
 ):Promise<EmbedBuilder> {
   if (drugData.reagents) {
-    embed.addFields({ name: '🔬Reagent Results', value: stripIndents`${drugData.reagents.toString()}`, inline: false }); // eslint-disable-line max-len
+    embed.addFields({ name: '🔬Reagent Results', value: stripIndents`${drugData.reagents.toString()}`, inline: false }); // eslint-disable-line @stylistic/max-len
   }
   return embed;
 }
@@ -148,7 +148,6 @@ async function addToxicities(
     const toxicityMap = drugData.toxicity.map(toxicity => toxicity[0].toUpperCase() + toxicity.substring(1));
     const toxicityString = toxicityMap.join(', ');
     embed.addFields({ name: toxicityHeader, value: stripIndents`${toxicityString}`, inline: true });
-    // log.debug('Added toxicity C');
   }
   return embed;
 }
@@ -158,7 +157,7 @@ async function addExperiences(
   drugData: CbSubstance,
 ):Promise<EmbedBuilder> {
   if (drugData.experiencesUrl) {
-    embed.addFields({ name: 'Links', value: stripIndents`[Erowid](${drugData.experiencesUrl.toString()})`, inline: false }); // eslint-disable-line max-len
+    embed.addFields({ name: 'Links', value: stripIndents`[Erowid](${drugData.experiencesUrl.toString()})`, inline: false }); // eslint-disable-line @stylistic/max-len
   }
   return embed;
 }
@@ -179,7 +178,6 @@ async function fillInColumns(
       tolAdded = true;
       cols += 1;
     }
-    // log.debug(F, `toxicityAdded: ${toxicityAdded}`);
     if (!toxicityAdded && cols < 3) {
       await addToxicities(embed, drugData);
       toxAdded = true;
@@ -200,13 +198,12 @@ async function addDurations(
   roaNames: string[],
 ):Promise<[EmbedBuilder, number]> {
   let columns = 0;
+  // Only called when the drug has routes of administration
+  const roas = drugData.roas ?? [];
   roaNames.forEach(roaName => {
     if (columns < 3) {
-      if (!drugData.roas) {
-        return;
-      }
-      const roaInfo = drugData.roas.find(r => r.name === roaName);
-      if (roaInfo && roaInfo.duration) {
+      const roaInfo = roas.find(r => r.name === roaName);
+      if (roaInfo?.duration) {
         let durationString = '';
         roaInfo.duration.forEach(d => {
           durationString += `${d.name}: ${d.value}\n`;
@@ -215,7 +212,7 @@ async function addDurations(
           name: `⏳ Duration (${roaName})`,
           value: stripIndents`${durationString}`,
           inline: true,
-        }); // eslint-disable-line max-len
+        }); // eslint-disable-line @stylistic/max-len
         columns += 1;
       }
     }
@@ -223,28 +220,27 @@ async function addDurations(
   return [embed, columns];
 }
 
+// For HR reasons we prefer non-invasive methods, so smoked, vapourised and insufflated go first (in that order)
+function orderRoaNames(roaNames: string[]): string[] {
+  const ordered = [...roaNames];
+  // The data spells it 'Vapourized'; accept the British spelling too
+  ['Insufflated', 'Vapourised', 'Vapourized', 'Smoked'].forEach(preferred => {
+    const index = ordered.indexOf(preferred);
+    if (index !== -1) {
+      ordered.splice(index, 1);
+      ordered.unshift(preferred);
+    }
+  });
+  return ordered;
+}
+
 async function addDosages(
   embed: EmbedBuilder,
   drugData: CbSubstance,
 ):Promise<EmbedBuilder> {
   if (drugData.roas) {
-    // Get a list of drug ROA names
-    const roaNames = drugData.roas.map(roa => roa.name);
-
-    // For HR reasons we prefer non-invasive methods
-    if (roaNames.includes('Insufflated')) {
-      roaNames.splice(roaNames.indexOf('Insufflated'), 1);
-      roaNames.unshift('Insufflated');
-    }
-
-    if (roaNames.includes('Vapourised')) {
-      roaNames.splice(roaNames.indexOf('Vapourised'), 1);
-      roaNames.unshift('Vapourised');
-    }
-    if (roaNames.includes('Smoked')) {
-      roaNames.splice(roaNames.indexOf('Smoked'), 1);
-      roaNames.unshift('Smoked');
-    }
+    // Get a list of drug ROA names, with the non-invasive methods first
+    const roaNames = orderRoaNames(drugData.roas.map(roa => roa.name));
 
     // For each roaName, get the dosage and duration
     // log.debug(F, `roaNames: ${roaNames}`);
@@ -267,15 +263,50 @@ async function addDosages(
   return embed;
 }
 
-// async function addSummary(
-//   embed: EmbedBuilder,
-//   drugData: CbSubstance,
-// ) {
-//   if (drugData.summary) {
-//     embed.setDescription(stripIndents`${drugData.summary}\n\n`);
-//   }
-//   return embed;
-// }
+async function addRoaSections(
+  embed: EmbedBuilder,
+  drugData: CbSubstance,
+  added: { toleranceAdded: boolean; toxicityAdded: boolean },
+): Promise<{ toleranceAdded: boolean; toxicityAdded: boolean }> {
+  // Get a list of drug ROA names
+  const roaNames = orderRoaNames((drugData.roas as RoaType[]).map(roa => roa.name));
+
+  // For each roaName, get the dosage and duration
+  let embedRowColumns = 0;
+  roaNames.forEach(roaName => {
+    if (embedRowColumns < 3) {
+      const roaInfo = (drugData.roas as RoaType[]).find((r:RoaType) => r.name === roaName) as RoaType;
+      if (roaInfo.dosage) {
+        let dosageString = '';
+        roaInfo.dosage.forEach(d => {
+          dosageString += `${d.name}: ${d.value}\n`;
+        });
+        embed.addFields({ name: `💊 Dosage (${roaName})`, value: stripIndents`${dosageString}`, inline: true });
+        embedRowColumns += 1;
+      }
+    }
+  });
+
+  let [, toleranceAdded, toxicityAdded] = await fillInColumns(
+    embed,
+    drugData,
+    embedRowColumns,
+    added.toleranceAdded,
+    added.toxicityAdded,
+  );
+
+  // DURATION
+  [, embedRowColumns] = await addDurations(embed, drugData, roaNames);
+
+  [, toleranceAdded, toxicityAdded] = await fillInColumns(
+    embed,
+    drugData,
+    embedRowColumns,
+    toleranceAdded,
+    toxicityAdded,
+  );
+  return { toleranceAdded, toxicityAdded };
+}
 
 export async function getDrugInfo(
   drugName: string,
@@ -284,11 +315,6 @@ export async function getDrugInfo(
   let embed = embedTemplate();
   log.debug(F, `drugName: ${drugName} | section: ${section}`);
 
-  // if (!drugName) {
-  //   embed.setTitle('No drug name was provided');
-  //   await interaction.editReply({ embeds: [embed] });
-  //   return false;
-  // }
   const drugData = await drug(drugName);
 
   if (!drugData) {
@@ -297,21 +323,9 @@ export async function getDrugInfo(
     // If this happens then something went wrong with the auto-complete
     return { embeds: [embed] };
   }
-  // log.debug(F, `drugData: ${JSON.stringify(drugData, null, 2)}`);
-
-  // if (drugData === null) {
-  //   embed.setTitle(`${drugName} was not found`);
-  //   embed.setDescription(stripIndents`...this shouldn\'t have happened, please tell the developer!`);
-  //   // If this happens then something went wrong with the auto-complete
-  //   await interaction.editReply({ embeds: [embed] });
-  //   return false;
-  // }
-
-  // log.debug(F, `section: ${section} | drugName: ${drugName} | drugData: ${JSON.stringify(drugData, null, 2)}`);
 
   embed.setColor(Colors.Purple);
   embed.setTitle(`🌐 ${drugData.name} Information`);
-  // embed.setURL(`https://wiki.tripsit.me/wiki/${drugName.replaceAll(' ', '_')}`);
   embed.setURL(drugData.url);
 
   if (section === 'dosage') {
@@ -364,70 +378,9 @@ export async function getDrugInfo(
     toxicityAdded,
   );
 
-  // Dosage
+  // Dosage and duration
   if (drugData.roas) {
-    // Get a list of drug ROA names
-    const roaNames = drugData.roas.map(roa => roa.name);
-
-    // For HR reasons we prefer non-invasive methods
-    if (roaNames.includes('Insufflated')) {
-      roaNames.splice(roaNames.indexOf('Insufflated'), 1);
-      roaNames.unshift('Insufflated');
-    }
-
-    if (roaNames.includes('Vapourised')) {
-      roaNames.splice(roaNames.indexOf('Vapourised'), 1);
-      roaNames.unshift('Vapourised');
-    }
-    if (roaNames.includes('Smoked')) {
-      roaNames.splice(roaNames.indexOf('Smoked'), 1);
-      roaNames.unshift('Smoked');
-    }
-
-    // For each roaName, get the dosage and duration
-    // log.debug(F, `roaNames: ${roaNames}`);
-
-    embedRowColumns = 0;
-    roaNames.forEach(roaName => {
-      if (embedRowColumns < 3) {
-        const roaInfo = (drugData.roas as RoaType[]).find((r:RoaType) => r.name === roaName) as RoaType;
-        if (roaInfo.dosage) {
-          let dosageString = '';
-          roaInfo.dosage.forEach(d => {
-            dosageString += `${d.name}: ${d.value}\n`;
-          });
-          embed.addFields({ name: `💊 Dosage (${roaName})`, value: stripIndents`${dosageString}`, inline: true });
-          embedRowColumns += 1;
-        }
-      }
-    });
-
-    [
-      embed,
-      toleranceAdded,
-      toxicityAdded,
-    ] = await fillInColumns(
-      embed,
-      drugData,
-      embedRowColumns,
-      toleranceAdded,
-      toxicityAdded,
-    );
-
-    // DURATION
-    [embed, embedRowColumns] = await addDurations(embed, drugData, roaNames);
-
-    [
-      embed,
-      toleranceAdded,
-      toxicityAdded,
-    ] = await fillInColumns(
-      embed,
-      drugData,
-      embedRowColumns,
-      toleranceAdded,
-      toxicityAdded,
-    );
+    ({ toleranceAdded, toxicityAdded } = await addRoaSections(embed, drugData, { toleranceAdded, toxicityAdded }));
   }
 
   // Reagents
@@ -445,8 +398,6 @@ export async function getDrugInfo(
 
   // Experiences
   await addExperiences(embed, drugData);
-
-  // log.debug(F, `Embed: ${JSON.stringify(embed, null, 2)}`);
 
   return { embeds: [embed] };
 }

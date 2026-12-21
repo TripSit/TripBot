@@ -17,13 +17,17 @@ import * as path from 'path';
 import sourceMap from 'source-map-support'; // eslint-disable-line
 import api from './api/api'; // eslint-disable-line
 import discordConnect from './discord/discord';
+import deployCommands from './discord/utils/commandDeploy';
 import commandContext from './discord/utils/context'; // eslint-disable-line
 import { env } from './global/utils/env.config';
 import validateEnv from './global/utils/env.validate'; // eslint-disable-line
 import updateDb from './global/utils/updateDb';
 import db from './prisma/tripbot/client';
+import { initBridgeMappings } from './global/bridge/bridge.mappings';
+import ircConnect, { ircDisconnect } from './irc/irc';
+import startHeartbeat from './global/utils/heartbeat';
+import requireGuildId from './global/utils/requireGuildId';
 // import startMatrix from './matrix/matrix';
-// import ircConnect from './irc/irc';
 // import telegramConnect from './telegram/telegram';
 
 sourceMap.install();
@@ -39,11 +43,9 @@ Canvas.GlobalFonts.registerFromPath(
 
 const F = f(__filename);
 
-// const net = require('net');
-// work around a node v20 bug: https://github.com/nodejs/node/issues/47822#issuecomment-1564708870
-// if (net.setDefaultAutoSelectFamily) {
-//   net.setDefaultAutoSelectFamily(false);
-// }
+// Discord REST uses its own undici agent (connect timeout, DNS cache, address-family settings): see
+// src/discord/utils/restNetwork.ts. The old net.setDefaultAutoSelectFamily(false) workaround was removed because
+// the agent sets autoSelectFamily explicitly for those requests.
 
 async function start() {
   log.info(F, 'Initializing service!');
@@ -51,10 +53,19 @@ async function start() {
     api();
     global.db = db;
     await updateDb();
-    if (env.DISCORD_CLIENT_TOKEN && validateEnv('DISCORD')) await discordConnect();
+    await initBridgeMappings().catch(err => log.error(F, `Failed to load the chat bridge channels: ${err}`));
+    if (env.DISCORD_CLIENT_TOKEN && validateEnv('DISCORD')) {
+      await discordConnect();
+      // Register slash commands on every start; a failure must not stop the bot
+      await deployCommands({ skipIfUnchanged: true, exitOnError: false });
+    }
     // if (env.MATRIX_ACCESS_TOKEN && validateEnv( 'MATRIX') && env.NODE_ENV !== 'production') await startMatrix();
-    // if (env.IRC_PASSWORD && validateEnv('IRC') && env.NODE_ENV !== 'production') ircConnect();
+    if (env.IRC_PASSWORD && validateEnv('IRC')) {
+      // A failed IRC start must not take down the Discord bot
+      await ircConnect().catch(err => log.error(F, `Failed to start IRC: ${err}`));
+    }
     // if (env.TELEGRAM_TOKEN && validateEnv('TELEGRAM')) await telegramConnect();
+    startHeartbeat();
   }
 }
 
@@ -70,10 +81,11 @@ const destroy = () => {
   // } catch (err) {
   //   log.error(F, `${err}`);
   // }
-  const existingConnection = getVoiceConnection(env.DISCORD_GUILD_ID);
+  const existingConnection = getVoiceConnection(requireGuildId());
   if (existingConnection) {
     existingConnection.destroy();
   }
+  ircDisconnect();
   process.exit(0);
 };
 process.on('SIGINT', destroy);

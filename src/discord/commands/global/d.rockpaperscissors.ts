@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 /* eslint-disable sonarjs/no-nested-template-literals */
 import {
   SlashCommandBuilder,
@@ -16,7 +16,7 @@ import {
   InteractionCollector,
 } from 'discord.js';
 
-import { embedTemplate } from '../../utils/embedTemplate';
+import { embedTemplate, errorEmbed } from '../../utils/embedTemplate';
 import { SlashCommand } from '../../@types/commandDef';
 import {
   GameResult, MultiplayerResult, RoundResult, RPSGame,
@@ -138,6 +138,19 @@ function determineWinner(choice1: string, choice2: string): GameResult {
   return 'player2';
 }
 
+/** With three or more players, one choice is knocked out: the one that loses to another choice in play. */
+function choiceToEliminate(activeChoiceNames: string[]): string {
+  const has = (choice: string) => activeChoiceNames.includes(choice);
+  if (has('rock') && has('scissors')) {
+    // Rock beats scissors; but if paper is also present, paper wins and rock gets eliminated
+    return has('paper') ? 'rock' : 'scissors';
+  }
+  // Paper beats rock (no scissors present)
+  if (has('paper') && has('rock')) return 'rock';
+  // Scissors beats paper (no rock present): at least two different choices are in play, so this is the last pair
+  return 'paper';
+}
+
 function determineMultiplayerWinner(choices: Map<string, string>): MultiplayerResult {
   // Count choices
   const choiceCounts = { rock: 0, paper: 0, scissors: 0 };
@@ -171,17 +184,7 @@ function determineMultiplayerWinner(choices: Map<string, string>): MultiplayerRe
     const choice1 = choices.get(player1Id)!;
     const choice2 = choices.get(player2Id)!;
 
-    if (choice1 === choice2) {
-    // Tie - no elimination
-      return {
-        winner: null,
-        eliminated: [],
-        remaining: [player1Id, player2Id],
-        results,
-      };
-    }
-
-    // Determine winner using standard RPS
+    // choice1 !== choice2 here: identical choices leave a single active choice, which returned above
     const rpsResult = determineWinner(choice1, choice2);
     const winnerId = rpsResult === 'player1' ? player1Id : player2Id;
     const loserId = rpsResult === 'player1' ? player2Id : player1Id;
@@ -194,38 +197,11 @@ function determineMultiplayerWinner(choices: Map<string, string>): MultiplayerRe
     };
   }
 
-  // Multiplayer logic: find the choice that gets eliminated
-  let eliminatedChoice: string | null = null;
+  // Multiplayer logic: find the choice that gets eliminated among the active choices
+  const eliminatedChoice = choiceToEliminate(activeChoices.map(c => c.choice));
 
-  // Check all possible RPS matchups among active choices
-  const activeChoiceNames = activeChoices.map(c => c.choice);
-
-  if (activeChoiceNames.includes('rock') && activeChoiceNames.includes('scissors')) {
-    // Rock beats scissors
-    if (!activeChoiceNames.includes('paper')) {
-      // Only rock vs scissors
-      eliminatedChoice = 'scissors';
-    } else {
-      // Rock, paper, scissors all present - paper wins, rock gets eliminated
-      eliminatedChoice = 'rock';
-    }
-  } else if (activeChoiceNames.includes('paper') && activeChoiceNames.includes('rock')) {
-    // Paper beats rock (no scissors present)
-    eliminatedChoice = 'rock';
-  } else if (activeChoiceNames.includes('scissors') && activeChoiceNames.includes('paper')) {
-    // Scissors beats paper (no rock present)
-    eliminatedChoice = 'paper';
-  }
-
-  let eliminated: string[] = [];
-
-  if (eliminatedChoice) {
-    // Eliminate players who chose the losing choice
-    const eliminatedResult = results.find(r => r.choice === eliminatedChoice);
-    if (eliminatedResult) {
-      eliminated = eliminatedResult.players;
-    }
-  }
+  // Eliminate players who chose the losing choice
+  const eliminated = results.find(r => r.choice === eliminatedChoice)?.players ?? [];
 
   const remaining = Array.from(choices.keys()).filter(id => !eliminated.includes(id));
 
@@ -297,12 +273,6 @@ async function startMultiplayerRound(interaction: ChatInputCommandInteraction, g
     if (gameIdFromButton !== game.gameId) {
       return;
     }
-    // Extra safety check to prevent eliminated players from participating in case of race conditions
-    if (!game.players.includes(i.user.id)) {
-      await i.deferUpdate();
-      return;
-    }
-
     if (game.choices.has(i.user.id)) {
       await i.deferUpdate();
       return;
@@ -326,7 +296,7 @@ async function startMultiplayerRound(interaction: ChatInputCommandInteraction, g
           embeds: [updatedEmbed],
           components: createChoiceButtons(gameObj),
         });
-      } catch (error) {
+      } catch {
         // Message was likely deleted, stop the collector
         roundCollector.stop();
       }
@@ -383,7 +353,7 @@ async function startMultiplayerRound(interaction: ChatInputCommandInteraction, g
         embeds: [resultsEmbed],
         components: [],
       });
-    } catch (error) {
+    } catch {
       // Message was likely deleted, game is over
       return;
     }
@@ -397,7 +367,7 @@ async function startMultiplayerRound(interaction: ChatInputCommandInteraction, g
       setTimeout(async () => {
         try {
           await startMultiplayerRound(interaction, gameObj);
-        } catch (error) {
+        } catch {
           // Message was likely deleted, game is over
         }
       }, 3000);
@@ -413,30 +383,18 @@ async function handle1v1GameEnd(
   const gameObj = game;
   gameObj.isActive = false;
 
-  // Ensure scores are initialized (TypeScript safety)
-  if (!gameObj.scores) {
-    gameObj.scores = { player1: 0, player2: 0 };
-  }
-
-  const player1Choice = gameObj.choices.get(interaction.user.id);
-  const player2Choice = gameObj.choices.get(opponent.id);
-
-  if (!player1Choice || !player2Choice) {
-    await interaction.editReply({
-      content: 'Error: Could not retrieve player choices.',
-      embeds: [],
-      components: [],
-    });
-    return true;
-  }
+  // 1v1 games are created with scores, and this only runs once both players' choices are in
+  const scores = gameObj.scores!;
+  const player1Choice = gameObj.choices.get(interaction.user.id)!;
+  const player2Choice = gameObj.choices.get(opponent.id)!;
 
   const result = determineWinner(player1Choice, player2Choice);
 
   // Update scores based on round result
   if (result === 'player1') {
-    gameObj.scores.player1 += 1;
+    scores.player1 += 1;
   } else if (result === 'player2') {
-    gameObj.scores.player2 += 1;
+    scores.player2 += 1;
   }
   // Ties don't change scores
 
@@ -467,18 +425,18 @@ async function handle1v1GameEnd(
   });
 
   // Check if game is over (best of 3)
-  const gameOver = gameObj.scores.player1 >= 2 || gameObj.scores.player2 >= 2;
+  const gameOver = scores.player1 >= 2 || scores.player2 >= 2;
 
   if (gameOver) {
     // Wait 2 seconds, then show final results
     setTimeout(async () => {
       try {
-        const finalWinner = gameObj.scores!.player1 >= 2 ? interaction.user.username : opponent.username;
+        const finalWinner = scores.player1 >= 2 ? interaction.user.username : opponent.username;
         const finalEmbed = embedTemplate()
           .setTitle('🏆 Match Complete!')
           .setColor(Colors.Green)
           .setDescription(
-            `**Final Score:**\n${interaction.user.username}: ${gameObj.scores!.player1} | ${opponent.username}: ${gameObj.scores!.player2}\n\n`
+            `**Final Score:**\n${interaction.user.username}: ${scores.player1} | ${opponent.username}: ${scores.player2}\n\n`
             + `🎉 **GAME OVER! ${finalWinner} wins the match!** 🎉`,
           );
 
@@ -486,7 +444,7 @@ async function handle1v1GameEnd(
           embeds: [finalEmbed],
           components: [],
         });
-      } catch (error) {
+      } catch {
         // Message was likely deleted, game is over
       }
     }, 2000);
@@ -504,7 +462,7 @@ async function handle1v1GameEnd(
           .setColor(Colors.Green)
           .setDescription(
             `**${interaction.user.username}** vs **${opponent.username}**\n\n`
-            + `**Current Score:**\n${interaction.user.username}: ${gameObj.scores!.player1} | ${opponent.username}: ${gameObj.scores!.player2}\n\n`
+            + `**Current Score:**\n${interaction.user.username}: ${scores.player1} | ${opponent.username}: ${scores.player2}\n\n`
             + 'Both players, make your choice!\n⏰ You have 2 minutes for the entire match!',
           );
 
@@ -512,7 +470,7 @@ async function handle1v1GameEnd(
           embeds: [nextRoundEmbed],
           components: createChoiceButtons(gameObj),
         });
-      } catch (error) {
+      } catch {
         // Message was likely deleted, game is over
         gameObj.isActive = false;
       }
@@ -575,7 +533,7 @@ async function handle1v1Game(interaction: ChatInputCommandInteraction, opponent:
     if (!collector) {
       throw new Error('Collector creation failed');
     }
-  } catch (error) {
+  } catch {
     await interaction.editReply({
       content: 'This command requires the bot to be added to the server to work properly.',
       embeds: [],
@@ -616,7 +574,7 @@ async function handle1v1Game(interaction: ChatInputCommandInteraction, opponent:
           embeds: [updatedEmbed],
           components: createChoiceButtons(game),
         });
-      } catch (error) {
+      } catch {
         // Message was likely deleted, stop the collector
         game.isActive = false;
         if (collector) {
@@ -641,10 +599,8 @@ async function handle1v1Game(interaction: ChatInputCommandInteraction, opponent:
           collector.removeAllListeners();
         }
 
-        const timeoutEmbed = embedTemplate()
-          .setTitle('⏰ Game Timeout')
-          .setDescription('The game has has timed out after 2 minutes.')
-          .setColor(Colors.Red);
+        const timeoutEmbed = errorEmbed('The game has has timed out after 2 minutes.')
+          .setTitle('⏰ Game Timeout');
 
         await interaction.editReply({
           embeds: [timeoutEmbed],
@@ -697,7 +653,7 @@ async function handleMultiplayerQueue(interaction: ChatInputCommandInteraction):
           embeds: [updatedEmbed],
           components: queueButtons,
         });
-      } catch (error) {
+      } catch {
         // Message was likely deleted, stop the timer and collector
         clearInterval(timerInterval);
         if (queueCollector) {
@@ -743,17 +699,15 @@ async function handleMultiplayerQueue(interaction: ChatInputCommandInteraction):
     if (playersJoined.length < 2) {
       queueCollector.removeAllListeners();
       const playerText = playersJoined.length !== 1 ? 's' : '';
-      const failEmbed = embedTemplate()
-        .setTitle('❌ Not Enough Players')
-        .setDescription(`Only ${playersJoined.length} player${playerText} joined. Minimum 2 players needed.`)
-        .setColor(Colors.Red);
+      const failEmbed = errorEmbed(`Only ${playersJoined.length} player${playerText} joined. Minimum 2 players needed.`)
+        .setTitle('❌ Not Enough Players');
 
       try {
         await interaction.editReply({
           embeds: [failEmbed],
           components: [],
         });
-      } catch (error) {
+      } catch {
         // Message was likely deleted, game is over
       }
       return;

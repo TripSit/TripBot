@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -19,8 +19,6 @@ import tripsit from '../../../global/commands/g.about';
 const F = f(__filename);
 
 const selectAPage = 'Select a Page';
-
-// const publicDescription = 'Should we show this to everyone?';
 
 const selectMenuOptions = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents([
   new StringSelectMenuBuilder()
@@ -114,6 +112,10 @@ export async function startPage():Promise<InteractionEditReplyOptions> {
           {
             name: 'Disclaimer',
             value: tripsit.disclaimer,
+          },
+          {
+            name: 'Privacy',
+            value: `Read our privacy policy at ${tripsit.privacyPolicyUrl}. Use /privacy to see or delete your data.`,
           },
         ),
     ],

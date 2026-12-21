@@ -1,153 +1,81 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
+import { discord_guilds, ticket_status, user_tickets } from '@db/tripbot';
+import { stripIndents } from 'common-tags';
+import {
+  ButtonStyle,
+  ChannelType,
+  MessageFlags,
+  TextInputStyle,
+} from 'discord-api-types/v10';
 import {
   ActionRowBuilder,
-  ModalBuilder,
-  TextInputBuilder,
+  AllowedThreadTypeForTextChannel,
   ButtonBuilder,
-  ModalSubmitInteraction,
-  TextChannel,
-  Colors,
-  GuildMember,
-  Role,
-  ThreadChannel,
   ButtonInteraction,
+  ChatInputCommandInteraction,
+  Colors,
+  DiscordAPIError,
+  Guild,
+  GuildMember,
   Message,
-  MessageReaction,
-  User,
   // ChatInputCommandInteraction,
   // PermissionsBitField,
   // TextChannel,
   // MessageFlags,
   MessageMentionTypes,
-  ChatInputCommandInteraction,
+  MessageReaction,
+  ModalBuilder,
+  ModalSubmitInteraction,
   PermissionResolvable,
-  Guild,
-  AllowedThreadTypeForTextChannel,
+  RESTJSONErrorCodes,
+  Role,
+  TextChannel,
+  TextInputBuilder,
+  ThreadChannel,
+  User,
+  LabelBuilder,
+  escapeMarkdown,
 } from 'discord.js';
-import {
-  TextInputStyle,
-  ChannelType,
-  ButtonStyle,
-  MessageFlags,
-} from 'discord-api-types/v10';
-import { stripIndents } from 'common-tags';
 import { DateTime } from 'luxon';
-import { ticket_status, user_tickets } from '@db/tripbot';
+import { getOrCreateGuild, getOrCreateUser } from '../../global/utils/dbRecords';
+import { getOpenTicket, ticketExpiryDates } from '../../global/utils/tickets';
+import {
+  ensurePermissions, TRIPSIT_CHANNEL_PERMS, tripsitChannelOwnerMessage,
+} from './checkPermissions';
+import commandCooldown from './commandCooldown';
 import commandContext from './context';
 import { embedTemplate } from './embedTemplate';
-import { checkChannelPermissions, checkGuildPermissions } from './checkPermissions';
-import commandCooldown from './commandCooldown';
+import { replyGuildOnly } from './guildOnly';
+import {
+  TEAM_ROLES, TRIPSITME_COLOR_ROLES, TRIPSITME_MINDSET_ROLES, TRIPSITME_OTHER_ROLES,
+} from './roleGroups';
+import {
+  retagTicketChannelName, setTicketChannelName,
+  ticketIcons,
+  TicketIconStatus,
+} from './ticketIcons';
+import { awaitModal } from './awaitModal';
+import { tripSitReminderState } from './tripsitResponseReminder';
 
 const F = f(__filename);
+const REMOVED_THREAD_ERROR = 'Ticket thread was already removed';
 
-const teamRoles = [
-  env.ROLE_DIRECTOR,
-  env.ROLE_SUCCESSOR,
-  env.ROLE_SYSADMIN,
-  env.ROLE_LEADDEV,
-  env.ROLE_IRCADMIN,
-  env.ROLE_DISCORDADMIN,
-  env.ROLE_IRCOP,
-  env.ROLE_MODERATOR,
-  env.ROLE_TRIPSITTER,
-  env.ROLE_TEAMTRIPSIT,
-  env.ROLE_TRIPBOT2,
-  env.ROLE_TRIPBOT,
-  env.ROLE_BOT,
-  env.ROLE_DEVELOPER,
-];
-
-const colorRoles = [
-  env.ROLE_TREE,
-  env.ROLE_SPROUT,
-  env.ROLE_SEEDLING,
-  env.ROLE_BOOSTER,
-  env.ROLE_RED,
-  env.ROLE_REDORANGE,
-  env.ROLE_ORANGE,
-  env.ROLE_YELLOW,
-  env.ROLE_YELLOWGREEN,
-  env.ROLE_GREEN,
-  env.ROLE_GREENBLUE,
-  env.ROLE_BLUE,
-  env.ROLE_BLUEPURPLE,
-  env.ROLE_PURPLE,
-  env.ROLE_PINK,
-  env.ROLE_PINKRED,
-  env.ROLE_WHITE,
-
-  env.ROLE_LEVEL_RED,
-  env.ROLE_LEVEL_REDORANGE,
-  env.ROLE_LEVEL_ORANGE,
-  env.ROLE_LEVEL_YELLOW,
-  env.ROLE_LEVEL_YELLOWGREEN,
-  env.ROLE_LEVEL_GREEN,
-  env.ROLE_LEVEL_GREENBLUE,
-  env.ROLE_LEVEL_BLUE,
-  env.ROLE_LEVEL_BLUEPURPLE,
-  env.ROLE_LEVEL_PURPLE,
-  env.ROLE_LEVEL_PINK,
-  env.ROLE_LEVEL_PINKRED,
-  env.ROLE_LEVEL_BLACK,
-
-  env.ROLE_GRADIENT_1,
-  env.ROLE_GRADIENT_2,
-  env.ROLE_GRADIENT_3,
-  env.ROLE_GRADIENT_4,
-  env.ROLE_GRADIENT_5,
-  env.ROLE_GRADIENT_6,
-  env.ROLE_GRADIENT_7,
-  env.ROLE_GRADIENT_8,
-  env.ROLE_GRADIENT_9,
-  env.ROLE_GRADIENT_10,
-  env.ROLE_GRADIENT_11,
-  env.ROLE_GRADIENT_12,
-  env.ROLE_GRADIENT_13,
-  env.ROLE_GRADIENT_14,
-  env.ROLE_GRADIENT_15,
-  env.ROLE_GRADIENT_16,
-  env.ROLE_GRADIENT_17,
-  env.ROLE_GRADIENT_18,
-  env.ROLE_GRADIENT_19,
-  env.ROLE_GRADIENT_20,
-  env.ROLE_GRADIENT_21,
-  env.ROLE_GRADIENT_22,
-  env.ROLE_GRADIENT_23,
-  env.ROLE_GRADIENT_24,
-];
-
-const mindsetRoles = [
-  env.ROLE_DRUNK,
-  env.ROLE_HIGH,
-  env.ROLE_ROLLING,
-  env.ROLE_TRIPPING,
-  env.ROLE_DISSOCIATING,
-  env.ROLE_STIMMING,
-  env.ROLE_SEDATED,
-  env.ROLE_SOBER,
-  env.ROLE_EVENT_1,
-  env.ROLE_EVENT_2,
-  env.ROLE_EVENT_3,
-  env.ROLE_EVENT_4,
-  env.ROLE_EVENT_5,
-  env.ROLE_EVENT_6,
-  env.ROLE_EVENT_7,
-  env.ROLE_EVENT_8,
-  env.ROLE_EVENT_9,
-  env.ROLE_EVENT_10,
-  env.ROLE_EVENT_11,
-];
-
-const otherRoles = [
-  env.ROLE_PREMIUM,
-  env.ROLE_BOOSTER,
-  env.ROLE_PATRON,
-];
+const teamRoles = TEAM_ROLES;
+const colorRoles = TRIPSITME_COLOR_ROLES;
+const mindsetRoles = TRIPSITME_MINDSET_ROLES;
+const otherRoles = TRIPSITME_OTHER_ROLES;
 
 const ignoredRoles = `${teamRoles},${colorRoles},${mindsetRoles},${otherRoles}`;
 
-const guildOnly = 'This must be performed in a guild!';
 const memberOnly = 'This must be performed by a member of a guild!';
+
+function ticketChannelName(
+  status: TicketIconStatus,
+  displayName: string,
+  thread: 'channel' | 'discussion',
+): string {
+  return `${ticketIcons[status]}│${displayName}'s ${thread}!`;
+}
 
 /* Testing Scripts
 
@@ -201,14 +129,8 @@ const memberOnly = 'This must be performed by a member of a guild!';
 * As the system, update the meta thread name when the user ends the session
   Click the "im good now"
   Bot updates the name of the meta channel with a green heart
-* As the system, archive the ticket after a period of time
-  After 7 days since the user last talked, the channel is archived
-* As the system, delete the ticket after a period of time
-  After 14 days since the user last talked, the channel is deleted
-* As the system, archive the meta thread after a period of time
-  After 7 days since the user last talked, the meta channel is archived
-* As the system, delete the meta thread after a period of time
-  After 14 days since the user last talked, the meta channel is deleted
+* As the system, archive the ticket 3 days after its lifecycle timer is set
+* As the system, delete the ticket and metadata threads after 6 days
 */
 
 /**
@@ -221,31 +143,15 @@ export async function needsHelpMode(
   target: GuildMember,
 ) {
   const guild = interaction.guild as Guild;
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: guild.id,
-    },
-    create: {
-      id: guild.id,
-    },
-    update: {},
-  });
+  const guildData = await getOrCreateGuild(guild.id);
 
-  const perms = await checkGuildPermissions(guild, [
-    'ManageRoles' as PermissionResolvable,
-  ]);
-  if (!perms.hasPermission) {
-    const guildOwner = await guild.fetchOwner();
-    await guildOwner.send({ content: `Please make sure I can ${perms.permission} in ${guild} so I can run ${F}!` }); // eslint-disable-line
-    log.error(F, `Missing permission ${perms.permission} in ${guild}!`);
-    return;
-  }
+  if (!await ensurePermissions(guild, ['ManageRoles' as PermissionResolvable], F)) return;
 
   let roleNeedshelp = {} as Role;
   if (guildData.role_needshelp) {
     try {
       roleNeedshelp = await guild.roles.fetch(guildData.role_needshelp) as Role;
-    } catch (err) {
+    } catch {
       const guildOwner = await guild.fetchOwner();
       await guildOwner.send({ content: `The 'needshelp' role has been deleted, please remake the #tripsit channel with the new role!` }); // eslint-disable-line
       return;
@@ -255,7 +161,6 @@ export async function needsHelpMode(
   // Save the user's roles to the DB
   await target.fetch();
   const targetRoleIds = target.roles.cache.map(role => role.id);
-  // log.debug(F, `targetRoleIds: ${targetRoleIds}`);
 
   await db.users.upsert({
     where: {
@@ -311,7 +216,7 @@ export async function needsHelpMode(
           content: stripIndents`There was an error removing ${role.name} from ${target.displayName}!
           Please make sure I have the Manage Roles permission, or put this role above mine so I don't try to remove it.
           If there's any questions please contact Moonbear#1024 on TripSit!` }); // eslint-disable-line
-        log.error(F, `Missing permission ${perms.permission} in ${interaction.guild}! Sent the guild owner a DM!`);
+        log.error(F, `Missing permission 'ManageRoles' in ${interaction.guild}! Sent the guild owner a DM!`);
       }
     });
   }
@@ -320,13 +225,13 @@ export async function needsHelpMode(
   try {
     await target.roles.add(roleNeedshelp);
     log.debug(F, `${roleNeedshelp.name} (${roleNeedshelp.id}) added to ${target.displayName} (${target.id})`);
-  } catch (err) {
+  } catch {
     const guildOwner = await interaction.guild?.fetchOwner();
     await guildOwner?.send({
       content: stripIndents`There was an error adding the ${roleNeedshelp.name} role to ${target.displayName}!
           Please make sure I have the Manage Roles permission, or put this role below mine so I can give it to people!
           If there's any questions please contact Moonbear#1024 on TripSit!` }); // eslint-disable-line
-    log.error(F, `Missing permission ${perms.permission} in ${interaction.guild}! Sent the guild owner a DM!`);
+    log.error(F, `Missing permission 'ManageRoles' in ${interaction.guild}! Sent the guild owner a DM!`);
   }
   log.debug(F, 'Finished needshelp mode');
 }
@@ -335,16 +240,103 @@ export async function needsHelpMode(
  * Handles the Own button
  * @param {ButtonInteraction} interaction
  * */
+function userCloseButton(targetId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>()
+    .addComponents(
+      new ButtonBuilder()
+        .setCustomId(`tripsitmeUserClose~${targetId}`)
+        .setLabel('I\'m good now!')
+        .setStyle(ButtonStyle.Success),
+    );
+}
+
+export function tripsitterButtons(
+  targetId: string,
+  { includeMeta }: { includeMeta: boolean },
+): ActionRowBuilder<ButtonBuilder> {
+  const row = new ActionRowBuilder<ButtonBuilder>()
+    .addComponents(
+      new ButtonBuilder()
+        .setCustomId(`tripsitmeOwned~${targetId}`)
+        .setLabel('Owned')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`tripsitmeTeamClose~${targetId}`)
+        .setLabel('They\'re good now!')
+        .setStyle(ButtonStyle.Success),
+    );
+
+  if (includeMeta) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`tripsitmeMeta~${targetId}`)
+        .setLabel('Create thread')
+        .setStyle(ButtonStyle.Secondary),
+    );
+  }
+
+  row.addComponents(
+    new ButtonBuilder()
+      .setCustomId(`tripsitmeBackup~${targetId}`)
+      .setLabel('I need backup')
+      .setStyle(ButtonStyle.Danger),
+  );
+
+  if (targetId.startsWith('web:')) row.addComponents(new ButtonBuilder().setCustomId(`webchatBlock~${targetId}`).setLabel('Block guest').setStyle(ButtonStyle.Danger));
+  return row;
+}
+
+/**
+ * On the pinned request at the top of a guest's support thread, and under the team's announcement of it, so spam
+ * can be stopped where it's seen: ban this guest, or pause webchat for a while when they come back from elsewhere.
+ */
+export function guestModerationButtons(targetId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`webchatBan~${targetId}`)
+      .setLabel('Ban from webchat')
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(`webchatPause~${targetId}`)
+      .setLabel('Pause webchat')
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
+/** Posts the "is receiving help" note in the meta channel. Returns false when permissions block the post. */
+async function notifyOwnedInMeta(
+  guild: Guild,
+  metaChannelId: string,
+  defaultMetaChannelId: string | null,
+  actor: GuildMember,
+  target: GuildMember,
+): Promise<boolean> {
+  let metaChannel = {} as TextChannel;
+  try {
+    metaChannel = await guild.channels.fetch(metaChannelId) as TextChannel;
+  } catch {
+    // Meta channel deleted
+  }
+  if (!metaChannel.id) return true;
+  if (!await ensurePermissions(metaChannel, ['SendMessages' as PermissionResolvable], F)) return false;
+
+  await metaChannel.send({
+    content: stripIndents`${actor.displayName} has indicated that ${target.toString()} is receiving help!`,
+  });
+  if (metaChannelId !== defaultMetaChannelId) {
+    setTicketChannelName(metaChannel, ticketChannelName('inProgress', target.displayName, 'discussion'));
+  }
+  return true;
+}
+
 export async function tripsitmeOwned(
   interaction:ButtonInteraction,
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   if (!interaction.guild) {
-    // log.debug(F, `no guild!`);
-    await interaction.editReply(guildOnly);
+    await replyGuildOnly(interaction);
     return;
   }
-  // log.debug(F, `tripsitmeOwned`);
   const userId = interaction.customId.split('~')[1];
   const actor = interaction.member as GuildMember;
 
@@ -355,83 +347,32 @@ export async function tripsitmeOwned(
     return;
   }
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: userId,
-    },
-    create: {
-      discord_id: userId,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(userId);
 
-  const ticketData = await db.user_tickets.findFirst({
-    where: {
-      user_id: userData.id,
-      status: {
-        not: {
-          in: ['CLOSED', 'RESOLVED', 'DELETED'],
-        },
-      },
-    },
-  });
+  const ticketData = await getOpenTicket(userData.id);
 
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
-
-  // log.debug(F, `ticketData: ${JSON.stringify(ticketData, null, 2)}`);
+  const guildData = await getOrCreateGuild(interaction.guild?.id);
 
   if (!ticketData) {
-    const rejectMessage = `Hey ${interaction.member}, ${target.displayName} does not have an open session!`;
+    const rejectMessage = `Hey ${interaction.member as GuildMember}, ${target.displayName} does not have an open session!`;
     const embed = embedTemplate().setColor(Colors.DarkBlue);
     embed.setDescription(rejectMessage);
-    // log.debug(F, `target ${target} does not need help!`);
     await interaction.editReply({ embeds: [embed] });
     return;
   }
 
   const metaChannelId = ticketData.meta_thread_id ?? guildData.channel_tripsitmeta;
   if (metaChannelId) {
-    // log.debug(F, `metaChannelId: ${metaChannelId}`);
-    let metaChannel = {} as TextChannel;
-    try {
-      metaChannel = await interaction.guild.channels.fetch(metaChannelId) as TextChannel;
-    } catch (err) {
-      // Meta channel deleted
-    }
-
-    if (metaChannel.id) {
-      const channelPerms = await checkChannelPermissions(metaChannel, [
-        'SendMessages' as PermissionResolvable,
-      ]);
-      if (!channelPerms.hasPermission) {
-        const guildOwner = await interaction.guild.fetchOwner();
-        await guildOwner.send({ content: `Please make sure I can ${channelPerms.permission} in ${metaChannel.name} so I can run ${F}!` }); // eslint-disable-line
-        log.error(F, `Missing permission ${channelPerms.permission} in ${metaChannel.name}!`);
-        return;
-      }
-
-      await metaChannel.send({
-        content: stripIndents`${actor.displayName} has indicated that ${target.toString()} is receiving help!`,
-      });
-      if (metaChannelId !== guildData.channel_tripsitmeta) {
-        metaChannel.setName(`💛│${target.displayName}'s discussion!`);
-      }
-    }
+    const sent = await notifyOwnedInMeta(interaction.guild, metaChannelId, guildData.channel_tripsitmeta, actor, target);
+    if (!sent) return;
   }
 
   // Update the ticket's name
   try {
+    if (!ticketData.thread_id) throw new Error(REMOVED_THREAD_ERROR);
     const channel = await interaction.guild.channels.fetch(ticketData.thread_id) as TextChannel;
-    channel.setName(`💛│${target.displayName}'s channel!`);
-  } catch (err) {
+    setTicketChannelName(channel, ticketChannelName('inProgress', target.displayName, 'channel'));
+  } catch {
     // Thread likely deleted
   }
 
@@ -456,57 +397,30 @@ export async function tripsitmeMeta(
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   if (!interaction.guild) {
-    // log.debug(F, `no guild!`);
-    await interaction.editReply(guildOnly);
+    await replyGuildOnly(interaction);
     return;
   }
-  // log.debug(F, `tripsitmeMeta`);
   const userId = interaction.customId.split('~')[1];
   const actor = interaction.member as GuildMember;
   const target = await interaction.guild.members.fetch(userId);
 
-  if (!interaction.guild) {
-    // log.debug(F, `no guild!`);
-    await interaction.editReply(guildOnly);
-    return;
-  }
   if (!interaction.channel) {
-    // log.debug(F, `no channel!`);
     await interaction.editReply('This must be performed in a channel!');
     return;
   }
   if (!interaction.member) {
-    // log.debug(F, `no member!`);
     await interaction.editReply('This must be performed by a member!');
     return;
   }
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: userId,
-    },
-    create: {
-      discord_id: userId,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(userId);
 
-  const ticketData = await db.user_tickets.findFirst({
-    where: {
-      user_id: userData.id,
-      status: {
-        not: {
-          in: ['CLOSED', 'RESOLVED', 'DELETED'],
-        },
-      },
-    },
-  });
+  const ticketData = await getOpenTicket(userData.id);
 
   if (!ticketData) {
     const rejectMessage = `Hey ${(interaction.member as GuildMember).displayName}, ${target.displayName} does not have an open session!`;
     const embed = embedTemplate().setColor(Colors.DarkBlue);
     embed.setDescription(rejectMessage);
-    // log.debug(F, `target ${target} does not need help!`);
     await interaction.editReply({ embeds: [embed] });
     return;
   }
@@ -514,7 +428,7 @@ export async function tripsitmeMeta(
   const channel = interaction.channel as TextChannel;
   const metaChannel = await channel.threads.create(
     {
-      name: `💛│${target.displayName}'s discussion!`,
+      name: ticketChannelName('inProgress', target.displayName, 'discussion'),
       autoArchiveDuration: 1440,
       type: ChannelType.PrivateThread as AllowedThreadTypeForTextChannel,
       reason: `${actor.displayName} created meta thread for ${target.displayName}`,
@@ -524,7 +438,6 @@ export async function tripsitmeMeta(
 
   ticketData.meta_thread_id = metaChannel.id;
 
-  // await ticketUpdate(ticketData);
   await db.user_tickets.update({
     where: {
       id: ticketData.id,
@@ -540,8 +453,6 @@ export async function tripsitmeMeta(
     .setDescription(stripIndents`
       ${actor.toString()} has created a meta thread for ${target.toString()}!
 
-      ${ticketData.description}
-
       **Read the log before interacting**
       Use this channel coordinate efforts.
 
@@ -553,21 +464,7 @@ export async function tripsitmeMeta(
       `)
     .setFooter({ text: 'If you need help click the Backup button to summon Helpers and Tripsitters' });
 
-  const endSession = new ActionRowBuilder<ButtonBuilder>()
-    .addComponents(
-      new ButtonBuilder()
-        .setCustomId(`tripsitmeOwned~${target.id}`)
-        .setLabel('Owned')
-        .setStyle(ButtonStyle.Primary),
-      new ButtonBuilder()
-        .setCustomId(`tripsitmeTeamClose~${target.id}`)
-        .setLabel('They\'re good now!')
-        .setStyle(ButtonStyle.Success),
-      new ButtonBuilder()
-        .setCustomId(`tripsitmeBackup~${target.id}`)
-        .setLabel('I need backup')
-        .setStyle(ButtonStyle.Danger),
-    );
+  const endSession = tripsitterButtons(target.id, { includeMeta: false });
 
   await metaChannel.send({
     embeds: [embedTripsitter],
@@ -589,14 +486,11 @@ export async function tripsitmeBackup(
   interaction:ButtonInteraction,
 ) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  // log.debug(F, `tripsitmeBackup`);
   if (!interaction.guild) {
-    // log.debug(F, `no guild!`);
-    await interaction.editReply(guildOnly);
+    await replyGuildOnly(interaction);
     return;
   }
   if (!interaction.channel) {
-    // log.debug(F, `no channel!`);
     await interaction.editReply('This must be performed in a channel!');
     return;
   }
@@ -604,45 +498,19 @@ export async function tripsitmeBackup(
   const actor = interaction.member as GuildMember;
   const target = await interaction.guild.members.fetch(userId);
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: userId,
-    },
-    create: {
-      discord_id: userId,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(userId);
 
-  const ticketData = await db.user_tickets.findFirst({
-    where: {
-      user_id: userData.id,
-      status: {
-        not: {
-          in: ['CLOSED', 'RESOLVED', 'DELETED'],
-        },
-      },
-    },
-  });
+  const ticketData = await getOpenTicket(userData.id);
 
   if (!ticketData) {
-    const rejectMessage = `Hey ${interaction.member}, ${target.displayName} does not have an open session!`;
+    const rejectMessage = `Hey ${interaction.member as GuildMember}, ${target.displayName} does not have an open session!`;
     const embed = embedTemplate().setColor(Colors.DarkBlue);
     embed.setDescription(rejectMessage);
-    // log.debug(F, `target ${target} does not need help!`);
     await interaction.editReply({ embeds: [embed] });
     return;
   }
 
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
+  const guildData = await getOrCreateGuild(interaction.guild?.id);
 
   let backupMessage = 'Hey ';
   // Get the roles we'll be referencing
@@ -665,7 +533,7 @@ export async function tripsitmeBackup(
     try {
       const metaThread = await interaction.guild.channels.fetch(ticketData.meta_thread_id) as ThreadChannel;
       await metaThread.send(backupMessage);
-    } catch (err) {
+    } catch {
       // meta thread deleted
       await db.user_tickets.update({
         where: {
@@ -683,6 +551,43 @@ export async function tripsitmeBackup(
   }
 
   await interaction.editReply({ content: 'Backup message sent!' });
+}
+
+type TicketData = NonNullable<Awaited<ReturnType<typeof getOpenTicket>>>;
+type GuildData = Awaited<ReturnType<typeof getOrCreateGuild>>;
+type UserData = Awaited<ReturnType<typeof getOrCreateUser>>;
+
+/** Tells the team's meta channel (or thread) that the user no longer needs help. */
+async function announceTeamClose(
+  guild: Guild,
+  ticketData: TicketData,
+  guildData: GuildData,
+  actor: GuildMember,
+  target: GuildMember | null,
+): Promise<void> {
+  const metaChannelId = ticketData.meta_thread_id ?? guildData.channel_tripsitmeta;
+  /* v8 ignore next -- a ticket always has a meta thread or the guild has a meta channel */
+  if (!metaChannelId) return;
+  try {
+    const metaChannel = await guild.channels.fetch(metaChannelId) as TextChannel;
+    await metaChannel.send({
+      content: stripIndents`${actor.displayName} has indicated that ${target ? target.displayName : 'this user'} no longer needs help!`,
+    });
+    if (metaChannelId !== guildData.channel_tripsitmeta) {
+      await setTicketChannelName(metaChannel, retagTicketChannelName(metaChannel.name, 'resolved'));
+    }
+  } catch {
+    if (metaChannelId === ticketData.meta_thread_id) {
+      await db.user_tickets.update({
+        where: {
+          id: ticketData.id,
+        },
+        data: {
+          meta_thread_id: null,
+        },
+      });
+    }
+  }
 }
 
 /**
@@ -703,67 +608,27 @@ export async function tripsitmeTeamClose(
   let target = null as GuildMember | null;
   try {
     target = await interaction.guild.members.fetch(targetId);
-  } catch (err) {
-    // log.debug(F, `There was an error fetching the target, it was likely deleted:\n ${err}`);
-    // await interaction.editReply({ content: 'Sorry, this user has left the guild.' });
-    // return;
+  } catch {
+    // The target may have left the guild; continue without them.
   }
 
   const actor = interaction.member as GuildMember;
 
   if (targetId === actor.id && actor.id !== env.DISCORD_OWNER_ID) {
-    // log.debug(F, `not the target!`);
     await interaction.editReply({ content: 'You should not be able to see this button!' });
     return;
   }
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: targetId,
-    },
-    create: {
-      discord_id: targetId,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(targetId);
 
-  const ticketData = await db.user_tickets.findFirst({
-    where: {
-      user_id: userData.id,
-      status: {
-        not: {
-          in: ['CLOSED', 'RESOLVED', 'DELETED'],
-        },
-      },
-    },
-  });
+  const ticketData = await getOpenTicket(userData.id);
 
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
-  // log.debug(F, `guildData: ${JSON.stringify(guildData, null, 2)}`);
+  const guildData = await getOrCreateGuild(interaction.guild?.id);
 
-  if (!ticketData) {
+  if (!ticketData || Object.entries(ticketData).length === 0) {
     const rejectMessage = `Hey ${(interaction.member as GuildMember).displayName}, ${target ? target.displayName : 'this user'} does not have an open session!`;
     const embed = embedTemplate().setColor(Colors.DarkBlue);
     embed.setDescription(rejectMessage);
-    // log.debug(F, `target ${target} does not need help!`);
-    await interaction.editReply({ embeds: [embed] });
-    return;
-  }
-
-  // log.debug(F, `ticketData: ${JSON.stringify(ticketData, null, 2)}`);
-  if (Object.entries(ticketData).length === 0) {
-    const rejectMessage = `Hey ${(interaction.member as GuildMember).displayName}, ${target ? target.displayName : 'this user'} does not have an open session!`;
-    const embed = embedTemplate().setColor(Colors.DarkBlue);
-    embed.setDescription(rejectMessage);
-    // log.debug(F, `target ${target} does not need help!`);
     await interaction.editReply({ embeds: [embed] });
     return;
   }
@@ -771,11 +636,12 @@ export async function tripsitmeTeamClose(
   // Get the channel objects for the help thread
   let threadHelpUser = {} as ThreadChannel;
   try {
+    if (!ticketData.thread_id) throw new Error(REMOVED_THREAD_ERROR);
     threadHelpUser = await interaction.guild.channels.fetch(ticketData.thread_id) as ThreadChannel;
 
-    // Replace the first character of the channel name with a blue heart using slice to preserve the rest of the name
-    await threadHelpUser.setName(`💙${threadHelpUser.name.slice(1)}`);
-  } catch (err) {
+    // The target may have left the guild, so keep the rest of the existing name
+    await setTicketChannelName(threadHelpUser, retagTicketChannelName(threadHelpUser.name, 'resolved'));
+  } catch {
     // log.debug(F, `There was an error updating the help thread, it was likely deleted:\n ${err}`);
     // Update the ticket status to closed
     await db.user_tickets.update({
@@ -789,7 +655,6 @@ export async function tripsitmeTeamClose(
       },
     });
     interaction.editReply({ content: 'It looks like this thread was deleted, so consider this closed!' });
-  // log.debug(F, `Updated ticket status to DELETED`);
   }
 
   if (threadHelpUser.archived) {
@@ -803,55 +668,21 @@ export async function tripsitmeTeamClose(
     If you'd like to go back to social mode, just click the button below!
     `;
 
-  const row = new ActionRowBuilder<ButtonBuilder>()
-    .addComponents(
-      new ButtonBuilder()
-        .setCustomId(`tripsitmeUserClose~${targetId}`)
-        .setLabel('I\'m good now!')
-        .setStyle(ButtonStyle.Success),
-    );
+  const row = userCloseButton(targetId);
 
   await threadHelpUser.send({
     content: closeMessage,
     components: [row],
   });
 
-  const metaChannelId = ticketData.meta_thread_id ?? guildData.channel_tripsitmeta;
-  if (metaChannelId) {
-    try {
-      const metaChannel = await interaction.guild.channels.fetch(metaChannelId) as TextChannel;
-      await metaChannel.send({
-        content: stripIndents`${actor.displayName} has indicated that ${target ? target.displayName : 'this user'} no longer needs help!`,
-      });
-      if (metaChannelId !== guildData.channel_tripsitmeta) {
-        await metaChannel.setName(`💙${threadHelpUser.name.slice(1)}`);
-      }
-    } catch (err) {
-      if (metaChannelId === ticketData.meta_thread_id) {
-        // await database.tickets.set(ticketData);
-        await db.user_tickets.update({
-          where: {
-            id: ticketData.id,
-          },
-          data: {
-            meta_thread_id: null,
-          },
-        });
-      }
-    }
-  }
+  await announceTeamClose(interaction.guild, ticketData, guildData, actor, target);
 
   // Update the ticket status to resolved
   ticketData.status = 'RESOLVED' as ticket_status;
-  ticketData.archived_at = env.NODE_ENV === 'production'
-    ? DateTime.local().plus({ days: 3 }).toJSDate()
-    : DateTime.local().plus({ minutes: 1 }).toJSDate();
+  const teamCloseExpiry = ticketExpiryDates();
+  ticketData.archived_at = teamCloseExpiry.archivedAt;
+  ticketData.deleted_at = teamCloseExpiry.deletedAt;
 
-  ticketData.deleted_at = env.NODE_ENV === 'production'
-    ? DateTime.local().plus({ days: 5 }).toJSDate()
-    : DateTime.local().plus({ minutes: 2 }).toJSDate();
-
-  // await database.tickets.set(ticketData);
   await db.user_tickets.update({
     where: {
       id: ticketData.id,
@@ -865,114 +696,41 @@ export async function tripsitmeTeamClose(
 
   log.debug(F, 'Updated ticket status to RESOLVED');
 
-  // log.debug(F, `${target.user.tag} (${target.user.id}) is no longer being helped!`);
   await interaction.editReply({ content: 'Done!' });
 }
 
-/**
- * Handles removing of the NeedsHelp mode
- * @param {ButtonInteraction} interaction
- */
-export async function tripsitmeUserClose(
-  interaction:ButtonInteraction,
-) {
-  if (!interaction.guild) return;
-  if (!interaction.member) return;
-  if (!interaction.channel) return;
-  log.info(F, await commandContext(interaction));
-
-  const cooldown = await commandCooldown(interaction.user, interaction.customId);
-
-  if (!cooldown.success && cooldown.message) {
-    await interaction.reply({ content: cooldown.message, flags: MessageFlags.Ephemeral });
-    return;
-  }
-
-  await interaction.deferReply({ });
-
-  const targetId = interaction.customId.split('~')[1];
-  const override = interaction.customId.split('~')[0] === 'tripsitmodeOffOverride';
-
-  const target = await interaction.guild.members.fetch(targetId);
-  const actor = interaction.member as GuildMember;
-  await actor.fetch();
-  log.debug(F, `${actor.displayName} (${actor.id}) clicked "I'm good" in ${target.displayName}'s (${target.id}) session `);
-
-  if (targetId !== actor.id && !override) {
-    log.debug(F, 'They did not create the thread, so I am not doing anything!');
-    await interaction.editReply({ content: 'Only the user receiving help can click this button!' });
-    return;
-  }
-
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: target.id,
-    },
-    create: {
-      discord_id: target.id,
-    },
-    update: {},
-  });
-
-  const ticketData = await db.user_tickets.findFirst({
-    where: {
-      user_id: userData.id,
-      status: {
-        not: {
-          in: ['CLOSED', 'DELETED'],
-        },
+/** Fetches the team's meta channel. If it can't be fetched (it was likely deleted) the setting is cleared. */
+async function fetchMetaChannel(guild: Guild, guildData: GuildData): Promise<TextChannel> {
+  let channel = {} as TextChannel;
+  if (!guildData.channel_tripsitmeta) return channel;
+  try {
+    channel = await guild.channels.fetch(guildData.channel_tripsitmeta) as TextChannel;
+  } catch {
+    // The meta channel was likely deleted, so forget about it
+    await db.discord_guilds.update({
+      where: {
+        id: guildData.id,
       },
-    },
-  });
-
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
-
-  if (!ticketData) {
-    log.debug(F, `${actor.displayName} does not have any tickets that are not closed or deleted`);
-    const rejectMessage = stripIndents`Hey ${actor.displayName}, you do not have an open session!
-    If you need help, please click the button again!`;
-    const embed = embedTemplate().setColor(Colors.DarkBlue);
-    embed.setDescription(rejectMessage);
-    // log.debug(F, `target ${target} does not need help!`);
-    await interaction.editReply({ embeds: [embed] });
-    return;
+      data: {
+        channel_tripsitmeta: null,
+      },
+    });
   }
+  return channel;
+}
 
-  log.debug(F, `Found ticket in ${ticketData.status} status`);
-  // if (Object.entries(ticketData).length === 0) {
-  //   log.debug(F, `${actor.displayName} does not have any tickets that are not closed or deleted`);
-  //   const rejectMessage = stripIndents`Hey ${(interaction.member as GuildMember).displayName}, you do not have an open session
-  //   If you need help, please click the button again!`;
-  //   const embed = embedTemplate().setColor(Colors.DarkBlue);
-  //   embed.setDescription(rejectMessage);
-  //   // log.debug(F, `target ${target} does not need help!`);
-  //   await interaction.editReply({ embeds: [embed] });
-  //   return;
-  // }
-
-  // if (ticketData.status === 'CLOSED') {
-  //   const rejectMessage = stripIndents`Hey ${(interaction.member as GuildMember).displayName}, you already closed this session!`;
-  //   const embed = embedTemplate().setColor(Colors.DarkBlue);
-  //   embed.setDescription(rejectMessage);
-  //   // log.debug(F, `target ${target} does not have an open session!`);
-  //   await interaction.editReply({ embeds: [embed] });
-  //   return;
-  // }
-
-  // Remove the needshelp role
+/** Takes the needshelp role off the user (when I'm allowed to), returning the role for the guild. */
+async function removeNeedsHelpRole(
+  guild: Guild,
+  botUserId: string,
+  guildData: GuildData,
+  target: GuildMember,
+): Promise<Role> {
   let roleNeedshelp = {} as Role;
   if (guildData.role_needshelp) {
     try {
-      roleNeedshelp = await interaction.guild.roles.fetch(guildData.role_needshelp) as Role;
-      const myMember = await interaction.guild.members.fetch(interaction.client.user.id);
+      roleNeedshelp = await guild.roles.fetch(guildData.role_needshelp) as Role;
+      const myMember = await guild.members.fetch(botUserId);
       const highestBotRole = myMember.roles.highest;
 
       if (roleNeedshelp.comparePositionTo(highestBotRole) < 0) {
@@ -995,83 +753,299 @@ export async function tripsitmeUserClose(
       });
     }
   } else {
-    log.debug(F, `${interaction.guild.name} does not have a needshelp role!`);
+    log.debug(F, `${guild.name} does not have a needshelp role!`);
   }
+  return roleNeedshelp;
+}
+
+export async function readdHelperToActiveThreads(
+  guild: Guild,
+  guildData: GuildData,
+  target: GuildMember,
+  restoredRoleIds: string[],
+  ownThreadId?: string | null,
+): Promise<void> {
+  if (!guildData.channel_tripsit) return;
+  const restoredTeamRole = (guildData.role_helper && restoredRoleIds.includes(guildData.role_helper))
+    || (guildData.role_tripsitter && restoredRoleIds.includes(guildData.role_tripsitter));
+  if (!restoredTeamRole) return;
+
+  try {
+    const channelTripsit = await guild.channels.fetch(guildData.channel_tripsit) as TextChannel | null;
+    if (!channelTripsit?.threads) return;
+    const fetchedThreads = await channelTripsit.threads.fetch();
+    await Promise.all(fetchedThreads.threads.map(async thread => {
+      if (thread?.parentId === guildData.channel_tripsit
+        && thread.id !== ownThreadId
+        && !thread.archived) {
+        try {
+          await thread.members.add(target.id);
+          log.debug(F, `Re-added ${target.displayName} to ${thread.name}`);
+        } catch (err) {
+          log.error(F, `Could not re-add ${target.displayName} to ${thread.name}: ${err}`);
+        }
+      }
+    }));
+  } catch (err) {
+    log.error(F, `Could not fetch tripsit threads to re-add ${target.displayName}: ${err}`);
+  }
+}
+
+/** Gives a user back the roles that were saved when they asked for help. */
+async function restoreOldRoles(
+  guild: Guild,
+  botUserId: string,
+  target: GuildMember,
+  userData: UserData,
+  roleNeedshelp: Role,
+  guildData: GuildData,
+  ownThreadId?: string | null,
+): Promise<void> {
+  // Patch for BlueLight: Since we didn't remove roles, don't re-add them
+  if (!userData.roles || target.guild.id === env.DISCORD_BL_ID) return;
+
+  const myMember = await guild.members.fetch(botUserId);
+  const myRole = myMember.roles.highest;
+  const targetRoles:string[] = userData.roles.split(',');
+  const restoredRoleIds: string[] = [];
+
+  log.debug(F, `Adding ${targetRoles.length} old roles to ${target.displayName} (${target.id})`);
+
+  // readd each role to the target
+  if (targetRoles.length > 0) {
+    // Read once so the narrowing from the guild check above carries into the async callback
+    const roleGuild = guild;
+    await Promise.all(targetRoles.map(async roleId => {
+      // Roles saved from another guild, or since deleted, are skipped
+      const roleObj = await roleGuild.roles.fetch(roleId).catch(() => null);
+      if (!roleObj) {
+        log.debug(F, `Role ${roleId} does not exist in this guild, skipping!`);
+        return;
+      }
+
+      if (ignoredRoles.includes(roleObj.id)) {
+        log.debug(F, `${roleObj.name} (${roleObj.id}) is a team role or vanity role, skipping!`);
+        return;
+      }
+
+      if (roleObj.name.includes('@everyone')) {
+        log.debug(F, `${roleObj.name} (${roleObj.id}) is Everyone, skipping!`);
+        return;
+      }
+
+      if (roleObj.id === roleNeedshelp.id) {
+        log.debug(F, `${roleObj.name} (${roleObj.id}) is the needshelp role, skipping!`);
+        return;
+      }
+
+      if (myRole.comparePositionTo(roleObj) < 0) {
+        log.debug(F, `${roleObj.name} (${roleObj.id}) is above my role, skipping!`);
+        return;
+      }
+
+      try {
+        await target.roles.add(roleObj);
+        restoredRoleIds.push(roleObj.id);
+        log.debug(F, `${roleObj.name} (${roleObj.id}) added to ${target.displayName} (${target.id})`);
+      } catch (err) {
+        log.error(F, `Error adding role to target: ${err}`);
+        log.error(F, `${roleObj.name} could not be added to ${target.displayName} (${target.id}) in ${roleGuild}!`);
+      }
+    }));
+  }
+
+  await readdHelperToActiveThreads(guild, guildData, target, restoredRoleIds, ownThreadId);
+}
+
+/**
+ * Undoes help mode for a ticket whose thread was deleted by hand in Discord: removes the needshelp role, gives back
+ * the saved roles, and clears the saved snapshot. Members that left the guild have nothing to restore.
+ */
+export async function restoreRolesForDeletedTicket(guild: Guild, ticket: user_tickets): Promise<void> {
+  const userData = await getOrCreateUser(ticket.user_id);
+  if (!userData.discord_id) return;
+
+  let target: GuildMember;
+  try {
+    target = await guild.members.fetch(userData.discord_id);
+  } catch (err) {
+    if (err instanceof DiscordAPIError && err.code === RESTJSONErrorCodes.UnknownMember) {
+      // They left, so there is nothing to restore; the snapshot is dropped
+      if (userData.roles) await db.users.update({ where: { id: userData.id }, data: { roles: null } });
+      return;
+    }
+    // Keep the snapshot so the roles are not lost
+    log.error(F, `Could not fetch a member to restore roles after their ticket thread was deleted: ${err}`);
+    return;
+  }
+
+  const guildData = await getOrCreateGuild(guild.id);
+  const roleNeedshelp = await removeNeedsHelpRole(guild, guild.client.user.id, guildData, target);
+  await restoreOldRoles(guild, guild.client.user.id, target, userData, roleNeedshelp, guildData, ticket.thread_id);
+
+  if (userData.roles) {
+    await db.users.update({ where: { id: userData.id }, data: { roles: null } });
+  }
+}
+
+/** Tells the team's meta channel (or thread) that the user says they no longer need help. */
+async function announceUserClose(
+  guild: Guild,
+  ticketData: TicketData,
+  guildData: GuildData,
+  actor: GuildMember,
+  target: GuildMember,
+  override: boolean,
+): Promise<void> {
+  const metaChannelId = ticketData.meta_thread_id ?? guildData.channel_tripsitmeta;
+  /* v8 ignore next -- a ticket always has a meta thread or the guild has a meta channel */
+  if (!metaChannelId) return;
+  try {
+    const metaChannel = await guild.channels.fetch(metaChannelId) as TextChannel;
+    // When a helper turns tripsit mode off for someone, the person who needed help is not the one acting
+    const content = override
+      ? `${actor.displayName} has turned off tripsit mode for ${target.displayName}!`
+      : `${actor.displayName} has indicated that they no longer need help!`;
+    await metaChannel.send({ content: stripIndents`${content}` });
+    if (metaChannelId !== guildData.channel_tripsitmeta) {
+      setTicketChannelName(metaChannel, ticketChannelName('closed', target.displayName, 'discussion'));
+    }
+  } catch {
+    // Meta thread likely doesn't exist
+    if (metaChannelId === ticketData.meta_thread_id) {
+      Object.assign(ticketData, { meta_thread_id: null });
+      await db.user_tickets.update({
+        where: {
+          id: ticketData.id,
+        },
+        data: {
+          meta_thread_id: null,
+        },
+      });
+    }
+  }
+}
+
+const CLOSE_CONFIRMATION_WINDOW_MS = 5 * 60 * 1000;
+
+/** True when the user's open ticket was made within the last few minutes. */
+async function isRecentTicket(discordId: string): Promise<boolean> {
+  const userData = await getOrCreateUser(discordId);
+  const ticket = await db.user_tickets.findFirst({
+    where: { user_id: userData.id, status: { not: { in: ['CLOSED', 'DELETED'] } } },
+    select: { created_at: true },
+  });
+  return !!ticket && Date.now() - ticket.created_at.getTime() < CLOSE_CONFIRMATION_WINDOW_MS;
+}
+
+/**
+ * Handles removing of the NeedsHelp mode
+ * @param {ButtonInteraction} interaction
+ */
+export async function tripsitmeUserClose(
+  interaction:ButtonInteraction,
+) {
+  if (!interaction.guild) return;
+  if (!interaction.member) return;
+  if (!interaction.channel) return;
+  log.info(F, await commandContext(interaction));
+
+  const cooldown = await commandCooldown(interaction.user, interaction.customId);
+
+  if (!cooldown.success && cooldown.message) {
+    await interaction.reply({ content: cooldown.message, flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  const [closeAction, closeTargetId, closeConfirmed] = interaction.customId.split('~');
+  // People sometimes click this by accident, or before a helper has had time to answer, which marks the ticket
+  // as resolved and tells the team they no longer need help, so ask first during the first few minutes.
+  if (closeAction === 'tripsitmeUserClose' && !closeConfirmed && interaction.user.id === closeTargetId
+    && await isRecentTicket(closeTargetId)) {
+    await interaction.reply({
+      content: stripIndents`Are you sure you don't need help anymore?
+      It can take a few minutes for our helpers to respond, and the team may stop looking at your thread if you close it.`,
+      components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`tripsitmeUserClose~${closeTargetId}~confirmed`)
+          .setLabel('Yes, I\'m good now')
+          .setStyle(ButtonStyle.Success),
+      )],
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  await interaction.deferReply({ });
+
+  const targetId = interaction.customId.split('~')[1];
+  const override = interaction.customId.split('~')[0] === 'tripsitmodeOffOverride';
+
+  const target = await interaction.guild.members.fetch(targetId);
+  const actor = interaction.member as GuildMember;
+  await actor.fetch();
+  log.debug(F, `${actor.displayName} (${actor.id}) clicked "I'm good" in ${target.displayName}'s (${target.id}) session `);
+
+  if (targetId !== actor.id && !override) {
+    log.debug(F, 'They did not create the thread, so I am not doing anything!');
+    await interaction.editReply({ content: 'Only the user receiving help can click this button!' });
+    return;
+  }
+
+  const userData = await getOrCreateUser(target.id);
+
+  const ticketData = await db.user_tickets.findFirst({
+    where: {
+      user_id: userData.id,
+      status: {
+        not: {
+          in: ['CLOSED', 'DELETED'],
+        },
+      },
+    },
+  });
+
+  const guildData = await getOrCreateGuild(interaction.guild?.id);
+
+  if (!ticketData) {
+    log.debug(F, `${actor.displayName} does not have any tickets that are not closed or deleted`);
+    const rejectMessage = stripIndents`Hey ${actor.displayName}, you do not have an open session!
+    If you need help, please click the button again!`;
+    const embed = embedTemplate().setColor(Colors.DarkBlue);
+    embed.setDescription(rejectMessage);
+    await interaction.editReply({ embeds: [embed] });
+    return;
+  }
+
+  log.debug(F, `Found ticket in ${ticketData.status} status`);
+
+  // Remove the needshelp role
+  const roleNeedshelp = await removeNeedsHelpRole(interaction.guild, interaction.client.user.id, guildData, target);
 
   // Get the meta room, if it exists
   let channelTripsitmeta = {} as TextChannel;
-  if (guildData.channel_tripsitmeta) {
-    try {
-      channelTripsitmeta = await interaction.guild.channels.fetch(guildData.channel_tripsitmeta) as TextChannel;
-    } catch (err) {
-      // log.debug(F, `There was an error fetching the meta channel, it was likely deleted:\n ${err}`);
-      // Update the ticket status to closed
-      await db.discord_guilds.update({
-        where: {
-          id: guildData.id,
-        },
-        data: {
-          channel_tripsitmeta: null,
-        },
-      });
-    }
-  }
+  channelTripsitmeta = await fetchMetaChannel(interaction.guild, guildData);
 
   // Re-add old roles
-  if (userData.roles
-    // Patch for BlueLight: Since we didn't remove roles, don't re-add them
-    && target.guild.id !== env.DISCORD_BL_ID
-    // && target.guild.id !== env.DISCORD_GUILD_ID // For testing
-  ) {
-    const myMember = await interaction.guild.members.fetch(interaction.client.user.id);
-    const myRole = myMember.roles.highest;
-    const targetRoles:string[] = userData.roles.split(',') || [];
+  await restoreOldRoles(
+    interaction.guild,
+    interaction.client.user.id,
+    target,
+    userData,
+    roleNeedshelp,
+    guildData,
+    ticketData.thread_id,
+  );
 
-    log.debug(F, `Adding ${targetRoles.length} old roles to ${target.displayName} (${target.id})`);
-
-    // readd each role to the target
-    if (targetRoles.length > 0) {
-      targetRoles.forEach(async roleId => {
-        if (!interaction.guild) {
-          log.error(F, 'no guild!');
-          return;
-        }
-        const roleObj = await interaction.guild.roles.fetch(roleId) as Role;
-
-        if (ignoredRoles.includes(roleObj.id)) {
-          log.debug(F, `${roleObj.name} (${roleObj.id}) is a team role or vanity role, skipping!`);
-          return;
-        }
-
-        if (roleObj.name.includes('@everyone')) {
-          log.debug(F, `${roleObj.name} (${roleObj.id}) is Everyone, skipping!`);
-          return;
-        }
-
-        if (roleObj.id === roleNeedshelp.id) {
-          log.debug(F, `${roleObj.name} (${roleObj.id}) is the needshelp role, skipping!`);
-          return;
-        }
-
-        if (myRole.comparePositionTo(roleObj) < 0) {
-          log.debug(F, `${roleObj.name} (${roleObj.id}) is above my role, skipping!`);
-          return;
-        }
-
-        try {
-          await target.roles.add(roleObj);
-          log.debug(F, `${roleObj.name} (${roleObj.id}) added to ${target.displayName} (${target.id})`);
-        } catch (err) {
-          log.error(F, `Error adding role to target: ${err}`);
-          log.error(F, `${roleObj.name} could not be added to ${target.displayName} (${target.id}) in ${interaction.guild}!`);
-        }
-      });
-    }
+  // Roles are only kept in the database while a ticket is open
+  if (userData.roles) {
+    await db.users.update({ where: { id: userData.id }, data: { roles: null } });
   }
 
   // Change the channel icon
   let threadHelpUser = {} as ThreadChannel;
   try {
+    if (!ticketData.thread_id) throw new Error(REMOVED_THREAD_ERROR);
     threadHelpUser = await interaction.guild.channels.fetch(ticketData.thread_id) as ThreadChannel;
   } catch (err) {
     log.error(F, `There was an error updating the help thread, it was likely deleted:\n ${err}`);
@@ -1089,7 +1063,6 @@ export async function tripsitmeUserClose(
     });
     await interaction.editReply({ content: 'Could not find this help thread, it was likely deleted manually!' });
     return;
-  // log.debug(F, `Updated ticket status to DELETED`);
   }
 
   if (threadHelpUser.archived) {
@@ -1098,32 +1071,7 @@ export async function tripsitmeUserClose(
   }
 
   // Let the meta channel know the user has been helped
-  const metaChannelId = ticketData.meta_thread_id ?? guildData.channel_tripsitmeta;
-  if (metaChannelId) {
-    try {
-      const metaChannel = await interaction.guild.channels.fetch(metaChannelId) as TextChannel;
-      await metaChannel.send({
-        content: stripIndents`${actor.displayName} has indicated that they no longer need help!`,
-      });
-      if (metaChannelId !== guildData.channel_tripsitmeta) {
-        metaChannel.setName(`💚│${target.displayName}'s discussion!`);
-      }
-    } catch (err) {
-      // Meta thread likely doesn't exist
-      if (metaChannelId === ticketData.meta_thread_id) {
-        ticketData.meta_thread_id = null;
-        // await ticketUpdate(ticketData);
-        await db.user_tickets.update({
-          where: {
-            id: ticketData.id,
-          },
-          data: {
-            meta_thread_id: null,
-          },
-        });
-      }
-    }
-  }
+  await announceUserClose(interaction.guild, ticketData, guildData, actor, target, override);
 
   // Send the end message to the user
   try {
@@ -1160,14 +1108,13 @@ export async function tripsitmeUserClose(
           > Thank you for your feedback, here's a cookie! 🍪
           ${emojiGet('Invisible')}
           `);
-        // log.debug(F, `Collected ${reaction.emoji.name} from ${threadHelpUser}`);
         const finalEmbed = embedTemplate()
           .setColor(Colors.Blue)
           .setDescription(`Collected ${reaction.emoji.name} from ${threadHelpUser}`);
         try {
           await channelTripsitmeta.send({ embeds: [finalEmbed] });
-        } catch (err) {
-          // log.debug(F, `Failed to send message, am i still in the tripsit guild?`);
+        } catch {
+          // The channel may have been deleted or become unavailable.
         }
         msg.delete();
         collector.stop();
@@ -1175,20 +1122,13 @@ export async function tripsitmeUserClose(
     });
 
   // Do this last because it looks weird to have it happen in-between messages
-  threadHelpUser.setName(`💚│${target.displayName}'s channel!`);
-
-  // log.debug(F, `${target.user.tag} (${target.user.id}) is no longer being helped!`);
-  // await interaction.editReply({ content: 'Done!' });
+  setTicketChannelName(threadHelpUser, ticketChannelName('closed', target.displayName, 'channel'));
 
   // Update the ticket status to closed
   ticketData.status = 'CLOSED' as ticket_status;
-  ticketData.archived_at = env.NODE_ENV === 'production'
-    ? DateTime.local().plus({ days: 3 }).toJSDate()
-    : DateTime.local().plus({ minutes: 1 }).toJSDate();
-
-  ticketData.deleted_at = env.NODE_ENV === 'production'
-    ? DateTime.local().plus({ days: 5 }).toJSDate()
-    : DateTime.local().plus({ minutes: 2 }).toJSDate();
+  const userCloseExpiry = ticketExpiryDates();
+  ticketData.archived_at = userCloseExpiry.archivedAt;
+  ticketData.deleted_at = userCloseExpiry.deletedAt;
 
   await db.user_tickets.update({
     where: {
@@ -1203,6 +1143,11 @@ export async function tripsitmeUserClose(
   log.debug(F, 'Updated ticket status to CLOSED');
 }
 
+async function fetchTicketRole(guild: Guild, roleId: string | null): Promise<Role> {
+  if (!roleId) return {} as Role;
+  return await guild.roles.fetch(roleId) as Role;
+}
+
 /**
  * Creates the tripsit modal
  * @param {ButtonInteraction} interaction The interaction that initialized this
@@ -1210,154 +1155,74 @@ export async function tripsitmeUserClose(
  * @param {string} triage Given triage information
  * @param {string} intro Given intro information
  */
-export async function tripSitMe(
-  interaction:ModalSubmitInteraction,
-  memberInput:GuildMember | null,
-  triage:string,
-  intro:string,
-):Promise<ThreadChannel | null> {
-  log.info(F, await commandContext(interaction));
-  // await interaction.deferReply({ ephemeral: true });
+export type GuestBrowserContext = { requestNumber: number; utcOffsetMinutes: number };
+export const GUEST_INTAKE_TITLE = 'Webchat request';
+export const GUEST_INTAKE_FOOTER = 'Webchat · Replies in this thread are shown to the guest';
+export const GUEST_TAKEN_LABEL = "**What they've taken**\n";
+export const GUEST_ISSUE_LABEL = '\n\n**Their issue**\n';
 
-  // Lookup guild information for variables
-  if (!interaction.guild) {
-    // log.debug(F, `no guild!`);
-    await interaction.editReply(guildOnly);
-    return null;
+function guestIntakeEmbed(triage: string, intro: string, context?: GuestBrowserContext) {
+  const embed = embedTemplate().setColor(Colors.DarkBlue)
+    .setTitle(GUEST_INTAKE_TITLE)
+    .setDescription(`${GUEST_TAKEN_LABEL}${triage ? escapeMarkdown(triage) : '*Not provided*'}${GUEST_ISSUE_LABEL}${escapeMarkdown(intro)}`)
+    .setFooter({ text: GUEST_INTAKE_FOOTER })
+    .addFields({ name: 'Replies go to webchat', value: "Anything you post in this support thread is sent to the guest's browser. By replying here, you choose to share it with them. Keep staff-only notes in the staff discussion thread." });
+  if (context) {
+    const offset = -context.utcOffsetMinutes;
+    const sign = offset < 0 ? '-' : '+';
+    const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
+    const minutes = String(Math.abs(offset) % 60).padStart(2, '0');
+    const local = new Date(Date.now() + offset * 60000).toISOString().slice(0, 16).replace('T', ' ');
+    embed.addFields(
+      { name: 'Browser request', value: `#${context.requestNumber} (resettable; not verified user history)`, inline: true },
+      { name: 'Local time at request', value: `${local} (UTC${sign}${hours}:${minutes}; browser-reported)`, inline: true },
+    );
   }
-  if (!interaction.member) {
-    // log.debug(F, `no member!`);
-    await interaction.editReply(memberOnly);
-    return null;
-  }
+  return embed;
+}
 
-  const cooldown = await commandCooldown(interaction.user, interaction.customId);
+export interface TripSitSubject {
+  userId: string;
+  displayName: string;
+  mention: string;
+  buttonId: string;
+  guest?: boolean;
+  ticketId?: string;
+}
 
-  if (!cooldown.success && cooldown.message) {
-    await interaction.editReply(cooldown.message);
-  }
-
-  // const actor = interaction.member;
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
-
-  // let backupMessage = 'Hey ';
-  // Get the roles we'll be referencing
-  let roleTripsitter = {} as Role;
-  let roleHelper = {} as Role;
-  let channelTripsitmeta = {} as TextChannel;
-  if (guildData.role_tripsitter) {
-    roleTripsitter = await interaction.guild.roles.fetch(guildData.role_tripsitter) as Role;
-    // backupMessage += `<@&${roleTripsitter.id}> `;
-  }
-  if (guildData.role_helper) {
-    roleHelper = await interaction.guild.roles.fetch(guildData.role_helper) as Role;
-    // backupMessage += `<@&${roleHelper.id}> `;
-  }
-  if (guildData.channel_tripsitmeta) {
-    try {
-      channelTripsitmeta = await interaction.guild.channels.fetch(guildData.channel_tripsitmeta) as TextChannel;
-    } catch (err) {
-      // log.debug(F, `There was an error fetching the meta channel, it was likely deleted:\n ${err}`);
-      // Update the ticket status to closed
-      await db.discord_guilds.update({
-        where: {
-          id: guildData.id,
-        },
-        data: {
-          channel_tripsitmeta: null,
-        },
-      });
-    }
-  }
-  log.debug(F, `roleTripsitter: ${roleTripsitter.name} (${roleTripsitter.id})`);
-  log.debug(F, `roleHelper: ${roleHelper.name} (${roleHelper.id})`);
-  log.debug(F, `channelTripsitmeta: ${channelTripsitmeta.name} (${channelTripsitmeta.id})`);
-
-  // log.debug(F, `submitted with |
-  //   user: ${interaction.user.tag} (${interaction.user.id})
-  //   guild: ${interaction.guild.name} (${interaction.guild.id})
-  //   memberInput: ${memberInput}
-  //   roleTripsitterId: ${roleTripsitter.id}
-  //   channelTripsittersId: ${channelTripsitmeta.id}
-  //   triage: ${triage}
-  //   intro: ${intro}
-  // `);
-
-  // Determine if this command was initialized by an Admin (for testing)
-  // const actorIsAdmin = (actor as GuildMember).permissions.has(PermissionsBitField.Flags.Administrator);
-  // const showMentions = actorIsAdmin ? [] : ['users', 'roles'] as MessageMentionTypes[];
-  // log.debug(F, `actorIsAdmin: ${actorIsAdmin}`);
-  // log.debug(F, `showMentions: ${showMentions}`);
-
-  // Determine the target.
-  // If the user clicked the button, the target is whoever initialized the interaction.
-  // Otherwise, the target is the user mentioned in the /tripsit command.
-  // log.debug(F, `memberInput: ${JSON.stringify(memberInput, null, 2)}`);
-  // log.debug(F, `interaction.member: ${JSON.stringify(interaction.member, null, 2)}`);
-  const target = (memberInput ?? interaction.member) as GuildMember;
-  // log.debug(F, `target: ${target}`);
-
-  await needsHelpMode(interaction, target);
-
-  // Get the tripsit channel from the guild
-  let tripsitChannel = {} as TextChannel;
-  try {
-    if (guildData.channel_tripsit) {
-      tripsitChannel = await interaction.guild.channels.fetch(guildData.channel_tripsit) as TextChannel;
-    }
-  } catch (err) {
-    // log.debug(F, `There was an error fetching the tripsit channel, it was likely deleted:\n ${err}`);
-    // Update the ticket status to closed
-    await db.discord_guilds.update({
-      where: {
-        id: guildData.id,
-      },
-      data: {
-        channel_tripsit: null,
-      },
-    });
-  }
-
-  if (!tripsitChannel.id) {
-    // log.debug(F, `no tripsit channel!`);
-    await interaction.editReply({ content: 'No tripsit channel found! Make sure to run /setup tripsit' });
-    return null;
-  }
-
-  // Create a new thread in the channel
-  // If we're not in production we need to create a public thread
-  const threadHelpUser = await tripsitChannel.threads.create({
-    name: `🧡│${target.displayName}'s channel!`,
-    autoArchiveDuration: 1440,
-    type: ChannelType.PrivateThread as AllowedThreadTypeForTextChannel,
-    reason: `${target.displayName} requested help`,
-    invitable: false,
-  });
-  log.debug(F, `Created thread ${threadHelpUser.name} (${threadHelpUser.id})`);
-
-  // Team check - Cannot be run on team members
-  // If this user is a developer then this is a test run and ignore this check,
-  // but we'll change the output down below to make it clear this is a test.
-  let targetIsTeamMember = false;
-  target.roles.cache.forEach(async role => {
-    if (teamRoles.includes(role.id)) {
-      targetIsTeamMember = true;
-    }
-  });
-
-  // log.debug(F, `targetIsTeamMember: ${targetIsTeamMember}`);
-
+function helperAnnouncement(subject: TripSitSubject, threadId: string, triage: string, intro: string): string {
+  if (subject.guest) return `Webchat request: <#${threadId}>.\nReplies in that support thread are sent to the guest's browser. Reply there only when you intend the guest to see it. Keep staff-only notes in the staff discussion thread.`;
   const noInfo = '\n*No info given*';
-  const firstMessage = stripIndents`
-      Hey ${target}, thank you for asking for assistance!
+  return stripIndents`
+      ${subject.mention} has requested assistance!
+      **They've taken:** ${triage ? `${triage}` : noInfo}
+      **Their issue: ** ${intro ? `${intro}` : noInfo}
+
+      **Read the log before interacting**
+      Use this channel coordinate efforts.
+
+      **No one is qualified to handle suicidal users here**
+      If the user is considering / talking about suicide, direct them to the suicide hotline!
+
+      **Do not engage in DM**
+      Keep things in the open where you have the team's support!
+
+      **→ Go to <#${threadId}>**
+      `;
+}
+
+function memberWelcome(
+  subject: TripSitSubject,
+  guildData: GuildData,
+  request: { triage: string; intro: string },
+  roleTripsitter: string,
+  roleHelper: string,
+  targetIsTeamMember: boolean,
+): string {
+  const { triage, intro } = request;
+  const noInfo = '\n*No info given*';
+  return stripIndents`
+      Hey ${subject.mention}, thank you for asking for assistance!
 
       You've taken: ${triage ? `\n${triage}` : noInfo}
 
@@ -1373,29 +1238,56 @@ export async function tripSitMe(
 
       **The wonderful people at the Fireside project can also help you through a rough trip. You can check them out: https://firesideproject.org/**
       `;
+}
 
-  const row = new ActionRowBuilder<ButtonBuilder>()
-    .addComponents(
-      new ButtonBuilder()
-        .setCustomId(`tripsitmeUserClose~${target.id}`)
-        .setLabel('I\'m good now!')
-        .setStyle(ButtonStyle.Success),
-    );
+/** Shared support-thread creation; member-only role changes stay in tripSitMe. */
+export async function createTripSitThread(
+  guild: Guild,
+  guildData: GuildData,
+  tripsitChannel: TextChannel,
+  channelTripsitmeta: TextChannel,
+  subject: TripSitSubject,
+  request: { triage: string; intro: string; targetIsTeamMember?: boolean; roleTripsitter?: string; roleHelper?: string; browserContext?: GuestBrowserContext },
+): Promise<ThreadChannel> {
+  const {
+    triage, intro, targetIsTeamMember = false,
+    roleTripsitter = `<@&${guildData.role_tripsitter}>`, roleHelper = `<@&${guildData.role_helper}>`,
+  } = request;
+  const guestTeamIds = [guildData.role_tripsitter, guildData.role_helper].filter((id): id is string => Boolean(id));
+  // Create a new thread in the channel
+  const threadHelpUser = await tripsitChannel.threads.create({
+    name: ticketChannelName('new', subject.displayName, 'channel'),
+    autoArchiveDuration: 1440,
+    type: ChannelType.PrivateThread as AllowedThreadTypeForTextChannel,
+    reason: `${subject.displayName} requested help`,
+    invitable: false,
+  });
+  if (subject.ticketId) {
+    await db.user_tickets.update({ where: { id: subject.ticketId }, data: { thread_id: threadHelpUser.id } });
+  }
+
+  const firstMessage = subject.guest ? '' : memberWelcome(subject, guildData, request, roleTripsitter, roleHelper, targetIsTeamMember);
+
+  const row = userCloseButton(subject.buttonId);
   await threadHelpUser.send({
-    content: firstMessage,
-    components: [row],
+    ...(subject.guest ? {
+      content: guestTeamIds.map(id => `<@&${id}>`).join(' '),
+      embeds: [guestIntakeEmbed(triage, intro, request.browserContext)],
+    } : { content: firstMessage }),
+    components: [subject.guest ? guestModerationButtons(subject.buttonId) : row],
     allowedMentions: {
       // parse: showMentions,
-      parse: ['users', 'roles'] as MessageMentionTypes[],
+      parse: subject.guest ? [] : ['users', 'roles'] as MessageMentionTypes[],
     },
-    flags: ['SuppressEmbeds'],
+    flags: subject.guest ? [] : ['SuppressEmbeds'],
   }).then(async message => {
     log.debug(F, 'Pinning message');
     try {
       await message.pin();
     } catch (error) {
       log.error(F, `Failed to pin message: ${error}`);
-      const guildOwner = await interaction.guild?.fetchOwner();
+      if (subject.guest) return;
+      const guildOwner = await guild.fetchOwner();
       await guildOwner?.send({
         content: stripIndents`There was an error pinning a message in ${threadHelpUser.name}!
           Please make sure I have the Manage Messages permission in this room!
@@ -1403,112 +1295,243 @@ export async function tripSitMe(
     }
   });
 
-  // log.debug(F, `Sent intro message to ${threadHelpUser.name} ${threadHelpUser.id}`);
-
-  // Send an embed to the tripsitter room
   const embedTripsitter = embedTemplate()
     .setColor(Colors.DarkBlue)
-    .setDescription(stripIndents`
-      ${target} has requested assistance!
-      **They've taken:** ${triage ? `${triage}` : noInfo}
-      **Their issue: ** ${intro ? `${intro}` : noInfo}
-
-      **Read the log before interacting**
-      Use this channel coordinate efforts.
-
-      **No one is qualified to handle suicidal users here**
-      If the user is considering / talking about suicide, direct them to the suicide hotline!
-
-      **Do not engage in DM**
-      Keep things in the open where you have the team's support!
-
-      **→ Go to <#${threadHelpUser.id}>**
-      `)
+    .setDescription(helperAnnouncement(subject, threadHelpUser.id, triage, intro))
     .setFooter({ text: 'If you need help click the Backup button to summon Helpers and Tripsitters' });
 
-  const endSession = new ActionRowBuilder<ButtonBuilder>()
-    .addComponents(
-      new ButtonBuilder()
-        .setCustomId(`tripsitmeOwned~${target.id}`)
-        .setLabel('Owned')
-        .setStyle(ButtonStyle.Primary),
-      new ButtonBuilder()
-        .setCustomId(`tripsitmeTeamClose~${target.id}`)
-        .setLabel('They\'re good now!')
-        .setStyle(ButtonStyle.Success),
-      new ButtonBuilder()
-        .setCustomId(`tripsitmeMeta~${target.id}`)
-        .setLabel('Create thread')
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(`tripsitmeBackup~${target.id}`)
-        .setLabel('I need backup')
-        .setStyle(ButtonStyle.Danger),
-    );
+  const endSession = tripsitterButtons(subject.buttonId, { includeMeta: true });
 
-  await channelTripsitmeta.send({
+  const announcement = await channelTripsitmeta.send({
+    ...(subject.guest ? { content: guestTeamIds.map(id => `<@&${id}>`).join(' ') } : {}),
     embeds: [embedTripsitter],
-    components: [endSession],
+    components: subject.guest ? [endSession, guestModerationButtons(subject.buttonId)] : [endSession],
     allowedMentions: {
       // parse: showMentions,
-      parse: ['users', 'roles'] as MessageMentionTypes[],
+      parse: subject.guest ? [] : ['users', 'roles'] as MessageMentionTypes[],
+      ...(subject.guest ? { roles: guestTeamIds } : {}),
     },
   });
-  // log.debug(F, `Sent message to ${channelTripsitmeta.name} (${channelTripsitmeta.id})`);
 
-  const archiveTime = env.NODE_ENV === 'production'
-    ? DateTime.local().plus({ days: 3 })
-    : DateTime.local().plus({ minutes: 1 });
+  const { archivedAt: archiveTime, deletedAt: deleteTime } = ticketExpiryDates();
 
-  const deleteTime = env.NODE_ENV === 'production'
-    ? DateTime.local().plus({ days: 5 })
-    : DateTime.local().plus({ minutes: 2 });
+  log.debug(F, `Ticket archives on ${DateTime.fromJSDate(archiveTime).toLocaleString(DateTime.DATETIME_FULL)} deletes on ${DateTime.fromJSDate(deleteTime).toLocaleString(DateTime.DATETIME_FULL)}`);
 
-  log.debug(F, `Ticket archives on ${archiveTime.toLocaleString(DateTime.DATETIME_FULL)} deletes on ${deleteTime.toLocaleString(DateTime.DATETIME_FULL)}`);
+  const userData = { id: subject.userId };
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: target.id,
-    },
-    create: {
-      discord_id: target.id,
-    },
-    update: {},
-  });
-
-  // Set ticket information
-  const introStr = intro ? `\n${intro}` : noInfo;
+  // Set ticket information. What the user took and their issue stay in the Discord thread, not the database.
   const newTicketData = {
     user_id: userData.id,
-    description: `
-    They've taken: ${triage ? `\n${triage}` : noInfo}
-
-    Their issue: ${introStr}`,
     thread_id: threadHelpUser.id,
     type: 'TRIPSIT',
     status: 'OPEN',
-    first_message_id: '',
-    archived_at: archiveTime.toJSDate(),
-    deleted_at: deleteTime.toJSDate(),
+    first_message_id: subject.guest ? announcement.id : '',
+    archived_at: archiveTime,
+    deleted_at: deleteTime,
   } as user_tickets;
 
-  // log.debug(F, `newTicketData: ${JSON.stringify(newTicketData, null, 2)}`);
-
-  // Update the ticket in the DB
-  await db.user_tickets.create({
-    data: {
-      user_id: newTicketData.user_id,
-      description: newTicketData.description,
-      thread_id: newTicketData.thread_id,
-      type: newTicketData.type,
-      status: newTicketData.status,
-      first_message_id: newTicketData.first_message_id,
-      archived_at: newTicketData.archived_at,
-      deleted_at: newTicketData.deleted_at,
-    },
-  });
+  const data = {
+    user_id: newTicketData.user_id,
+    thread_id: newTicketData.thread_id,
+    type: newTicketData.type,
+    status: newTicketData.status,
+    first_message_id: newTicketData.first_message_id,
+    archived_at: newTicketData.archived_at,
+    deleted_at: newTicketData.deleted_at,
+    ...tripSitReminderState('TRIPSIT', 'OPEN', threadHelpUser.createdAt ?? undefined),
+  };
+  if (subject.ticketId) await db.user_tickets.update({ where: { id: subject.ticketId }, data });
+  else await db.user_tickets.create({ data });
 
   return threadHelpUser;
+}
+
+export async function tripSitMe(
+  interaction:ModalSubmitInteraction,
+  memberInput:GuildMember | null,
+  triage:string,
+  intro:string,
+):Promise<ThreadChannel | null> {
+  log.info(F, await commandContext(interaction));
+
+  // Lookup guild information for variables
+  if (!interaction.guild) {
+    await replyGuildOnly(interaction);
+    return null;
+  }
+  if (!interaction.member) {
+    await interaction.editReply(memberOnly);
+    return null;
+  }
+
+  const cooldown = await commandCooldown(interaction.user, interaction.customId);
+
+  if (!cooldown.success && cooldown.message) {
+    await interaction.editReply(cooldown.message);
+  }
+
+  const guildData = await getOrCreateGuild(interaction.guild?.id);
+
+  // let backupMessage = 'Hey ';
+  // Get the roles we'll be referencing
+  const roleTripsitter = await fetchTicketRole(interaction.guild, guildData.role_tripsitter);
+  const roleHelper = await fetchTicketRole(interaction.guild, guildData.role_helper);
+  const channelTripsitmeta = await fetchMetaChannel(interaction.guild, guildData);
+  log.debug(F, `roleTripsitter: ${roleTripsitter.name} (${roleTripsitter.id})`);
+  log.debug(F, `roleHelper: ${roleHelper.name} (${roleHelper.id})`);
+  log.debug(F, `channelTripsitmeta: ${channelTripsitmeta.name} (${channelTripsitmeta.id})`);
+
+  // Determine if this command was initialized by an Admin (for testing)
+  // const actorIsAdmin = (actor as GuildMember).permissions.has(PermissionsBitField.Flags.Administrator);
+  // const showMentions = actorIsAdmin ? [] : ['users', 'roles'] as MessageMentionTypes[];
+  // log.debug(F, `actorIsAdmin: ${actorIsAdmin}`);
+  // log.debug(F, `showMentions: ${showMentions}`);
+
+  // Determine the target.
+  // If the user clicked the button, the target is whoever initialized the interaction.
+  // Otherwise, the target is the user mentioned in the /tripsit command.
+  // log.debug(F, `memberInput: ${JSON.stringify(memberInput, null, 2)}`);
+  // log.debug(F, `interaction.member: ${JSON.stringify(interaction.member, null, 2)}`);
+  const target = (memberInput ?? interaction.member) as GuildMember;
+
+  await needsHelpMode(interaction, target);
+
+  // Get the tripsit channel from the guild
+  let tripsitChannel = {} as TextChannel;
+  try {
+    if (guildData.channel_tripsit) {
+      tripsitChannel = await interaction.guild.channels.fetch(guildData.channel_tripsit) as TextChannel;
+    }
+  } catch {
+    // log.debug(F, `There was an error fetching the tripsit channel, it was likely deleted:\n ${err}`);
+    // Update the ticket status to closed
+    await db.discord_guilds.update({
+      where: {
+        id: guildData.id,
+      },
+      data: {
+        channel_tripsit: null,
+      },
+    });
+  }
+
+  if (!tripsitChannel.id) {
+    await interaction.editReply({ content: 'No tripsit channel found! Make sure to run /setup tripsit' });
+    return null;
+  }
+
+  // The team announcement below needs the meta channel, so stop before creating a thread that would be orphaned
+  if (!channelTripsitmeta.id) {
+    await interaction.editReply({ content: 'No tripsit meta channel found! Make sure to run /setup tripsit' });
+    return null;
+  }
+
+  const userData = await getOrCreateUser(target.id);
+  const targetIsTeamMember = target.roles.cache.some(role => teamRoles.includes(role.id));
+  return createTripSitThread(interaction.guild, guildData, tripsitChannel, channelTripsitmeta, {
+    userId: userData.id, displayName: target.displayName, mention: target.toString(), buttonId: target.id,
+  }, {
+    triage, intro, targetIsTeamMember, roleTripsitter: roleTripsitter.toString(), roleHelper: roleHelper.toString(),
+  });
+}
+
+interface ReopenTicketOptions {
+  interaction: ButtonInteraction | ChatInputCommandInteraction;
+  target: GuildMember;
+  guildData: discord_guilds;
+  ticketData: user_tickets;
+  threadHelpUser: ThreadChannel;
+  helpMessage: string;
+  metaSubject: string;
+  /** OWNED when the team reopened it themselves, since someone's clearly already on it */
+  status?: 'OPEN' | 'OWNED';
+}
+
+/**
+ * Shared steps for reopening an existing ticket: pings the help thread (and meta thread, if any),
+ * renames the channels, and sets the ticket back to OPEN (or OWNED) with fresh expiry dates.
+ */
+export async function reopenTicket({
+  interaction, target, guildData, ticketData, threadHelpUser, helpMessage, metaSubject, status = 'OPEN',
+}: ReopenTicketOptions): Promise<user_tickets> {
+  const reopenedAt = new Date();
+  const iconStatus: TicketIconStatus = status === 'OWNED' ? 'inProgress' : 'reopened';
+  let roleTripsitter = {} as Role;
+  let roleHelper = {} as Role;
+  if (guildData.role_tripsitter) {
+    roleTripsitter = await interaction.guild?.roles.fetch(guildData.role_tripsitter) as Role;
+  }
+  if (guildData.role_helper) {
+    roleHelper = await interaction.guild?.roles.fetch(guildData.role_helper) as Role;
+  }
+
+  // Check if the created_by is in the last 5 minutes
+  const createdDate = new Date(ticketData.reopened_at ?? ticketData.created_at);
+  const now = new Date();
+  const diff = now.getTime() - createdDate.getTime();
+  const minutes = Math.floor(diff / 1000 / 60);
+
+  const helperStr = guildData.role_helper ? `and/or ${roleHelper}` : '';
+  let finalHelpMessage = helpMessage;
+  if (minutes > 5) {
+    finalHelpMessage += `\n\nSomeone from the ${roleTripsitter} ${helperStr} team will be with you as soon as they're available!`;
+  }
+
+  const row = userCloseButton(target.id);
+  await threadHelpUser.send({
+    content: finalHelpMessage,
+    components: [row],
+    allowedMentions: {
+      parse: ['users', 'roles'] as MessageMentionTypes[],
+    },
+  });
+  setTicketChannelName(threadHelpUser, ticketChannelName(iconStatus, target.displayName, 'channel'));
+
+  if (ticketData.meta_thread_id) {
+    let metaMessage = '';
+    if (minutes > 5) { // Switch to seconds > 10 for dev server
+      metaMessage = `Hey ${roleTripsitter} ${helperStr} team, ${metaSubject}`;
+    } else {
+      metaMessage = metaSubject;
+    }
+    // Get the tripsit meta channel from the guild
+    try {
+      const metaThread = await interaction.guild?.channels.fetch(ticketData.meta_thread_id) as ThreadChannel;
+      setTicketChannelName(metaThread, ticketChannelName(iconStatus, target.displayName, 'discussion'));
+      await metaThread.send({
+        content: metaMessage,
+        allowedMentions: {
+          parse: ['users', 'roles'] as MessageMentionTypes[],
+        },
+      });
+    } catch {
+      // log.debug(F, `There was an error fetching the tripsit channel, it was likely deleted:\n ${err}`);
+      // Update the ticket status to closed
+      await db.user_tickets.update({
+        where: {
+          id: ticketData.id,
+        },
+        data: {
+          meta_thread_id: null,
+        },
+      });
+    }
+  }
+
+  const { archivedAt, deletedAt } = ticketExpiryDates();
+
+  return db.user_tickets.update({
+    where: {
+      id: ticketData.id,
+    },
+    data: {
+      status: status as ticket_status,
+      reopened_at: reopenedAt,
+      ...tripSitReminderState(ticketData.type, status, reopenedAt),
+      archived_at: archivedAt,
+      deleted_at: deletedAt,
+    },
+  });
 }
 
 export async function tripsitmeButton(
@@ -1525,9 +1548,6 @@ export async function tripsitmeButton(
   }
 
   // log.debug(F, `target: ${JSON.stringify(target, n ull, 2)}`);
-
-  // const actorIsAdmin = target.permissions.has(PermissionsBitField.Flags.Administrator);
-  // const showMentions = actorIsAdmin ? [] : ['users', 'roles'] as MessageMentionTypes[];
 
   // const guildData = await getGuild(interactio n.guild.id) as DiscordGuilds;
 
@@ -1572,44 +1592,20 @@ export async function tripsitmeButton(
 
   log.debug(F, `tripsitChannel: ${tripsitChannel.name} (${tripsitChannel.id})`);
 
-  const channelPerms = await checkChannelPermissions(tripsitChannel, [
-    'ViewChannel' as PermissionResolvable,
-    'SendMessages' as PermissionResolvable,
-    'SendMessagesInThreads' as PermissionResolvable,
-    // 'CreatePublicThreads' as PermissionResolvable,
-    'CreatePrivateThreads' as PermissionResolvable,
-    // 'ManageMessages' as PermissionResolvable,
-    'ManageThreads' as PermissionResolvable,
-    // 'EmbedLinks' as PermissionResolvable,
-  ]);
-  if (!channelPerms.hasPermission) {
-    log.error(F, `Missing TS channel permission ${channelPerms.permission} in ${tripsitChannel.name}!`);
-    const guildOwner = await interaction.guild?.fetchOwner() as GuildMember;
-    await guildOwner.send({
-      content: stripIndents`Missing permissions in ${tripsitChannel}!
-      In order to setup the tripsitting feature I need:
-      View Channel - to see the channel
-      Send Messages - to send messages
-      Create Private Threads - to create private threads
-      Send Messages in Threads - to send messages in threads
-      Manage Threads - to delete threads when they're done
-      `}); // eslint-disable-line
-    log.error(F, `Missing TS channel permission ${channelPerms.permission} in ${tripsitChannel.name}!`);
-    return;
-  }
+  if (!await ensurePermissions(tripsitChannel, TRIPSIT_CHANNEL_PERMS, F, {
+    ownerMessage: () => tripsitChannelOwnerMessage(tripsitChannel, false),
+  })) return;
 
   // Get the tripsit meta channel from the guild
   let channelTripsitmeta = {} as TextChannel;
   try {
-    // log.debug(F, `guildData.channel_tripsitmeta: ${guildData.channel_tripsitmeta}`);
     if (guildData.channel_tripsitmeta) {
       channelTripsitmeta = await interaction.guild?.channels.fetch(guildData.channel_tripsitmeta) as TextChannel;
     }
-  } catch (err) {
+  } catch {
     // log.debug(F, `There was an error fetching the tripsit channel, it was likely deleted:\n ${err}`);
     // Update the ticket status to closed
     guildData.channel_tripsitmeta = null;
-    // await database.guilds.set(guildData);
     await db.discord_guilds.update({
       where: {
         id: guildData.id,
@@ -1620,43 +1616,13 @@ export async function tripsitmeButton(
     });
   }
 
-  const metaPerms = await checkChannelPermissions(channelTripsitmeta, [
-    'ViewChannel' as PermissionResolvable,
-    'SendMessages' as PermissionResolvable,
-    'SendMessagesInThreads' as PermissionResolvable,
-    // 'CreatePublicThreads' as PermissionResolvable,
-    'CreatePrivateThreads' as PermissionResolvable,
-    // 'ManageMessages' as PermissionResolvable,
-    'ManageThreads' as PermissionResolvable,
-    // 'EmbedLinks' as PermissionResolvable,
-  ]);
-  if (!metaPerms.hasPermission) {
-    log.error(F, `Missing TS channel permission ${channelPerms.permission} in ${channelTripsitmeta.name}!`);
-    const guildOwner = await interaction.guild?.fetchOwner() as GuildMember;
-    await guildOwner.send({
-      content: stripIndents`Missing permissions in ${channelTripsitmeta}!
-        In order to setup the tripsitting feature I need:
-        View Channel - to see the channel
-        Send Messages - to send messages
-        Create Private Threads - to create private threads, when requested through the bot
-        Send Messages in Threads - to send messages in threads
-        Manage Threads - to delete threads when they're done
-        `}); // eslint-disable-line
-    log.error(F, `Missing permission ${metaPerms.permission} in ${tripsitChannel.name}!`);
-    return;
-  }
+  if (!await ensurePermissions(channelTripsitmeta, TRIPSIT_CHANNEL_PERMS, F, {
+    ownerMessage: () => tripsitChannelOwnerMessage(channelTripsitmeta, true),
+  })) return;
 
   log.debug(F, `Target: ${target.displayName} (${target.id})`);
 
-  const userData = await db.users.upsert({
-    where: {
-      discord_id: target.id,
-    },
-    create: {
-      discord_id: target.id,
-    },
-    update: {},
-  });
+  const userData = await getOrCreateUser(target.id);
   log.debug(F, `Target userData: ${userData.id}`);
 
   const ticketData = await db.user_tickets.findFirst({
@@ -1676,8 +1642,9 @@ export async function tripsitmeButton(
     log.debug(F, `Target has tickets: ${JSON.stringify(ticketData, null, 2)}`);
     let threadHelpUser = {} as ThreadChannel;
     try {
+      if (!ticketData.thread_id) throw new Error(REMOVED_THREAD_ERROR);
       threadHelpUser = await interaction.guild?.channels.fetch(ticketData.thread_id) as ThreadChannel;
-    } catch (err) {
+    } catch {
       log.debug(F, 'There was an error updating the help thread, it was likely deleted');
       // Update the ticket statu s to closed
 
@@ -1701,117 +1668,24 @@ export async function tripsitmeButton(
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await needsHelpMode(interaction, target);
       log.debug(F, 'Added needshelp to user');
-      let roleTripsitter = {} as Role;
-      let roleHelper = {} as Role;
-      if (guildData.role_tripsitter) {
-        roleTripsitter = await interaction.guild?.roles.fetch(guildData.role_tripsitter) as Role;
-      }
-      if (guildData.role_helper) {
-        roleHelper = await interaction.guild?.roles.fetch(guildData.role_helper) as Role;
-      }
-      log.debug(F, `Helper Role : ${roleHelper.name}`);
-      log.debug(F, `Tripsitter Role : ${roleTripsitter.name}`);
 
       // Remind the user that they have a channel open
-      // const recipient = '' as string;
-
       const embed = embedTemplate()
         .setColor(Colors.DarkBlue)
-        .setDescription(stripIndents`Hey ${interaction.member}, you have an open session!
+        .setDescription(stripIndents`Hey ${interaction.member as GuildMember}, you have an open session!
 
         Check your channel list or click '${threadHelpUser.toString()} to get help!`);
       await interaction.editReply({ embeds: [embed] });
       log.debug(F, 'Told user they already have an open channel');
-      // log.debug(F, `Rejected need for help`);
 
-      // Check if the created_by is in the last 5 minutes
-      const createdDate = new Date(ticketData.reopened_at ?? ticketData.created_at);
-      const now = new Date();
-      const diff = now.getTime() - createdDate.getTime();
-      const minutes = Math.floor(diff / 1000 / 60);
-      // const seconds = Math.floor(diff / 1000); // Uncomment this for dev server
-
-      // Send the update message to the thread
-      let helpMessage = stripIndents`Hey ${target}, thanks for asking for help, we can continue talking here! What's up?`;
-      if (minutes > 5) {
-        const helperStr = `and/or ${roleHelper}`;
-        // log.debug(F, `Target has open ticket, and it was created over 5 minutes ago!`);
-        helpMessage += `\n\nSomeone from the ${roleTripsitter} ${guildData.role_helper ? helperStr : ''} team will be with you as soon as they're available!`;
-      }
-      await threadHelpUser.send({
-        content: helpMessage,
-        allowedMentions: {
-          // parse: showMentions,
-          parse: ['users', 'roles'] as MessageMentionTypes[],
-        },
-      });
-      log.debug(F, 'Pinged user in help thread');
-      threadHelpUser.setName(`🧡│${target.displayName}'s channel!`);
-
-      if (ticketData.meta_thread_id) {
-        let metaMessage = '';
-        if (minutes > 5) { // Switch to seconds > 10 for dev server
-          const helperString = `and/or ${roleHelper}`;
-          try {
-            metaMessage = `Hey ${roleTripsitter} ${guildData.role_helper ? helperString : ''} team, ${target.toString()} has indicated they need assistance!`;
-          } catch (err) {
-            // If for example helper role has been deleted but the ID is still stored, do this
-            metaMessage = `Hey ${roleTripsitter} team, ${target.toString()} has indicated they need assistance!`;
-            log.error(F, `Stored Helper ID for guild ${guildData.id} is no longer valid. Role is unfetchable or deleted.`);
-          }
-        } else {
-          metaMessage = `${target.toString()} has indicated they need assistance!`;
-        }
-        // Get the tripsit meta channel from the guild
-        let metaThread = {} as ThreadChannel;
-        try {
-          if (ticketData.meta_thread_id) {
-            metaThread = await interaction.guild?.channels.fetch(ticketData.meta_thread_id) as ThreadChannel;
-          }
-          metaThread.setName(`🧡│${target.displayName}'s discussion!`);
-          await metaThread.send({
-            content: metaMessage,
-            allowedMentions: {
-              // parse: showMentions,
-              parse: ['users', 'roles'] as MessageMentionTypes[],
-            },
-          });
-          log.debug(F, 'Pinged team in meta thread!');
-        } catch (err) {
-          // log.debug(F, `There was an error fetching the tripsit channel, it was likely deleted:\n ${err}`);
-          // Update the ticket status to closed
-          await db.user_tickets.update({
-            where: {
-              id: ticketData.id,
-            },
-            data: {
-              meta_thread_id: null,
-            },
-          });
-        }
-      }
-
-      ticketData.status = 'OPEN' as ticket_status;
-      ticketData.reopened_at = new Date();
-      ticketData.archived_at = env.NODE_ENV === 'production'
-        ? DateTime.local().plus({ days: 3 }).toJSDate()
-        : DateTime.local().plus({ minutes: 1 }).toJSDate();
-
-      ticketData.deleted_at = env.NODE_ENV === 'production'
-        ? DateTime.local().plus({ days: 5 }).toJSDate()
-        : DateTime.local().plus({ minutes: 2 }).toJSDate();
-      // await database.tickets.set(ticketData);
-
-      await db.user_tickets.update({
-        where: {
-          id: ticketData.id,
-        },
-        data: {
-          status: 'OPEN' as ticket_status,
-          reopened_at: ticketData.reopened_at,
-          archived_at: ticketData.archived_at,
-          deleted_at: ticketData.deleted_at,
-        },
+      await reopenTicket({
+        interaction,
+        target,
+        guildData,
+        ticketData,
+        threadHelpUser,
+        helpMessage: stripIndents`Hey ${target}, thanks for asking for help, we can continue talking here! What's up?`,
+        metaSubject: `${target.toString()} has indicated they need assistance!`,
       });
 
       return;
@@ -1821,25 +1695,22 @@ export async function tripsitmeButton(
   await interaction.showModal(new ModalBuilder()
     .setCustomId(`tripsitmeSubmit~${interaction.id}`)
     .setTitle('Tripsitter Help Request')
-    .addComponents(
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(new TextInputBuilder()
-          .setCustomId('triageInput')
-          .setLabel('What substance? How much taken? How long ago?')
-          .setMaxLength(120)
-          .setStyle(TextInputStyle.Short)),
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(new TextInputBuilder()
-          .setCustomId('introInput')
-          .setLabel('What\'s going on? Give us the details!')
-          .setMaxLength(1100)
-          .setStyle(TextInputStyle.Paragraph)),
+    .addLabelComponents(
+      new LabelBuilder().setLabel('What substance? How much taken? How long ago?').setTextInputComponent(new TextInputBuilder()
+        .setCustomId('triageInput')
+
+        .setMaxLength(120)
+        .setStyle(TextInputStyle.Short)),
+      new LabelBuilder().setLabel('What\'s going on? Give us the details!').setTextInputComponent(new TextInputBuilder()
+        .setCustomId('introInput')
+
+        .setMaxLength(1100)
+        .setStyle(TextInputStyle.Paragraph)),
     ));
 
-  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('tripsitmeSubmit');
-  await interaction.awaitModalSubmit({ filter, time: 0 })
+  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('tripsitmeSubmit') && i.customId.split('~')[1] === interaction.id;
+  await awaitModal(interaction, filter)
     .then(async i => {
-      if (i.customId.split('~')[1] !== interaction.id) return;
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       const triage = i.fields.getTextInputValue('triageInput');
       const intro = i.fields.getTextInputValue('introInput');
@@ -1849,7 +1720,7 @@ export async function tripsitmeButton(
       if (!threadHelpUser) {
         const embed = embedTemplate()
           .setColor(Colors.DarkBlue)
-          .setDescription(stripIndents`Hey ${interaction.member}, there was an error creating your help thread! The Guild owner should get a message with specifics!`);
+          .setDescription(stripIndents`Hey ${interaction.member as GuildMember}, there was an error creating your help thread! The Guild owner should get a message with specifics!`);
         await i.editReply({ embeds: [embed] });
         return;
       }

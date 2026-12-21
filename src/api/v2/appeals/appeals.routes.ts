@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 /* eslint-disable sonarjs/no-duplicate-string */
 import express from 'express';
 import RateLimit from 'express-rate-limit';
@@ -7,6 +7,8 @@ import { messageModThread, AppealData } from '../../../discord/utils/modUtils';
 
 import appeals from './appeals.queries';
 import users from '../users/users.queries';
+import staff from './staff.routes';
+import requireGuildId from '../../../global/utils/requireGuildId';
 
 const F = f(__filename);
 
@@ -18,7 +20,8 @@ const limiter = RateLimit({
   max: process.env.NODE_ENV === 'production' ? 20 : 1000,
 });
 
-// apply rate limiter to all requests
+// Staff routes have separate per-reviewer limits; keep the public appeal limiter below.
+router.use('/staff', staff);
 router.use(limiter);
 router.use(keycloakAuth);
 
@@ -42,10 +45,57 @@ router.get('/latest', async (req: AuthenticatedRequest, res) => {
   }
 });
 
+/** The response body for an appeal that could not be created. */
+function createFailureBody(error: string | undefined) {
+  if (error === 'COOLDOWN') {
+    const cooldownPeriod = process.env.NODE_ENV === 'development' ? '30 seconds' : '3 months';
+    return {
+      success: false,
+      error: 'COOLDOWN',
+      message: `You must wait ${cooldownPeriod} between appeal submissions`,
+    };
+  }
+  if (error === 'USER_NOT_FOUND') {
+    return {
+      success: false,
+      error: 'USER_NOT_FOUND',
+      message: 'User not found in database',
+    };
+  }
+  return {
+    success: false,
+    error: 'DATABASE_ERROR',
+    message: 'Failed to create appeal due to a server error',
+  };
+}
+
+type AppealAnswers = Pick<AppealData, 'reason' | 'solution' | 'future' | 'extra'>;
+
+function parseAppealAnswers(body: unknown): AppealAnswers | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  const {
+    reason, solution, future, extra = '',
+  } = body as Record<string, unknown>;
+  if (typeof reason !== 'string' || !reason.trim()
+      || typeof solution !== 'string' || !solution.trim()
+      || typeof future !== 'string' || !future.trim()
+      || typeof extra !== 'string') return undefined;
+  return {
+    reason, solution, future, extra,
+  };
+}
+
 router.post('/create', async (req: AuthenticatedRequest, res) => {
   try {
     if (!req.user?.discord_id) {
       return res.status(400).json({ error: 'Discord ID not found in token' });
+    }
+
+    const answers = parseAppealAnswers(req.body);
+    if (!answers) {
+      return res.status(400).json({
+        error: 'Reason, solution and future must be nonempty text; extra must be text',
+      });
     }
 
     const banStatus = await users.checkBanStatus(req.user.discord_id);
@@ -59,15 +109,12 @@ router.post('/create', async (req: AuthenticatedRequest, res) => {
     }
 
     const appealData = {
-      guildId: process.env.DISCORD_GUILD_ID,
+      ...answers,
+      guildId: requireGuildId(),
       discordId: req.user.discord_id,
-      ...req.body,
-    } as AppealData;
+    };
 
-    const totalLength = (appealData.reason?.length || 0)
-                      + (appealData.solution?.length || 0)
-                      + (appealData.future?.length || 0)
-                      + (appealData.extra?.length || 0);
+    const totalLength = Object.values(answers).reduce((length, answer) => length + answer.length, 0);
 
     // Account for the question text overhead (roughly 400 chars)
     if (totalLength > 3600) {
@@ -84,62 +131,51 @@ router.post('/create', async (req: AuthenticatedRequest, res) => {
     });
 
     if (!result.success) {
-      if (result.error === 'COOLDOWN') {
-        const cooldownPeriod = process.env.NODE_ENV === 'development' ? '30 seconds' : '3 months';
-        return res.status(200).json({
-          success: false,
-          error: 'COOLDOWN',
-          message: `You must wait ${cooldownPeriod} between appeal submissions`,
-        });
-      }
-      if (result.error === 'USER_NOT_FOUND') {
-        return res.status(200).json({
-          success: false,
-          error: 'USER_NOT_FOUND',
-          message: 'User not found in database',
-        });
-      }
-      return res.status(200).json({
-        success: false,
-        error: 'DATABASE_ERROR',
-        message: 'Failed to create appeal due to a server error',
-      });
+      return res.status(200).json(createFailureBody(result.error));
     }
 
-    const guild = await discordClient.guilds.fetch(process.env.DISCORD_GUILD_ID);
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    const botMember = await guild.members.fetch(discordClient.user!.id);
-    if (!botMember) throw new Error('Failed to fetch bot user.');
+    try {
+      const guild = await discordClient.guilds.fetch(requireGuildId());
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+      const botMember = await guild.members.fetch(discordClient.user!.id);
+      if (!botMember) throw new Error('Failed to fetch bot user.');
 
-    // Fetch the target user
-    const targetUser = await discordClient.users.fetch(req.user.discord_id);
-    if (!targetUser) throw new Error('Failed to fetch target user.');
+      // Fetch the target user
+      const targetUser = await discordClient.users.fetch(req.user.discord_id);
+      if (!targetUser) throw new Error('Failed to fetch target user.');
 
-    const description = `
-    **Do you know why you were banned?**: ${appealData.reason}
+      const description = `
+      **Do you know why you were banned?**: ${appealData.reason}
 
-      **Have you taken any steps to rectify the situation or make amends for the behavior that lead to the ban?**: ${appealData.solution}
+        **Have you taken any steps to rectify the situation or make amends for the behavior that lead to the ban?**: ${appealData.solution}
 
-      **What steps will you take to ensure that you do not repeat the behavior that lead to the ban?**: ${appealData.future}
+        **What steps will you take to ensure that you do not repeat the behavior that lead to the ban?**: ${appealData.future}
 
-      **Is there anything else you would like to add?**: ${appealData.extra}
-      `;
+        **Is there anything else you would like to add?**: ${appealData.extra}
+        `;
 
-    await messageModThread(
-      null,
-      botMember,
-      targetUser,
-      'BAN_APPEAL',
-      '',
-      description,
-      '',
-      '',
-      appealData,
-    );
+      await messageModThread(
+        null,
+        botMember,
+        targetUser,
+        'BAN_APPEAL',
+        {
+          internalNote: '',
+          description,
+          extraMessage: '',
+          duration: '',
+          appealData,
+        },
+      );
+    } catch (error) {
+      // The moderators never saw it, so it must not lock the user out of trying again.
+      if (result.appealId) await appeals.rollbackAppeal(result.appealId);
+      throw error;
+    }
     return res.json({ success: true, message: 'Appeal submitted successfully' });
   } catch (error: unknown) {
     log.error(F, `Error in create route: ${error}`);
-    return res.status(500).json({ error: error instanceof Error ? error.message : 'Internal server error' });
+    return res.status(500).json({ error: 'Failed to submit appeal' });
   }
 });
 

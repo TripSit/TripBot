@@ -5,8 +5,8 @@ const F = f(__filename);
 
 // Initialize Keycloak Admin Client
 const kcAdminClient = new KcAdminClient({
-  baseUrl: process.env.KEYCLOAK_URL || 'http://localhost:8080',
-  realmName: process.env.KEYCLOAK_REALM || 'TripSit',
+  baseUrl: process.env.KEYCLOAK_URL ?? 'http://localhost:8080',
+  realmName: process.env.KEYCLOAK_REALM ?? 'TripSit',
 });
 
 let isAuthenticated = false;
@@ -23,8 +23,15 @@ function isCacheValid(timestamp: number): boolean {
 
 // Authenticate with Keycloak admin client
 async function authenticateAdmin(): Promise<void> {
+  // The client_credentials grant issues no refresh token, so the admin client cannot refresh
+  // itself: once the access token expires it throws "Cannot refresh token" instead of sending
+  // the request. Log in again before that happens.
   if (isAuthenticated) {
-    return;
+    if (!kcAdminClient.isTokenExpired()) {
+      return;
+    }
+    isAuthenticated = false;
+    authPromise = null;
   }
 
   if (authPromise) {
@@ -57,130 +64,88 @@ export async function getAdminClient(): Promise<KcAdminClient> {
   return kcAdminClient;
 }
 
+/** Looks up (and caches) the Discord ID linked to a Keycloak user. `suffix` describes the attempt in the logs. */
+async function lookupDiscordId(userId: string, suffix = ''): Promise<string | null> {
+  const adminClient = await getAdminClient();
+
+  const federatedIdentities = await adminClient.users.listFederatedIdentities({
+    id: userId,
+    realm: process.env.KEYCLOAK_REALM ?? 'TripSit',
+  });
+
+  const discordProvider = federatedIdentities.find(
+    (provider: any) => provider.identityProvider === 'discord',
+  );
+
+  const discordId = discordProvider ? discordProvider.userId as string : null;
+
+  // Cache the result
+  discordIdCache.set(userId, {
+    discordId,
+    timestamp: Date.now(),
+  });
+
+  if (discordId) {
+    log.debug(F, `Found Discord provider${suffix}`);
+  } else {
+    log.debug(F, `No Discord provider found${suffix}`);
+  }
+
+  return discordId;
+}
+
 // Helper function to get Discord ID from user's federated identities
 export async function getDiscordIdFromFederatedIdentity(userId: string): Promise<string | null> {
   // Check cache first
   const cached = discordIdCache.get(userId);
   if (cached && isCacheValid(cached.timestamp)) {
-    log.debug(F, `Using cached Discord ID for user ${userId}: ${cached.discordId}`);
+    log.debug(F, 'Using cached Discord ID');
     return cached.discordId;
   }
 
   try {
-    const adminClient = await getAdminClient();
-
-    const federatedIdentities = await adminClient.users.listFederatedIdentities({
-      id: userId,
-      realm: process.env.KEYCLOAK_REALM || 'TripSit',
-    });
-
-    const discordProvider = federatedIdentities.find(
-      (provider: any) => provider.identityProvider === 'discord',
-    );
-
-    const discordId = discordProvider ? discordProvider.userId as string : null;
-
-    // Cache the result
-    discordIdCache.set(userId, {
-      discordId,
-      timestamp: Date.now(),
-    });
-
-    if (discordId) {
-      log.debug(F, `Found Discord provider for user ${userId}: ${discordId}`);
-    } else {
-      log.debug(F, `No Discord provider found for user ${userId}`);
-    }
-
-    return discordId;
+    return await lookupDiscordId(userId);
   } catch (error) {
     // If we get a 401, the admin token expired - reset authentication and try once more
-    if (error instanceof Error && error.message.includes('401')) {
-      log.error(F, `Admin token expired, re-authenticating and retrying for user ${userId}`);
-
-      // Reset authentication state
-      isAuthenticated = false;
-      authPromise = null;
-
-      try {
-        // Try once more with fresh authentication
-        const adminClient = await getAdminClient();
-        const federatedIdentities = await adminClient.users.listFederatedIdentities({
-          id: userId,
-          realm: process.env.KEYCLOAK_REALM || 'TripSit',
-        });
-
-        const discordProvider = federatedIdentities.find(
-          (provider: any) => provider.identityProvider === 'discord',
-        );
-
-        const discordId = discordProvider ? discordProvider.userId as string : null;
-
-        // Cache the result
-        discordIdCache.set(userId, {
-          discordId,
-          timestamp: Date.now(),
-        });
-
-        if (discordId) {
-          log.debug(F, `Found Discord provider for user ${userId} after re-auth: ${discordId}`);
-        } else {
-          log.debug(F, `No Discord provider found for user ${userId} after re-auth`);
-        }
-
-        return discordId;
-      } catch (retryError) {
-        log.error(F, `Error getting Discord ID for user ${userId} after re-auth: ${retryError}`);
-        throw retryError;
-      }
+    if (!(error instanceof Error && /401|Cannot refresh token/.test(error.message))) {
+      log.error(F, `Error getting Discord ID: ${error}`);
+      throw error;
     }
 
-    log.error(F, `Error getting Discord ID for user ${userId}: ${error}`);
-    throw error;
+    log.error(F, 'Admin token expired, re-authenticating and retrying');
+
+    // Reset authentication state
+    isAuthenticated = false;
+    authPromise = null;
+
+    try {
+      // Try once more with fresh authentication
+      return await lookupDiscordId(userId, ' after re-auth');
+    } catch (retryError) {
+      log.error(F, `Error getting Discord ID after re-auth: ${retryError}`);
+      throw retryError;
+    }
   }
 }
 
-// Helper function to fetch all users in batches
+// Helper function to fetch all users, one page at a time, stopping at the first page that is not full
 async function fetchAllUsers(): Promise<UserRepresentation[]> {
   const adminClient = await getAdminClient();
   const max = 100;
   const maxUsers = 10000; // Safety limit
 
-  // Create an array of page numbers to fetch
-  const pageCount = Math.ceil(maxUsers / max);
-  const pageNumbers = Array.from({ length: pageCount }, (_, i) => i);
-
-  // Fetch pages in parallel batches
-  const PARALLEL_PAGES = 5; // Fetch 5 pages at a time
-
-  // Create all page batches
-  const pageBatches = [];
-  for (let i = 0; i < pageNumbers.length; i += PARALLEL_PAGES) {
-    pageBatches.push(pageNumbers.slice(i, i + PARALLEL_PAGES));
+  const users: UserRepresentation[] = [];
+  for (let first = 0; first < maxUsers; first += max) {
+    // eslint-disable-next-line no-await-in-loop
+    const page = await adminClient.users.find({
+      first,
+      max,
+      realm: process.env.KEYCLOAK_REALM ?? 'TripSit',
+    });
+    users.push(...page);
+    if (page.length < max) break;
   }
-
-  // Fetch all pages in parallel
-  const allPageResults = await Promise.all(
-    pageBatches.map(pageNumberBatch => Promise.all(
-      pageNumberBatch.map(pageNum => adminClient.users.find({
-        first: pageNum * max,
-        max,
-        realm: process.env.KEYCLOAK_REALM || 'TripSit',
-      })),
-    )),
-  );
-
-  // Process results and collect users
-  return allPageResults.reduce<UserRepresentation[]>((acc, batchResults, index) => {
-    const batchUsers = batchResults.flat();
-
-    // Only include results up to and including the first incomplete batch
-    if (index === 0 || !allPageResults.slice(0, index).some(batch => batch.flat().length < batch.length * max)) {
-      acc.push(...batchUsers);
-    }
-
-    return acc;
-  }, []);
+  return users;
 }
 
 // Helper function to check user identities for GitHub and Discord accounts
@@ -197,21 +162,20 @@ async function checkUserIdentities(user: UserRepresentation, githubUsername: str
     // Get federated identities for this user
     const federatedIdentities = await adminClient.users.listFederatedIdentities({
       id: user.id as string,
-      realm: process.env.KEYCLOAK_REALM || 'TripSit',
+      realm: process.env.KEYCLOAK_REALM ?? 'TripSit',
     });
 
     // Look for GitHub identity
     const githubIdentity = federatedIdentities.find(
       identity => identity.identityProvider === 'github'
-      && identity.userName
-      && identity.userName.toLowerCase() === githubUsername.toLowerCase(),
+      && identity.userName?.toLowerCase() === githubUsername.toLowerCase(),
     );
 
     if (!githubIdentity) {
       return null;
     }
 
-    log.debug(F, `Found user ${user.id} with GitHub username ${githubUsername}`);
+    log.debug(F, `Found user with GitHub username ${githubUsername}`);
 
     // Look for Discord identity for the same user
     const discordIdentity = federatedIdentities.find(
@@ -219,23 +183,23 @@ async function checkUserIdentities(user: UserRepresentation, githubUsername: str
     );
 
     if (discordIdentity) {
-      log.debug(F, `Found Discord identity for user: ${discordIdentity.userName}`);
+      log.debug(F, 'Found Discord identity for user');
 
       return {
         id: discordIdentity.userId as string, // Discord user ID
         username: discordIdentity.userName as string, // Discord username
         keycloakUserId: user.id, // Keycloak user ID
         githubUsername: githubIdentity.userName as string, // GitHub username
-        email: user.email || null, // Email from Keycloak user
+        email: user.email ?? null, // Email from Keycloak user
       };
     }
 
-    log.info(F, `User ${user.id} has GitHub account but no Discord account linked`);
+    log.info(F, 'User has GitHub account but no Discord account linked');
     return null;
   } catch (error) {
     // Some users might not have federated identities, that's okay
     const errorMsg = error instanceof Error ? error.message : String(error);
-    log.debug(F, `No federated identities for user ${user.id}: ${errorMsg}`);
+    log.debug(F, `No federated identities for user: ${errorMsg}`);
     return null;
   }
 }
@@ -245,7 +209,7 @@ async function checkUserIdentities(user: UserRepresentation, githubUsername: str
  * @param {string} githubUsername - The GitHub username to search for
  * @returns {Object|null} - Discord user info or null if not found
  */
-export async function getDiscordUserByGitHub(githubUsername: string) {
+async function lookupDiscordUserByGitHub(githubUsername: string) {
   try {
     log.debug(F, `Looking up Discord user for GitHub username: ${githubUsername}`);
 
@@ -282,6 +246,24 @@ export async function getDiscordUserByGitHub(githubUsername: string) {
     log.error(F, `Error looking up Discord user by GitHub username ${githubUsername}: ${error}`);
     throw error;
   }
+}
+
+// A lookup by GitHub username scans every Keycloak user, so successful matches are remembered for a while.
+// Misses are not cached: a contributor who links their accounts right after a miss must be found on the next try.
+const GITHUB_CACHE_TTL = 10 * 60 * 1000;
+type GitHubMatch = NonNullable<Awaited<ReturnType<typeof lookupDiscordUserByGitHub>>>;
+const githubMatchCache = new Map<string, { match: GitHubMatch; timestamp: number }>();
+
+export async function getDiscordUserByGitHub(githubUsername: string) {
+  const cacheKey = githubUsername.toLowerCase();
+  const cached = githubMatchCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < GITHUB_CACHE_TTL) {
+    log.debug(F, 'Using cached GitHub to Discord match');
+    return cached.match;
+  }
+  const match = await lookupDiscordUserByGitHub(githubUsername);
+  if (match) githubMatchCache.set(cacheKey, { match, timestamp: Date.now() });
+  return match;
 }
 
 export default getDiscordUserByGitHub;

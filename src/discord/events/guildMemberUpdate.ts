@@ -3,229 +3,19 @@ import { stripIndents } from 'common-tags';
 import {
   GuildMemberUpdateEvent,
 } from '../@types/eventDef';
-// import { topic } from '../../global/commands/g.topic';
+import { getOrCreateGuild } from '../../global/utils/dbRecords';
+import { randomItem } from '../../global/utils/random';
+import { hasRosterRole, scheduleRoster } from '../utils/teamRoster';
+import {
+  MINDSET_ROLES, TTS_MINDSET_ROLES, LEVEL_COLOR_ROLES, DONOR_COLOR_ROLES, vipRolesAtOrAbove,
+  TtsMindsetName,
+} from '../utils/roleGroups';
 
-type MindsetNames =
-| 'ROLE_DRUNK'
-| 'ROLE_HIGH'
-| 'ROLE_ROLLING'
-| 'ROLE_TRIPPING'
-| 'ROLE_DISSOCIATING'
-| 'ROLE_STIMMING'
-| 'ROLE_SEDATED'
-| 'ROLE_TALKATIVE'
-| 'ROLE_VOICECHATTY'
-| 'ROLE_BUSY'
-| 'ROLE_EVENT_1'
-| 'ROLE_EVENT_2'
-| 'ROLE_EVENT_3'
-| 'ROLE_EVENT_4'
-| 'ROLE_EVENT_5'
-| 'ROLE_EVENT_6'
-| 'ROLE_EVENT_7'
-| 'ROLE_EVENT_8'
-| 'ROLE_EVENT_9'
-| 'ROLE_EVENT_10'
-| 'ROLE_EVENT_11';
+const mindsetRoles = MINDSET_ROLES;
+const TTSMindsetRoles = TTS_MINDSET_ROLES;
 
-const mindsetRoles = {
-  ROLE_DRUNK: env.ROLE_DRUNK,
-  ROLE_HIGH: env.ROLE_HIGH,
-  ROLE_ROLLING: env.ROLE_ROLLING,
-  ROLE_TRIPPING: env.ROLE_TRIPPING,
-  ROLE_DISSOCIATING: env.ROLE_DISSOCIATING,
-  ROLE_STIMMING: env.ROLE_STIMMING,
-  ROLE_SEDATED: env.ROLE_SEDATED,
-  ROLE_TALKATIVE: env.ROLE_TALKATIVE,
-  ROLE_VOICECHATTY: env.ROLE_VOICECHATTY,
-  ROLE_BUSY: env.ROLE_BUSY,
-  ROLE_EVENT_1: env.ROLE_EVENT_1,
-  ROLE_EVENT_2: env.ROLE_EVENT_2,
-  ROLE_EVENT_3: env.ROLE_EVENT_3,
-  ROLE_EVENT_4: env.ROLE_EVENT_4,
-  ROLE_EVENT_5: env.ROLE_EVENT_5,
-  ROLE_EVENT_6: env.ROLE_EVENT_6,
-  ROLE_EVENT_7: env.ROLE_EVENT_7,
-  ROLE_EVENT_8: env.ROLE_EVENT_8,
-  ROLE_EVENT_9: env.ROLE_EVENT_9,
-  ROLE_EVENT_10: env.ROLE_EVENT_10,
-  ROLE_EVENT_11: env.ROLE_EVENT_11,
-} as {
-  [key in MindsetNames]: string;
-};
-
-type TeamMindsetNames =
-| 'ROLE_TTS_DRUNK'
-| 'ROLE_TTS_HIGH'
-| 'ROLE_TTS_ROLLING'
-| 'ROLE_TTS_TRIPPING'
-| 'ROLE_TTS_DISSOCIATING'
-| 'ROLE_TTS_STIMMING'
-| 'ROLE_TTS_SEDATED'
-| 'ROLE_TTS_TALKATIVE'
-| 'ROLE_TTS_VOICECHATTY'
-| 'ROLE_TTS_BUSY'
-| 'ROLE_TTS_EVENT_1'
-| 'ROLE_TTS_EVENT_2'
-| 'ROLE_TTS_EVENT_3'
-| 'ROLE_TTS_EVENT_4'
-| 'ROLE_TTS_EVENT_5'
-| 'ROLE_TTS_EVENT_6'
-| 'ROLE_TTS_EVENT_7'
-| 'ROLE_TTS_EVENT_8'
-| 'ROLE_TTS_EVENT_9'
-| 'ROLE_TTS_EVENT_10'
-| 'ROLE_TTS_EVENT_11';
-
-const TTSMindsetRoles = {
-  ROLE_TTS_DRUNK: env.ROLE_TTS_DRUNK,
-  ROLE_TTS_HIGH: env.ROLE_TTS_HIGH,
-  ROLE_TTS_ROLLING: env.ROLE_TTS_ROLLING,
-  ROLE_TTS_TRIPPING: env.ROLE_TTS_TRIPPING,
-  ROLE_TTS_DISSOCIATING: env.ROLE_TTS_DISSOCIATING,
-  ROLE_TTS_STIMMING: env.ROLE_TTS_STIMMING,
-  ROLE_TTS_SEDATED: env.ROLE_TTS_SEDATED,
-  ROLE_TTS_TALKATIVE: env.ROLE_TTS_TALKATIVE,
-  ROLE_TTS_VOICECHATTY: env.ROLE_TTS_VOICECHATTY,
-  ROLE_TTS_BUSY: env.ROLE_TTS_BUSY,
-  ROLE_TTS_EVENT_1: env.ROLE_TTS_EVENT_1,
-  ROLE_TTS_EVENT_2: env.ROLE_TTS_EVENT_2,
-  ROLE_TTS_EVENT_3: env.ROLE_TTS_EVENT_3,
-  ROLE_TTS_EVENT_4: env.ROLE_TTS_EVENT_4,
-  ROLE_TTS_EVENT_5: env.ROLE_TTS_EVENT_5,
-  ROLE_TTS_EVENT_6: env.ROLE_TTS_EVENT_6,
-  ROLE_TTS_EVENT_7: env.ROLE_TTS_EVENT_7,
-  ROLE_TTS_EVENT_8: env.ROLE_TTS_EVENT_8,
-  ROLE_TTS_EVENT_9: env.ROLE_TTS_EVENT_9,
-  ROLE_TTS_EVENT_10: env.ROLE_TTS_EVENT_10,
-  ROLE_TTS_EVENT_11: env.ROLE_TTS_EVENT_11,
-} as {
-  [key in TeamMindsetNames]: string;
-};
-
-// type ColorNames =
-// | 'ROLE_RED'
-// | 'ROLE_ORANGE'
-// | 'ROLE_YELLOW'
-// | 'ROLE_GREEN'
-// | 'ROLE_BLUE'
-// | 'ROLE_PURPLE'
-// | 'ROLE_PINK'
-// | 'ROLE_WHITE';
-
-// const colorRoles = {
-//   ROLE_RED: env.ROLE_RED,
-//   ROLE_ORANGE: env.ROLE_ORANGE,
-//   ROLE_YELLOW: env.ROLE_YELLOW,
-//   ROLE_GREEN: env.ROLE_GREEN,
-//   ROLE_BLUE: env.ROLE_BLUE,
-//   ROLE_PURPLE: env.ROLE_PURPLE,
-//   ROLE_PINK: env.ROLE_PINK,
-//   ROLE_WHITE: env.ROLE_WHITE,
-// } as {
-//   [key in ColorNames]: string;
-// };
-
-type LevelColorNames =
-  | 'ROLE_LEVEL_RED'
-  | 'ROLE_LEVEL_REDORANGE'
-  | 'ROLE_LEVEL_ORANGE'
-  | 'ROLE_LEVEL_YELLOW'
-  | 'ROLE_LEVEL_YELLOWGREEN'
-  | 'ROLE_LEVEL_GREEN'
-  | 'ROLE_LEVEL_GREENBLUE'
-  | 'ROLE_LEVEL_BLUE'
-  | 'ROLE_LEVEL_BLUEPURPLE'
-  | 'ROLE_LEVEL_PURPLE'
-  | 'ROLE_LEVEL_PINK'
-  | 'ROLE_LEVEL_PINKRED'
-  | 'ROLE_LEVEL_BLACK';
-
-const levelColorRoles = {
-  ROLE_LEVEL_RED: env.ROLE_LEVEL_RED,
-  ROLE_LEVEL_REDORANGE: env.ROLE_LEVEL_REDORANGE,
-  ROLE_LEVEL_ORANGE: env.ROLE_LEVEL_ORANGE,
-  ROLE_LEVEL_YELLOW: env.ROLE_LEVEL_YELLOW,
-  ROLE_LEVEL_YELLOWGREEN: env.ROLE_LEVEL_YELLOWGREEN,
-  ROLE_LEVEL_GREEN: env.ROLE_LEVEL_GREEN,
-  ROLE_LEVEL_GREENBLUE: env.ROLE_LEVEL_GREENBLUE,
-  ROLE_LEVEL_BLUE: env.ROLE_LEVEL_BLUE,
-  ROLE_LEVEL_BLUEPURPLE: env.ROLE_LEVEL_BLUEPURPLE,
-  ROLE_LEVEL_PURPLE: env.ROLE_LEVEL_PURPLE,
-  ROLE_LEVEL_PINK: env.ROLE_LEVEL_PINK,
-  ROLE_LEVEL_PINKRED: env.ROLE_LEVEL_PINKRED,
-  ROLE_LEVEL_BLACK: env.ROLE_LEVEL_BLACK,
-} as {
-  [key in LevelColorNames]: string;
-};
-
-type DonorColorNames =
-  | 'ROLE_GRADIENT_1'
-  | 'ROLE_GRADIENT_2'
-  | 'ROLE_GRADIENT_3'
-  | 'ROLE_GRADIENT_4'
-  | 'ROLE_GRADIENT_5'
-  | 'ROLE_GRADIENT_6'
-  | 'ROLE_GRADIENT_7'
-  | 'ROLE_GRADIENT_8'
-  | 'ROLE_GRADIENT_9'
-  | 'ROLE_GRADIENT_10'
-  | 'ROLE_GRADIENT_11'
-  | 'ROLE_GRADIENT_12'
-  | 'ROLE_GRADIENT_13'
-  | 'ROLE_GRADIENT_14'
-  | 'ROLE_GRADIENT_15'
-  | 'ROLE_GRADIENT_16'
-  | 'ROLE_GRADIENT_17'
-  | 'ROLE_GRADIENT_18'
-  | 'ROLE_GRADIENT_19'
-  | 'ROLE_GRADIENT_20'
-  | 'ROLE_GRADIENT_21'
-  | 'ROLE_GRADIENT_22'
-  | 'ROLE_GRADIENT_23'
-  | 'ROLE_GRADIENT_24';
-
-const donorColorRoles = {
-  ROLE_GRADIENT_1: env.ROLE_GRADIENT_1,
-  ROLE_GRADIENT_2: env.ROLE_GRADIENT_2,
-  ROLE_GRADIENT_3: env.ROLE_GRADIENT_3,
-  ROLE_GRADIENT_4: env.ROLE_GRADIENT_4,
-  ROLE_GRADIENT_5: env.ROLE_GRADIENT_5,
-  ROLE_GRADIENT_6: env.ROLE_GRADIENT_6,
-  ROLE_GRADIENT_7: env.ROLE_GRADIENT_7,
-  ROLE_GRADIENT_8: env.ROLE_GRADIENT_8,
-  ROLE_GRADIENT_9: env.ROLE_GRADIENT_9,
-  ROLE_GRADIENT_10: env.ROLE_GRADIENT_10,
-  ROLE_GRADIENT_11: env.ROLE_GRADIENT_11,
-  ROLE_GRADIENT_12: env.ROLE_GRADIENT_12,
-  ROLE_GRADIENT_13: env.ROLE_GRADIENT_13,
-  ROLE_GRADIENT_14: env.ROLE_GRADIENT_14,
-  ROLE_GRADIENT_15: env.ROLE_GRADIENT_15,
-  ROLE_GRADIENT_16: env.ROLE_GRADIENT_16,
-  ROLE_GRADIENT_17: env.ROLE_GRADIENT_17,
-  ROLE_GRADIENT_18: env.ROLE_GRADIENT_18,
-  ROLE_GRADIENT_19: env.ROLE_GRADIENT_19,
-  ROLE_GRADIENT_20: env.ROLE_GRADIENT_20,
-  ROLE_GRADIENT_21: env.ROLE_GRADIENT_21,
-  ROLE_GRADIENT_22: env.ROLE_GRADIENT_22,
-  ROLE_GRADIENT_23: env.ROLE_GRADIENT_23,
-  ROLE_GRADIENT_24: env.ROLE_GRADIENT_24,
-} as {
-  [key in DonorColorNames]: string;
-};
-
-// type DonorNames =
-// | 'ROLE_BOOSTER'
-// | 'ROLE_PATRON'
-// | 'ROLE_TEAMTRIPSIT';
-
-// const donorRoles = {
-//   ROLE_BOOSTER: env.ROLE_BOOSTER,
-//   ROLE_PATRON: env.ROLE_PATRON,
-//   ROLE_TEAMTRIPSIT: env.ROLE_TEAMTRIPSIT,
-// } as {
-//   [key in DonorNames]: string;
-// };
+const levelColorRoles = LEVEL_COLOR_ROLES;
+const donorColorRoles = DONOR_COLOR_ROLES;
 
 const thankYouPhrases = [
   'A heartfelt thanks for their generous contribution. Your support is invaluable!',
@@ -240,7 +30,7 @@ const thankYouPhrases = [
   "Our deepest gratitude for their contribution. Together, we'll reach new heights.",
 ];
 
-const donationTagline = '*`/help support` to TripSit to access special username colors and the snazzy Gold Lounge!*';
+const donationTagline = '*`/donate` to TripSit to access special username colors and the snazzy Gold Lounge!*';
 
 const boostEmoji = env.NODE_ENV === 'production'
   ? '<:ts_boost:981799280396353596>'
@@ -260,14 +50,7 @@ async function levelColorCheck(
   if (Object.values(levelColorRoles).includes(roleId)) {
     // If it does, check if the user also has a VIP 30+ role
     if (
-      oldMember.roles.cache.has(env.ROLE_VIP_30)
-      || oldMember.roles.cache.has(env.ROLE_VIP_40)
-      || oldMember.roles.cache.has(env.ROLE_VIP_50)
-      || oldMember.roles.cache.has(env.ROLE_VIP_60)
-      || oldMember.roles.cache.has(env.ROLE_VIP_70)
-      || oldMember.roles.cache.has(env.ROLE_VIP_80)
-      || oldMember.roles.cache.has(env.ROLE_VIP_90)
-      || oldMember.roles.cache.has(env.ROLE_VIP_100)
+      vipRolesAtOrAbove(30).some(vipRoleId => oldMember.roles.cache.has(vipRoleId))
       || oldMember.roles.cache.has(env.ROLE_TEAMTRIPSIT)
     ) {
       log.debug(F, 'VIP 30+ user added a level color role!');
@@ -355,7 +138,7 @@ async function teamMindsetCheck(
       // The target ID matches the current mindsetRole object
       log.debug(F, `User Mindset role: ${key}`);
       // Change "ROLE_" to "ROLE_TTS" in the .env name
-      const ttsMindsetName = key.replace('ROLE_', 'ROLE_TTS_') as TeamMindsetNames;
+      const ttsMindsetName = key.replace('ROLE_', 'ROLE_TTS_') as TtsMindsetName;
       log.debug(F, `TTS mindset name: ${ttsMindsetName}`);
       // Find the role in the TTSMindsetRoles object
       const ttsMindsetRoleId = TTSMindsetRoles[ttsMindsetName];
@@ -387,7 +170,7 @@ async function teamMindsetRemove(
       // The target ID matches the current mindsetRole object
       log.debug(F, `User Mindset role: ${key}`);
       // Change "ROLE_" to "ROLE_TTS" in the .env name
-      const ttsMindsetName = key.replace('ROLE_', 'ROLE_TTS_') as TeamMindsetNames;
+      const ttsMindsetName = key.replace('ROLE_', 'ROLE_TTS_') as TtsMindsetName;
       log.debug(F, `TTS mindset name: ${ttsMindsetName}`);
       // Find the role in the TTSMindsetRoles object
       const ttsMindsetRoleId = TTSMindsetRoles[ttsMindsetName];
@@ -404,15 +187,7 @@ async function removeExTeamFromThreads(
   newMember: GuildMember,
   roleId: string,
 ) {
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: newMember.guild?.id,
-    },
-    create: {
-      id: newMember.guild?.id,
-    },
-    update: {},
-  });
+  const guildData = await getOrCreateGuild(newMember.guild?.id);
   // If the role removed was a helper/tripsitter role, we need to remove them from threads they are in
   if (guildData.channel_tripsit
       && (roleId === guildData.role_helper
@@ -421,32 +196,23 @@ async function removeExTeamFromThreads(
   ) {
     log.debug(F, `${newMember.displayName} was a helper/tripsitter!`);
     const channelTripsit = await discordClient.channels.fetch(guildData.channel_tripsit) as TextChannel;
-    const userData = await db.users.upsert({
-      where: {
-        discord_id: newMember.user.id,
-      },
-      create: {
-        discord_id: newMember.user.id,
-      },
-      update: {},
-    });
+    // Only look the user up; a helper leaving a role shouldn't create a record
+    const userData = await db.users.findUnique({ where: { discord_id: newMember.user.id }, select: { id: true } });
 
-    const ticketData = await db.user_tickets.findFirst({
-      where: {
-        user_id: userData.id,
-        status: {
-          not: {
-            in: ['CLOSED', 'RESOLVED', 'DELETED'],
-          },
-        },
-      },
-    });
+    // Never remove someone from their own ticket threads. Matching only an *open* ticket missed the reopen case:
+    // help mode strips the helper role before the reopened ticket is marked open again (#1636).
+    const ownTickets = userData
+      ? await db.user_tickets.findMany({
+        where: { user_id: userData.id, status: { not: 'DELETED' }, thread_id: { not: null } },
+        select: { thread_id: true },
+      })
+      : [];
+    const ownThreadIds = new Set(ownTickets.map(ticket => ticket.thread_id));
 
     const fetchedThreads = await channelTripsit.threads.fetch();
     fetchedThreads.threads.forEach(async thread => {
-      if (thread
-        && thread.parentId === guildData.channel_tripsit
-        && thread.id !== ticketData?.thread_id
+      if (thread?.parentId === guildData.channel_tripsit
+        && !ownThreadIds.has(thread.id)
         && !thread.archived) {
         log.debug(F, `Removing ${newMember.displayName} from ${thread.name}`);
         await thread.members.remove(newMember.id);
@@ -461,12 +227,11 @@ async function addedBooster(
 ) {
   // Check if the role added was a donator role
   if (roleId === env.ROLE_BOOSTER) {
-    // log.debug(F, `${newMember.displayName} boosted the server!`);
     const channelViplounge = await discordClient.channels.fetch(env.CHANNEL_VIPLOUNGE) as TextChannel;
     await channelViplounge.send(stripIndents`
         ** ${boostEmoji} ${newMember.toString()} just boosted the server! ${boostEmoji} **
 
-        ${thankYouPhrases[Math.floor(Math.random() * thankYouPhrases.length)]}
+        ${randomItem(thankYouPhrases)}
 
         ${donationTagline}`);
   }
@@ -480,11 +245,14 @@ async function addedPatreon(
     // Check if they already have donated before, if so send a special message
     if (newMember.roles.cache.has(env.ROLE_PREMIUM)) {
       const channelViplounge = await discordClient.channels.fetch(env.CHANNEL_VIPLOUNGE) as TextChannel;
+      const announcement = [
+        `** ${donorEmoji} ${newMember} just contributed further and became a Supporter by`,
+        `signing up via [Patreon](<https://www.patreon.com/TripSit>)! ${donorEmoji} **`,
+      ].join(' ');
       await channelViplounge.send(stripIndents`
-        ** ${donorEmoji} ${newMember} just contributed further and became a Supporter by \
-        signing up via [Patreon](<https://www.patreon.com/TripSit>)! ${donorEmoji} **
+        ${announcement}
 
-          ${thankYouPhrases[Math.floor(Math.random() * thankYouPhrases.length)]}
+          ${randomItem(thankYouPhrases)}
 
           ${donationTagline}`);
     } else {
@@ -493,11 +261,14 @@ async function addedPatreon(
       await newMember.roles.add(role);
 
       const channelViplounge = await discordClient.channels.fetch(env.CHANNEL_VIPLOUNGE) as TextChannel;
+      const announcement = [
+        `** ${donorEmoji} ${newMember} just became a Supporter and Premium Member`,
+        `(first time donator) by signing up via [Patreon](<https://www.patreon.com/TripSit>)! ${donorEmoji} **`,
+      ].join(' ');
       await channelViplounge.send(stripIndents`
-      ** ${donorEmoji} ${newMember} just became a Supporter and Premium Member \
-      (first time donator) by signing up via [Patreon](<https://www.patreon.com/TripSit>)! ${donorEmoji} **
+        ${announcement}
 
-        ${thankYouPhrases[Math.floor(Math.random() * thankYouPhrases.length)]}
+        ${randomItem(thankYouPhrases)}
 
         ${donationTagline}`);
     }
@@ -509,11 +280,14 @@ async function addedPatreon(
     // Check if they already have already donated, if so send a special message
     if (newMember.roles.cache.has(env.ROLE_PREMIUM)) {
       const channelViplounge = await discordClient.channels.fetch(env.CHANNEL_VIPLOUNGE) as TextChannel;
+      const announcement = [
+        `** ${donorEmoji} ${newMember} just made a further contribution by donating via`,
+        `[KoFi](<https://ko-fi.com/tripsit>)! ${donorEmoji} **`,
+      ].join(' ');
       await channelViplounge.send(stripIndents`
-        ** ${donorEmoji} ${newMember} just made a further contribution by donating via \
-        [KoFi](<https://ko-fi.com/tripsit>)! ${donorEmoji} **
+        ${announcement}
 
-          ${thankYouPhrases[Math.floor(Math.random() * thankYouPhrases.length)]}
+          ${randomItem(thankYouPhrases)}
 
           ${donationTagline}`);
     } else {
@@ -521,11 +295,14 @@ async function addedPatreon(
       const role = await newMember.guild.roles.fetch(env.ROLE_PREMIUM) as Role;
       await newMember.roles.add(role);
       const channelViplounge = await discordClient.channels.fetch(env.CHANNEL_VIPLOUNGE) as TextChannel;
+      const announcement = [
+        `** ${donorEmoji} ${newMember} just became a Premium Member (first time donator) by donating via`,
+        `[KoFi](<https://ko-fi.com/tripsit>)! ${donorEmoji} **`,
+      ].join(' ');
       await channelViplounge.send(stripIndents`
-      ** ${donorEmoji} ${newMember} just became a Premium Member (first time donator) by donating via \
-      [KoFi](<https://ko-fi.com/tripsit>)! ${donorEmoji} **
+        ${announcement}
 
-        ${thankYouPhrases[Math.floor(Math.random() * thankYouPhrases.length)]}
+        ${randomItem(thankYouPhrases)}
 
         ${donationTagline}`);
     }
@@ -539,7 +316,6 @@ async function roleAddProcess(
 ) {
   // This goes here because we don't really care when other guilds add roles
   if (newMember.guild.id !== env.DISCORD_GUILD_ID) return;
-  // log.debug(F, `roles added: ${rolesAdded}`);
 
   const auditlog = await discordClient.channels.fetch(env.CHANNEL_AUDITLOG) as TextChannel;
 
@@ -580,26 +356,19 @@ async function roleRemProcess(
 export const guildMemberUpdate: GuildMemberUpdateEvent = {
   name: 'guildMemberUpdate',
   async execute(oldMember, newMember) {
-    // log.info(F, `${oldMember} was updated`);
-    // log.info(F, `${newMember} was created`);
     const oldRoles = oldMember.roles.cache.map(role => role.id);
     const newRoles = newMember.roles.cache.map(role => role.id);
-    // log.debug(F, `oldRoles: ${oldRoles}`);
-    // log.debug(F, `newRoles: ${newRoles}`);
 
     // If the oldRoles don't match the new roles
     if (oldRoles.toString() !== newRoles.toString()) {
-      // log.debug(F, `roles changed on ${newMember.displayName}!`);
-
       // Find the difference between the two arrays
       const rolesAdded = newRoles.filter(x => !oldRoles.includes(x));
+      const rolesRemoved = oldRoles.filter(x => !newRoles.includes(x));
+      if (hasRosterRole(newMember.guild.id, [...rolesAdded, ...rolesRemoved])) scheduleRoster(newMember.guild);
       if (rolesAdded.length > 0) {
-        // log.debug(F, `${rolesAdded.length} roles added`);
         await roleAddProcess(newMember, oldMember, rolesAdded);
       }
-      const rolesRemoved = oldRoles.filter(x => !newRoles.includes(x));
       if (rolesRemoved.length > 0) {
-        // log.debug(F, `${rolesRemoved.length} roles removed`);
         await roleRemProcess(newMember, rolesRemoved);
       }
     }

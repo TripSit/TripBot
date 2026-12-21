@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { stripIndents } from 'common-tags';
 
 export default class About {
@@ -16,9 +16,11 @@ export default class About {
 
   public static readonly learnUrl: string = 'https://learn.tripsit.me';
 
-  public static readonly webchat: string = 'http://chat.tripsit.me';
+  public static readonly webchat: string = 'https://chat.tripsit.me';
 
   public static readonly botEmail: string = 'discord@tripsit.me';
+
+  public static readonly privacyPolicyUrl: string = 'https://tripsit.me/tripbot/privacy';
 
   public static readonly contentEmail: string = 'content@tripsit.me';
 
@@ -105,6 +107,7 @@ export default class About {
     - **Gold Lounge Access**: Gain entry to our exclusive donor space, #gold-lounge.
     - **Special Donor Colors**: Deck out your Discord persona with unique colors.
     - **Supporter Role (Patreon)**: Be shown at the top of the member list with a unique icon.
+    - **/rpg Perks**: Server boosters and Patreon supporters earn 10% more TripTokens from \`/rpg\` bounties and get a discount in the \`/rpg\` market (10% for boosters, 20% for Premium Members).
     - More surprises are in the works! Your suggestions are welcome.
     
     Your donations directly fuel our server costs, ensuring TripSit keeps doing what we do best.
@@ -144,8 +147,18 @@ export default class About {
       `;
 
   public static readonly privacy:string = stripIndents`
-      We take privacy very seriously. We only store the data we need to provide our services, and we never sell or share your data with third parties.
-      If you want to know what data we have on you, or if you want to delete your data, you can use the /privacy command.`;
+      TripBot stores Discord identifiers and feature data outside Discord, including saved quotes, preferences, usage and moderation records. We do not sell your data.
+      Messages, server display names and attachment links in designated bridged channels are shared with IRC only while the author has the IRC Bridge role. Opt in through Channels & Roles in Discord. Remove the role there to stop future relays, including queued messages. IRC participants may save copies; removing the role does not erase messages already received or saved.
+      What TripBot reads and keeps: it reads messages in the TripSit server to run features such as levels, karma, counting and reminders, but does not save message content except what you deliberately save (quotes, Best Of copies, reminders you set, your own dose log). Birthdays are stored as month and day only, never a year. Dose logs and other health-related entries are private to you and are shown only in replies only you can see.
+      Team rosters: when enabled by a server administrator, TripBot checks current server roles to update member mentions in the roster channel. It stores the linked message and role IDs, and does not keep a separate member list.
+      Website sign-in: TripBot reads your linked Discord account's current TeamTripSit role in the TripSit server to direct team members to the website team area. Only a membership yes/no is returned to the signed-in browser; this check does not save a role history or share data with outside services.
+      Guest webchat: replies and display names in a guest support thread are shown to that guest on TripSit's website. Staff discussion threads are excluded. Discord stores the conversation; TripBot stores a hashed browser session, chosen name, ticket references and delivery IDs, and briefly caches the latest messages in memory. Optional extra context is off by default. Only after enabling it does the website read or update a resettable count of opted-in requests and share the browser request number and local time in the intake. Disabling or resetting clears the local count and stops future saving and sharing. The saved local name and count have no automatic expiry; reset/delete them in webchat or clear browser storage. Already shared snapshots follow the conversation retention schedule. Abuse protection stores a keyed network hash with the session. Network bans by tripsitters or moderators store that pseudonymous hash, their ID, their reason and the time until manually removed, and are announced to moderators with the guest's chosen name and the reason; deleting a conversation does not remove a ban. Guests can inspect or delete their conversation from webchat; deleting it removes the support thread and the guest's name, while the staff discussion and the session's network record are kept for moderation until the ticket is removed. Support threads and guest metadata are deleted on the ticket retention schedule (six days in production). Images that volunteers post are shown to the guest through TripBot, which fetches them from Discord without storing them; guests can only send text. Never put staff-only notes in the guest support thread.
+      Retention: accounts not seen for 6 months (and not banned) are purged automatically, and moderation records are pruned after 2 years unless they concern a currently banned user. Moderator threads are deleted after 90 days without activity unless the user has a ban or timeout in force.
+      Outside services: lookup commands (for example dictionary, Urban Dictionary, Wikipedia, song, location and game-price searches) send what you type into that command to the matching service, never your Discord identity. TripSit Learn pairing uses the email you give only to find your account, and the email is not stored by TripBot.
+      Error reports: when TripBot hits an unexpected error, a redacted technical error trace (IDs, emails and tokens removed, never message content) may be posted as an issue on TripBot's public GitHub repository so it can be fixed. A coding assistant may read that issue to propose a fix.
+      Direct messages: TripBot only sends a DM as a direct result of something you did (a report you filed, an application, a reminder you set, a course you completed and linked, or a moderation notice), and each says why you received it. We do not send promotional DMs or contact you outside Discord.
+      TripBot has no AI features. RPG flair is reviewed locally with a keyword filter. Nothing you write is sent to an AI provider, and message content is never used to train AI models.
+      Use /privacy get to inspect stored data and /privacy delete to remove TripBot profile and feature data, support ticket and moderator discussion threads, appeals, moderation history, saved Best Of copies, and messages containing your Discord ID in TripBot's bot and moderation log channels. It also removes the IRC Bridge role to stop future sharing. Your moderator identity and notes on other users' moderation records are anonymized. No Discord-account ban records about you are kept: deleting your data also deletes the timer for a temporary Discord ban, so that ban stays in place until a moderator lifts it. The command does not change Discord-managed bans or delete ordinary Discord messages, copies already shared with IRC, or data retained in service logs and backups. Contact ${this.botEmail} about privacy questions.`;
 
   public static readonly applicationsDesc = stripIndents`
     **What is an Application system?**

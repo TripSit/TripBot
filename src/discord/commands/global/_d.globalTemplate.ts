@@ -1,11 +1,11 @@
-/* eslint-disable import/prefer-default-export */
+/* eslint-disable import-x/prefer-default-export */
 import {
-  ActionRowBuilder,
   ModalBuilder,
   TextInputBuilder,
   Colors,
   SlashCommandBuilder,
   ModalSubmitInteraction,
+  LabelBuilder,
 } from 'discord.js';
 import {
   TextInputStyle,
@@ -14,6 +14,7 @@ import { SlashCommand } from '../../@types/commandDef';
 import { embedTemplate } from '../../utils/embedTemplate';
 import { globalTemplate } from '../../../global/commands/_g.template';
 import commandContext from '../../utils/context';
+import { awaitModal } from '../../utils/awaitModal';
 
 const F = f(__filename);
 
@@ -77,8 +78,8 @@ export const dTemplate: SlashCommand = {
     //   integer: ${integer}
     //   boolean: ${boolean}
     //   user: ${user}
-    //   channel: ${channel}
-    //   role: ${role}
+    //   channel: ${channel?.id}
+    //   role: ${role?.id}
     //   mentionable: ${mentionable}
     //   input: ${input}
     // `)
@@ -86,29 +87,26 @@ export const dTemplate: SlashCommand = {
     //   embeds: [embed],
     // });
 
-    const firstRowOfFive = new ActionRowBuilder<TextInputBuilder>()
-      .addComponents(new TextInputBuilder()
-        .setCustomId('modalInput')
-        .setLabel('Input')
-        .setStyle(TextInputStyle.Paragraph));
+    const firstRowOfFive = new LabelBuilder().setLabel('Input').setTextInputComponent(new TextInputBuilder()
+      .setCustomId('modalInput')
 
-    const secondRowOfFive = new ActionRowBuilder<TextInputBuilder>()
-      .addComponents(new TextInputBuilder()
-        .setCustomId('modalInput')
-        .setLabel('Input')
-        .setStyle(TextInputStyle.Short));
+      .setStyle(TextInputStyle.Paragraph));
+
+    const secondRowOfFive = new LabelBuilder().setLabel('Input').setTextInputComponent(new TextInputBuilder()
+      .setCustomId('modalInput')
+
+      .setStyle(TextInputStyle.Short));
 
     const modal = new ModalBuilder()
       .setCustomId(`modal~${interaction.id}`)
       .setTitle('Modal')
-      .addComponents(firstRowOfFive, secondRowOfFive);
+      .addLabelComponents(firstRowOfFive, secondRowOfFive);
 
     await interaction.showModal(modal);
 
-    const filter = (i:ModalSubmitInteraction) => i.customId.includes('feedbackReportModal');
-    interaction.awaitModalSubmit({ filter, time: 0 })
+    const filter = (i:ModalSubmitInteraction) => i.customId.includes('feedbackReportModal') && i.customId.split('~')[1] === interaction.id;
+    awaitModal(interaction, filter)
       .then(async i => {
-        if (i.customId.split('~')[1] !== interaction.id) return;
         await i.deferReply({ ephemeral: (interaction.options.getBoolean('ephemeral') === true) });
         const input = i.fields.getTextInputValue('modalInput');
         const string = interaction.options.getString('string');
@@ -168,8 +166,8 @@ export const dTemplate: SlashCommand = {
                 integer: ${integer}
                 boolean: ${boolean}
                 user: ${user}
-                channel: ${channel}
-                role: ${role}
+                channel: ${channel?.id}
+                role: ${role?.id}
                 mentionable: ${mentionable}
                 input: ${input}
               `),

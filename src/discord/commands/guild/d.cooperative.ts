@@ -14,6 +14,7 @@ import {
   Role,
   PermissionResolvable,
   ChannelType,
+  LabelBuilder,
 } from 'discord.js';
 import {
   ButtonStyle,
@@ -23,12 +24,13 @@ import {
 import { stripIndent, stripIndents } from 'common-tags';
 import { SlashCommand } from '../../@types/commandDef';
 import { embedTemplate } from '../../utils/embedTemplate';
-import { checkGuildPermissions } from '../../utils/checkPermissions';
+import { missingPermission } from '../../utils/checkPermissions';
 import commandContext from '../../utils/context';
+import { getOrCreateGuild } from '../../../global/utils/dbRecords';
+import { GUILD_ONLY_TEXT } from '../../utils/guildOnly';
+import { awaitModal } from '../../utils/awaitModal';
 
 const F = f(__filename);
-
-const guildOnlyError = 'This command can only be used in a guild!';
 
 async function info(): Promise<InteractionEditReplyOptions> {
   return {
@@ -92,26 +94,8 @@ async function info(): Promise<InteractionEditReplyOptions> {
   };
 }
 
-async function apply(interaction:ChatInputCommandInteraction): Promise<InteractionEditReplyOptions> {
-  if (!interaction.guild) {
-    return {
-      embeds: [
-        embedTemplate({
-          title: guildOnlyError,
-        }),
-      ],
-    };
-  }
-
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
+async function apply(guild: Guild): Promise<InteractionEditReplyOptions> {
+  const guildData = await getOrCreateGuild(guild.id);
 
   if (guildData.cooperative) {
     return {
@@ -151,54 +135,38 @@ export async function cooperativeApplyButton(
   await interaction.showModal(new ModalBuilder()
     .setTitle('Apply to Join the TripSit Discord Cooperative')
     .setCustomId(`cooperativeApply~${interaction.id}`)
-    .addComponents(
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Does your guild have a website?')
-            .setStyle(TextInputStyle.Short)
-            .setRequired(true)
-            .setCustomId('desire'),
-        ),
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Why do you want to join the cooperative?')
-            .setStyle(TextInputStyle.Paragraph)
-            .setPlaceholder('Please be descriptive!')
-            .setRequired(true)
-            .setCustomId('desire'),
-        ),
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Enter your guild invite link')
-            .setStyle(TextInputStyle.Short)
-            .setPlaceholder('People from the cooperative may join and check out your guild!')
-            .setRequired(true)
-            .setCustomId('link'),
-        ),
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Have you read the regulations and agree to abide them?')
-            .setStyle(TextInputStyle.Short)
-            .setRequired(true)
-            .setCustomId('agree'),
-        ),
-      new ActionRowBuilder<TextInputBuilder>()
-        .addComponents(
-          new TextInputBuilder()
-            .setLabel('Any other info you want to share?')
-            .setStyle(TextInputStyle.Paragraph)
-            .setRequired(true)
-            .setCustomId('info'),
-        ),
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Does your guild have a website?').setTextInputComponent(new TextInputBuilder()
+
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setCustomId('website')),
+      new LabelBuilder().setLabel('Why do you want to join the cooperative?').setTextInputComponent(new TextInputBuilder()
+
+        .setStyle(TextInputStyle.Paragraph)
+        .setPlaceholder('Please be descriptive!')
+        .setRequired(true)
+        .setCustomId('desire')),
+      new LabelBuilder().setLabel('Enter your guild invite link').setTextInputComponent(new TextInputBuilder()
+
+        .setStyle(TextInputStyle.Short)
+        .setPlaceholder('People from the cooperative may join and check out your guild!')
+        .setRequired(true)
+        .setCustomId('link')),
+      new LabelBuilder().setLabel('Have you read and agree to the regulations?').setTextInputComponent(new TextInputBuilder()
+
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setCustomId('agree')),
+      new LabelBuilder().setLabel('Any other info you want to share?').setTextInputComponent(new TextInputBuilder()
+
+        .setStyle(TextInputStyle.Paragraph)
+        .setRequired(true)
+        .setCustomId('info')),
     ));
-  const filter = (i:ModalSubmitInteraction) => i.customId.includes('reportModal');
-  interaction.awaitModalSubmit({ filter, time: 0 })
+  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('cooperativeApply~') && i.customId.split('~')[1] === interaction.id;
+  awaitModal(interaction, filter)
     .then(async i => {
-      if (i.customId.split('~')[1] !== interaction.id) return;
       await i.deferReply({ flags: MessageFlags.Ephemeral });
 
       await i.editReply({
@@ -213,26 +181,8 @@ export async function cooperativeApplyButton(
   return true;
 }
 
-async function setup(interaction:ChatInputCommandInteraction):Promise<InteractionEditReplyOptions> {
-  if (!interaction.guild) {
-    return {
-      embeds: [
-        embedTemplate({
-          title: guildOnlyError,
-        }),
-      ],
-    };
-  }
-
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
+async function setup(interaction:ChatInputCommandInteraction, guild: Guild):Promise<InteractionEditReplyOptions> {
+  const guildData = await getOrCreateGuild(guild.id);
 
   if (!guildData.cooperative) {
     return {
@@ -244,23 +194,11 @@ async function setup(interaction:ChatInputCommandInteraction):Promise<Interactio
     };
   }
 
-  if (!interaction.guild) {
-    return {
-      embeds: [
-        embedTemplate({
-          title: guildOnlyError,
-        }),
-      ],
-    };
-  }
+  const missing = await missingPermission(guild, ['ViewAuditLog' as PermissionResolvable]);
 
-  const perms = await checkGuildPermissions(interaction.guild, [
-    'ViewAuditLog' as PermissionResolvable,
-  ]);
-
-  if (!perms.hasPermission) {
-    log.error(F, `Missing permission ${perms.permission} in ${interaction.guild}!`);
-    return { content: `Please make sure I can ${perms.permission} in ${interaction.guild} so I can run ${F}!` };
+  if (missing) {
+    log.error(F, `Missing permission ${missing} in ${guild}!`);
+    return { content: `Please make sure I can ${missing} in ${guild} so I can run ${F}!` };
   }
 
   // Finished checks, lets set this up!
@@ -268,70 +206,64 @@ async function setup(interaction:ChatInputCommandInteraction):Promise<Interactio
   // Get the IDs of the channels
 
   let helpdeskRoom = interaction.options.getChannel('helpdesk_channel');
-  if (!helpdeskRoom) {
-    // If the channel wasn't provided, create it:
-    helpdeskRoom = await interaction.guild.channels.create({
-      name: '🙊│talk-to-mods',
-      type: ChannelType.GuildText,
-      topic: 'This channel is used to make tickets.',
-      permissionOverwrites: [
-        {
-          id: interaction.guild.roles.everyone.id,
-          deny: ['ViewChannel'],
-        },
-      ],
-    });
-  }
+  // If the channel wasn't provided, create it:
+  helpdeskRoom ??= await guild.channels.create({
+    name: '🙊│talk-to-mods',
+    type: ChannelType.GuildText,
+    topic: 'This channel is used to make tickets.',
+    permissionOverwrites: [
+      {
+        id: guild.roles.everyone.id,
+        deny: ['ViewChannel'],
+      },
+    ],
+  });
   await db.discord_guilds.update({
-    where: { id: interaction.guild.id },
+    where: { id: guild.id },
     data: { channel_helpdesk: helpdeskRoom.id },
   });
 
   let trustRoom = interaction.options.getChannel('trust_channel');
-  if (!trustRoom) {
-    // If the channel wasn't provided, create it:
-    trustRoom = await interaction.guild.channels.create({
-      name: '🔒│trust-log',
-      type: ChannelType.GuildText,
-      topic: 'This channel is used to oversee the trust logging.',
-      permissionOverwrites: [
-        {
-          id: interaction.guild.roles.everyone.id,
-          deny: ['ViewChannel'],
-        },
-      ],
-    });
-  }
+  // If the channel wasn't provided, create it:
+  trustRoom ??= await guild.channels.create({
+    name: '🔒│trust-log',
+    type: ChannelType.GuildText,
+    topic: 'This channel is used to oversee the trust logging.',
+    permissionOverwrites: [
+      {
+        id: guild.roles.everyone.id,
+        deny: ['ViewChannel'],
+      },
+    ],
+  });
   await db.discord_guilds.update({
-    where: { id: interaction.guild.id },
+    where: { id: guild.id },
     data: { channel_trust: trustRoom.id },
   });
 
   const trustScoreLimit = interaction.options.getInteger('trust_score_limit', true);
   await db.discord_guilds.update({
-    where: { id: interaction.guild.id },
+    where: { id: guild.id },
     data: { trust_score_limit: trustScoreLimit },
   });
 
   let modRoom = interaction.options.getChannel('mod_channel');
-  if (!modRoom) {
-    // If the channel wasn't provided, create it:
-    modRoom = await interaction.guild.channels.create({
-      name: 'coop-mod',
-      type: ChannelType.GuildText,
-      topic: 'This channel is used for cooperative moderation.',
-      permissionOverwrites: [
-        {
-          id: interaction.guild.roles.everyone.id,
-          deny: ['ViewChannel'],
-        },
-      ],
-    });
-  }
+  // If the channel wasn't provided, create it:
+  modRoom ??= await guild.channels.create({
+    name: 'coop-mod',
+    type: ChannelType.GuildText,
+    topic: 'This channel is used for cooperative moderation.',
+    permissionOverwrites: [
+      {
+        id: guild.roles.everyone.id,
+        deny: ['ViewChannel'],
+      },
+    ],
+  });
 
   await db.discord_guilds.update({
     where: {
-      id: interaction.guild.id,
+      id: guild.id,
     },
     data: {
       channel_moderators: modRoom.id,
@@ -339,47 +271,39 @@ async function setup(interaction:ChatInputCommandInteraction):Promise<Interactio
   });
 
   let modLog = interaction.options.getChannel('modlog_channel');
-  if (!modLog) {
-    // If the channel wasn't provided, create it:
-    modLog = await interaction.guild.channels.create({
-      name: 'modlog',
-      type: ChannelType.GuildText,
-      topic: 'This channel is used for moderation logs.',
-      permissionOverwrites: [
-        {
-          id: interaction.guild.roles.everyone.id,
-          deny: ['ViewChannel'],
-        },
-      ],
-    });
-  }
+  // If the channel wasn't provided, create it:
+  modLog ??= await guild.channels.create({
+    name: 'modlog',
+    type: ChannelType.GuildText,
+    topic: 'This channel is used for moderation logs.',
+    permissionOverwrites: [
+      {
+        id: guild.roles.everyone.id,
+        deny: ['ViewChannel'],
+      },
+    ],
+  });
 
   await db.discord_guilds.update({
     where: {
-      id: interaction.guild.id,
+      id: guild.id,
     },
     data: {
       channel_mod_log: modLog.id,
     },
   });
-  // const helpdesk = interaction.options.getChannel('helpdesk_channel', true);
-  // const coopGen = interaction.options.getChannel('coop_gen_channel', true);
-  // const coopAnnounce = interaction.options.getChannel('coop_announce_channel', true);
-  // const coopOfftopic = interaction.options.getChannel('coop_offtopic_channel', true);
 
   let modRole = interaction.options.getRole('mod_role');
-  if (!modRole) {
-    // If the role wasn't provided, create it:
-    modRole = await interaction.guild.roles.create({
-      name: 'Cooperative Moderator',
-      color: '#00ff00',
-      mentionable: true,
-    });
-  }
+  // If the role wasn't provided, create it:
+  modRole ??= await guild.roles.create({
+    name: 'Cooperative Moderator',
+    color: '#00ff00',
+    mentionable: true,
+  });
 
   await db.discord_guilds.update({
     where: {
-      id: interaction.guild.id,
+      id: guild.id,
     },
     data: {
       role_moderator: modRole.id,
@@ -388,44 +312,6 @@ async function setup(interaction:ChatInputCommandInteraction):Promise<Interactio
 
   log.debug(F, `modRoomId: ${modRoom.name}`);
   log.debug(F, `modLogId: ${modLog.name}`);
-
-  async function getRoleId(
-    role:Role | undefined,
-  ):Promise<string> {
-    // This will create the role if it doesn't exist
-    // Either way it will update the database with the role ID
-    if (!interaction.guild) return '';
-    if (!role) {
-      // If the role wasn't provided, create it:
-      const newRole = await interaction.guild.roles.create({
-        name: 'Cooperative Moderator',
-        color: '#00ff00',
-        mentionable: true,
-      });
-      await db.discord_guilds.update({
-        where: {
-          id: interaction.guild.id,
-        },
-        data: {
-          role_moderator: newRole.id,
-        },
-      });
-      return newRole.id;
-    }
-    await db.discord_guilds.update({
-      where: {
-        id: interaction.guild.id,
-      },
-      data: {
-        role_moderator: role.id,
-      },
-    });
-    return role.id;
-  }
-
-  const modRoleId = await getRoleId(modRole as Role | undefined);
-
-  log.debug(F, `modRoleId: ${modRoleId}`);
 
   return {
     embeds: [
@@ -438,26 +324,8 @@ async function setup(interaction:ChatInputCommandInteraction):Promise<Interactio
   };
 }
 
-async function leave(interaction:ChatInputCommandInteraction): Promise<InteractionEditReplyOptions> {
-  if (!interaction.guild) {
-    return {
-      embeds: [
-        embedTemplate({
-          title: guildOnlyError,
-        }),
-      ],
-    };
-  }
-
-  const guildData = await db.discord_guilds.upsert({
-    where: {
-      id: interaction.guild?.id,
-    },
-    create: {
-      id: interaction.guild?.id,
-    },
-    update: {},
-  });
+async function leave(guild: Guild): Promise<InteractionEditReplyOptions> {
+  const guildData = await getOrCreateGuild(guild.id);
 
   if (!guildData.cooperative) {
     return {
@@ -612,7 +480,7 @@ export async function sendCooperativeMessage(
       let channelCoopMod = {} as TextChannel;
       try {
         channelCoopMod = await discordClient.channels.fetch(guildData.channel_moderators) as TextChannel;
-      } catch (e) {
+      } catch {
         guildData.channel_moderators = null;
         await db.discord_guilds.update({
           where: {
@@ -625,7 +493,7 @@ export async function sendCooperativeMessage(
       let roleMod = {} as Role;
       try {
         roleMod = await guild.roles.fetch(guildData.role_moderator) as Role;
-      } catch (e) {
+      } catch {
         guildData.role_moderator = null;
         await db.discord_guilds.update({
           where: {
@@ -705,7 +573,7 @@ export const dCooperative: SlashCommand = {
       await interaction.editReply({
         embeds: [
           embedTemplate({
-            title: guildOnlyError,
+            title: GUILD_ONLY_TEXT,
           }),
         ],
       });
@@ -719,13 +587,13 @@ export const dCooperative: SlashCommand = {
         response = await info();
         break;
       case 'apply':
-        response = await apply(interaction);
+        response = await apply(interaction.guild);
         break;
       case 'setup':
-        response = await setup(interaction);
+        response = await setup(interaction, interaction.guild);
         break;
       case 'leave':
-        response = await leave(interaction);
+        response = await leave(interaction.guild);
         break;
       case 'add':
         response = await add(interaction);

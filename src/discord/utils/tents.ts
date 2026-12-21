@@ -16,24 +16,14 @@ import {
   ContainerBuilder,
   SeparatorSpacingSize,
 } from 'discord.js';
+import { VIP_ROLES_BY_LEVEL } from './roleGroups';
+import { randomItem } from '../../global/utils/random';
 
 const F = f(__filename); // eslint-disable-line
 
 // Shared mapping of level requirement -> VIP role id. Used by both the /tent level
 // command and the status line, so the threshold logic lives in one place.
-export const levelRoles: { [level: number]: string } = {
-  0: env.ROLE_VIP_0,
-  10: env.ROLE_VIP_10,
-  20: env.ROLE_VIP_20,
-  30: env.ROLE_VIP_30,
-  40: env.ROLE_VIP_40,
-  50: env.ROLE_VIP_50,
-  60: env.ROLE_VIP_60,
-  70: env.ROLE_VIP_70,
-  80: env.ROLE_VIP_80,
-  90: env.ROLE_VIP_90,
-  100: env.ROLE_VIP_100,
-};
+export const levelRoles = VIP_ROLES_BY_LEVEL;
 
 /**
  * Derive a tent's current level requirement from its permission overwrites.
@@ -47,12 +37,18 @@ export function getTentLevel(channel: VoiceBasedChannel): number {
   Object.entries(levelRoles).forEach(([key, roleId]) => {
     const level = parseInt(key, 10);
     const overwrite = channel.permissionOverwrites.cache.get(roleId);
-    if (overwrite && overwrite.deny.has(PermissionsBitField.Flags.ViewChannel) && level > highestDenied) {
+    if (overwrite?.deny.has(PermissionsBitField.Flags.ViewChannel) && level > highestDenied) {
       highestDenied = level;
     }
   });
   return highestDenied < 0 ? 0 : highestDenied + 10;
 }
+
+// Discord rejects channel names longer than this
+const MAX_CHANNEL_NAME_LENGTH = 100;
+
+// A new tent is empty until its creator is moved in, so teardown leaves tents younger than this alone
+const TENT_TEARDOWN_GRACE_MS = 30 * 1000;
 
 // Store timeouts for each channel to handle host rejoining
 const hostTimeouts: { [channelId: string]: NodeJS.Timeout } = {};
@@ -196,9 +192,6 @@ export async function pitchTent(
   Old:VoiceState,
   New:VoiceState,
 ): Promise<void> {
-  // const categoryVoice = await New.guild.channels.fetch(env.CATEGORY_VOICE) as VoiceBasedChannel;
-  // const permissions = categoryVoice.permissionOverwrites.cache;
-
   function getMaxBitrate(guild: Guild): number {
     switch (guild.premiumTier) {
       case GuildPremiumTier.None:
@@ -214,9 +207,23 @@ export async function pitchTent(
     }
   }
 
+  // One tent per host: a member who already owns a tent is sent back to it instead of getting another
+  const existingTent = New.member?.guild.channels.cache.find(channel => channel.parentId === env.CATEGORY_VOICE
+    && channel.type === ChannelType.GuildVoice
+    && channel.name.includes('⛺')
+    && channel.permissionOverwrites.cache.get(New.member?.id ?? '')?.allow.has(PermissionsBitField.Flags.MoveMembers));
+  if (existingTent) {
+    try {
+      await New.member?.voice.setChannel(existingTent.id);
+    } catch (err) {
+      log.warn(F, `pitchTent: could not move the host back to their tent: ${err}`);
+    }
+    return;
+  }
+
   log.debug(F, `pitchTent: creating tent for ${New.member?.displayName} under category ${env.CATEGORY_VOICE}`);
   New.member?.guild.channels.create({
-    name: `⛺│${New.member.displayName}'s tent`,
+    name: `⛺│${New.member.displayName}'s tent`.slice(0, MAX_CHANNEL_NAME_LENGTH),
     type: ChannelType.GuildVoice,
     parent: env.CATEGORY_VOICE,
     bitrate: getMaxBitrate(New.member.guild),
@@ -262,7 +269,14 @@ export async function pitchTent(
       },
     ],
   }).then(async newChannel => {
-    New.member?.voice.setChannel(newChannel.id);
+    try {
+      await New.member?.voice.setChannel(newChannel.id);
+    } catch (err) {
+      // They left the campfire while the tent was being made, so no voice event will ever tear it down
+      log.debug(F, `pitchTent: ${New.member?.displayName} could not be moved, deleting the new tent: ${err}`);
+      await newChannel.delete('Tent creator left before being moved in').catch(() => undefined);
+      return;
+    }
     await newChannel.fetch();
     await newChannel.send({
       components: [
@@ -326,9 +340,10 @@ export async function teardownTent(
   const deletePromises = tempVoiceCategory.children.cache.map(async channel => {
     // Get the number of humans in the channel
     const humans = channel.members.filter(member => !member.user.bot).size;
+    const isNew = Date.now() - (channel.createdTimestamp ?? 0) < TENT_TEARDOWN_GRACE_MS;
 
     // If the channel is a voice channel, and it's a tent, and there are no humans in it delete it
-    if (channel.type === ChannelType.GuildVoice && channel.name.includes('⛺') && humans < 1) {
+    if (channel.type === ChannelType.GuildVoice && channel.name.includes('⛺') && humans < 1 && !isNew) {
       // Clear any pending host transfer timeout for this channel
       if (hostTimeouts[channel.id]) {
         clearTimeout(hostTimeouts[channel.id]);
@@ -349,7 +364,7 @@ export async function teardownTent(
         await Old.guild.channels.fetch(channel.id);
         // If fetch succeeds, delete the channel
         await channel.delete('Removing temporary voice chan!');
-      } catch (err) {
+      } catch {
         // Channel was likely already deleted or doesn't exist
       }
     }
@@ -363,7 +378,7 @@ export async function transferTent(
   oldHost: GuildMember,
 ): Promise<void> {
   // Get the first user that joined that is still in the channel
-  const newHost = channel.members.first();
+  const newHost = channel.members.find(member => !member.user.bot);
   if (newHost) {
     const embed = new EmbedBuilder()
       .setTitle('Host transferred')
@@ -380,19 +395,19 @@ export async function transferTent(
 
   // Remove the host permissions
   if (oldHost) {
-    channel.permissionOverwrites.edit(oldHost.id, {
+    await channel.permissionOverwrites.edit(oldHost.id, {
       MoveMembers: null, // Set to neutral
     });
   }
 
   // Add new host permissions
   if (newHost) {
-    channel.permissionOverwrites.create(newHost.id, {
+    await channel.permissionOverwrites.create(newHost.id, {
       Connect: true,
       MoveMembers: true,
     });
     // Rename the channel
-    channel.setName(`⛺│${newHost.displayName}'s tent`);
+    await channel.setName(`⛺│${newHost.displayName}'s tent`);
   }
 
   // The transfer has fired, so clear the (now stale) pending-transfer marker and
@@ -427,13 +442,27 @@ const leaveMessages = [
   'Gone but not forgotten!',
 ];
 
+function scheduleTentHostTransfer(state: VoiceState, channel: VoiceBasedChannel, member: GuildMember): void {
+  // The tent may have been deleted while the announcement was in flight.
+  if (!state.channel) return;
+  hostTimeouts[channel.id] = setTimeout(async () => {
+    try {
+      if (state.channel) {
+        await transferTent(channel, member);
+      }
+    } catch (err) {
+      log.error(F, `Failed to transfer a tent to a new host: ${err}`);
+    }
+  }, 300000); // 5 minutes in milliseconds
+}
+
 export async function logTent(
   Old: VoiceState,
   New: VoiceState,
 ): Promise<void> {
   let embed;
 
-  log.debug(F, `${Old} ${New}`);
+  log.debug(F, `${Old.channelId} ${New.channelId}`);
 
   // Helper function to check if a user has an explicit permission overwrite
   function hasExplicitPermission(channel: VoiceBasedChannel, member: GuildMember, permission: bigint): boolean {
@@ -442,38 +471,36 @@ export async function logTent(
   }
 
   // If the user left a tent and wasn't the last one
-  if (Old.channel && Old.channel.name.includes('⛺') && Old.member && Old.channel && Old.channel.members.size >= 1) {
-    log.debug(F, `Old.channel: ${Old.channel}`);
+  // Capture these once: the state's channel getter returns null if the tent is deleted while we await a send
+  const oldChannel = Old.channel;
+  const oldMember = Old.member;
+  if (oldChannel?.name.includes('⛺') && oldMember && oldChannel.members.size >= 1) {
+    log.debug(F, `Old.channel: ${oldChannel}`);
     // Check if the user that left was the host by checking explicit permissions
-    if (hasExplicitPermission(Old.channel, Old.member as GuildMember, PermissionsBitField.Flags.MoveMembers)) {
+    if (hasExplicitPermission(oldChannel, oldMember, PermissionsBitField.Flags.MoveMembers)) {
       embed = new EmbedBuilder()
         .setColor(Colors.Red)
-        .setDescription(`The host, ${Old.member} left!
+        .setDescription(`The host, ${oldMember} left!
         Host will transfer <t:${Math.floor(Date.now() / 1000) + 300}:R> if they don't return`);
-      await Old.channel.send({ embeds: [embed] });
+      await oldChannel.send({ embeds: [embed] });
 
-      // Set a timeout to transfer host after 5 minutes
-      hostTimeouts[Old.channel.id] = setTimeout(async () => {
-        if (Old.channel) {
-          await transferTent(Old.channel, Old.member as GuildMember);
-        }
-      }, 300000); // 5 minutes in milliseconds
+      scheduleTentHostTransfer(Old, oldChannel, oldMember);
     } else {
       embed = new EmbedBuilder()
         .setColor(Colors.Red)
-        .setDescription(`${Old.member} left the tent.
-          *${leaveMessages[Math.floor(Math.random() * leaveMessages.length)]}*`);
-      await Old.channel.send({ embeds: [embed] });
+        .setDescription(`${oldMember} left the tent.
+          *${randomItem(leaveMessages)}*`);
+      await oldChannel.send({ embeds: [embed] });
     }
   }
 
   // If the user joined a tent
-  if (New.channel && New.channel.name.includes('⛺') && New.member) {
+  if (New.channel?.name.includes('⛺') && New.member) {
     log.debug(F, `New.channel: ${New.channel}`);
     log.debug(F, `List of members: ${New.channel.members.map(member => member.displayName)}`);
 
     // Check if the user that joined is the host by checking explicit permissions
-    if (hasExplicitPermission(New.channel, New.member as GuildMember, PermissionsBitField.Flags.MoveMembers)) {
+    if (hasExplicitPermission(New.channel, New.member, PermissionsBitField.Flags.MoveMembers)) {
       // Clear the timeout if the host rejoined
       if (hostTimeouts[New.channel.id]) {
         clearTimeout(hostTimeouts[New.channel.id]);
@@ -488,7 +515,7 @@ export async function logTent(
       embed = new EmbedBuilder()
         .setColor(Colors.Green)
         .setDescription(`${New.member} joined the tent.
-          *${joinMessages[Math.floor(Math.random() * joinMessages.length)]}*`);
+          *${randomItem(joinMessages)}*`);
       await New.channel.send({ embeds: [embed] });
     }
   }

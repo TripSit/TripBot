@@ -2,6 +2,7 @@ import { OSUtils } from 'node-os-utils';
 import os from 'node:os'; // Added for os.uptime()
 import drugDataCombined from '../../../assets/data/combinedDB.json';
 import drugDataTripsit from '../../../assets/data/tripsitDB.json';
+import moodleDb from '../../prisma/moodle/client';
 
 const F = f(__filename);
 
@@ -60,7 +61,7 @@ export async function botStats(): Promise<BotStats> {
       log.warn(F, `TripBot database health check failed: ${err}`);
       return 'Offline' as const;
     }),
-    db.$queryRaw`SELECT 1`.then(() => 'Online' as const).catch(err => {
+    moodleDb.$queryRaw`SELECT 1`.then(() => 'Online' as const).catch(err => {
       log.warn(F, `Moodle database health check failed: ${err}`);
       return 'Offline' as const;
     }),
@@ -68,7 +69,7 @@ export async function botStats(): Promise<BotStats> {
 
   // 2. Gather Discord Data
   const guilds = discordClient.guilds.cache;
-  const userCount = guilds.reduce((acc, guild) => acc + (guild.memberCount || 0), 0);
+  const userCount = guilds.reduce((acc, guild) => acc + (guild.memberCount ?? 0), 0);
 
   // 3. Node.js Process Internals
   const nodeMem = process.memoryUsage();
@@ -86,7 +87,7 @@ export async function botStats(): Promise<BotStats> {
 
   // Find the root/main drive, fallback to the first available disk if exact match isn't found
   const rootDisk = diskInfoRes.success
-    ? diskInfoRes.data.find(d => d.mountpoint === '/' || d.mountpoint === 'C:\\') || diskInfoRes.data[0]
+    ? diskInfoRes.data.find(d => d.mountpoint === '/' || d.mountpoint === 'C:\\') ?? diskInfoRes.data[0]
     : null;
   const driveTotal = rootDisk ? rootDisk.total.toGB() : 0;
   const driveUsage = rootDisk ? rootDisk.usagePercentage : 0;
