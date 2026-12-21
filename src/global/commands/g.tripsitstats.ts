@@ -8,6 +8,8 @@ const F = f(__filename);
 const RESPONSE_WAIT_MS = 5 * 60 * 1000;
 const RESPONSE_WINDOW_DAYS = 30;
 const MAX_HELPER_LINES = 25;
+// Team members' test requests from the website's /team/webchat page are real tickets but not real waits.
+const NOT_A_TEAM_TEST = { NOT: { webchat_session: { is: { test_by: { not: null } } } } };
 
 function formatWait(ms: number): string {
   const totalSeconds = Math.round(ms / 1000);
@@ -32,7 +34,7 @@ async function getResponseStats(now: Date): Promise<string> {
   const since = new Date(now.getTime() - RESPONSE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
   // Only timestamps are read: who asked, who answered and what was said are never part of these stats.
   const waits = await db.user_tickets.findMany({
-    where: { type: 'TRIPSIT', response_due_at: { gte: since, lte: now } },
+    where: { type: 'TRIPSIT', response_due_at: { gte: since, lte: now }, ...NOT_A_TEAM_TEST },
     select: { response_due_at: true, responded_at: true, team_reminded_at: true },
   });
   const heading = `⏱️ Response times (TripSit sessions, last ${RESPONSE_WINDOW_DAYS} days):`;
@@ -141,7 +143,9 @@ async function getHelperStats(days = RESPONSE_WINDOW_DAYS): Promise<string> {
   const windowDays = Math.min(Math.max(Math.trunc(days), 1), FIRST_RESPONDER_RETENTION_DAYS);
   const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
   const responses = await db.user_tickets.findMany({
-    where: { type: 'TRIPSIT', responded_by: { not: null }, responded_at: { gte: since } },
+    where: {
+      type: 'TRIPSIT', responded_by: { not: null }, responded_at: { gte: since }, ...NOT_A_TEAM_TEST,
+    },
     select: { responded_by: true, responded_at: true, response_due_at: true },
   });
   const heading = `🙋 First responders (TripSit sessions, last ${windowDays} days):`;

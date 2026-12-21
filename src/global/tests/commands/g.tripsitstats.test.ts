@@ -44,7 +44,12 @@ describe('getTripSitStatistics', () => {
     ]);
     const out = await getTripSitStatistics('session');
     expect(dbMock.user_tickets.findMany).toHaveBeenLastCalledWith({
-      where: { type: 'TRIPSIT', response_due_at: { gte: expect.any(Date), lte: expect.any(Date) } },
+      where: {
+        type: 'TRIPSIT',
+        response_due_at: { gte: expect.any(Date), lte: expect.any(Date) },
+        // Team test requests from the website are left out
+        NOT: { webchat_session: { is: { test_by: { not: null } } } },
+      },
       select: { response_due_at: true, responded_at: true, team_reminded_at: true },
     });
     expect(out).toContain('Response times (TripSit sessions, last 30 days):');
@@ -123,7 +128,12 @@ describe('getTripSitStatistics', () => {
       ] as never);
       const out = await getTripSitStatistics('helpers');
       expect(dbMock.user_tickets.findMany).toHaveBeenLastCalledWith({
-        where: { type: 'TRIPSIT', responded_by: { not: null }, responded_at: { gte: expect.any(Date) } },
+        where: {
+          type: 'TRIPSIT',
+          responded_by: { not: null },
+          responded_at: { gte: expect.any(Date) },
+          NOT: { webchat_session: { is: { test_by: { not: null } } } },
+        },
         select: { responded_by: true, responded_at: true, response_due_at: true },
       });
       expect(out.split('\n')).toEqual([
