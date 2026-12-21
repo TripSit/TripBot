@@ -28,3 +28,26 @@ export async function flushPromises(rounds = 5): Promise<void> {
     await new Promise<void>(resolve => { setImmediate(resolve); });
   }
 }
+
+export type ComponentJson = {
+  type?: number;
+  content?: string;
+  accent_color?: number | null;
+  custom_id?: string;
+  components?: ComponentJson[];
+  accessory?: ComponentJson;
+};
+
+// The top-level components of a Components V2 payload, as the JSON Discord receives
+export function componentsOf(payload: { components?: unknown }): ComponentJson[] {
+  return (payload.components as Array<{ toJSON: () => ComponentJson }>).map(component => component.toJSON());
+}
+
+// Every text display in a Components V2 payload, in order, read through containers and sections
+export function componentTexts(payload: { components?: unknown }): string[] {
+  const walk = (component: ComponentJson): string[] => [
+    ...(component.content === undefined ? [] : [component.content]),
+    ...(component.components ?? []).flatMap(walk),
+  ];
+  return componentsOf(payload).flatMap(walk);
+}

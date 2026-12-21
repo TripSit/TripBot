@@ -28,6 +28,7 @@ import { feedbackReportModal } from '../commands/global/d.feedback';
 import { purgeButton } from '../commands/guild/d.purge';
 import { TEAM_ACCEPT_PREFIX, teamAcceptButton } from '../commands/guild/d.team';
 import { mushroomPageEmbed } from '../utils/hrUtils';
+import { H2FLOW_ABOUT_ID, H2flowButton } from '../commands/guild/d.h2flow';
 
 const F = f(__filename);
 
@@ -121,6 +122,7 @@ async function handleMushroomButton(interaction: ButtonInteraction): Promise<boo
 const buttonRoutes: [string, (interaction: ButtonInteraction) => Promise<unknown>][] = [
   ['feedbackReport', feedbackReportModal],
   ['purge', purgeButton],
+  [H2FLOW_ABOUT_ID, H2flowButton],
   [TEAM_ACCEPT_PREFIX, teamAcceptButton],
   ['modHistory', modHistoryButton],
   ['moderate', modModal],

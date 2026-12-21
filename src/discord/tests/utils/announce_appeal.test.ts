@@ -1,10 +1,17 @@
 /* eslint-disable no-restricted-syntax */
 import {
-  DMChannel, DiscordAPIError, RESTJSONErrorCodes, TextChannel,
+  Colors, DMChannel, DiscordAPIError, MessageFlags, RESTJSONErrorCodes, TextChannel,
 } from 'discord.js';
 import { appealAccept, appealReject, appealReminder } from '../../utils/appeal';
 import { dbMock } from '../../../vitest/utils/mockDb';
-import { stubInstance } from '../../../vitest/utils/discordStubs';
+import { componentsOf, componentTexts, stubInstance } from '../../../vitest/utils/discordStubs';
+
+const { randomInt } = vi.hoisted(() => ({ randomInt: vi.fn() }));
+vi.mock('node:crypto', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  randomInt.mockImplementation(actual.randomInt as never);
+  return { ...actual, randomInt };
+});
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalGlobalEnv = (global as unknown as { env: unknown }).env;
@@ -57,8 +64,13 @@ describe('announcements', () => {
     await run(announcements, channel, 1);
     expect(props.sendTyping).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(3000);
-    const [{ embeds }] = props.send.mock.calls[0] as unknown as [{ embeds: Array<{ data: { description: string } }> }];
-    expect(embeds[0].data.description.length).toBeGreaterThan(10);
+    const [payload] = props.send.mock.calls[0] as unknown as [{ components: unknown[]; flags: number }];
+    expect(payload.flags).toBe(MessageFlags.IsComponentsV2);
+    const [container] = componentsOf(payload);
+    expect(container.accent_color).toBe(Colors.Purple);
+    const texts = componentTexts(payload);
+    expect(texts).toHaveLength(1);
+    expect(texts[0].length).toBeGreaterThan(10);
   });
 
   it('sends the big rotating reminders every 500 messages and tracks points from reactions', async () => {
@@ -69,8 +81,15 @@ describe('announcements', () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     await run(announcements, channel, 500);
     await vi.advanceTimersByTimeAsync(0);
-    const bigSends = (props.send.mock.calls as unknown as Array<[{ embeds: Array<{ data: { footer?: unknown } }> }]>).filter(call => call[0].embeds[0].data.footer);
+    // Tips are a single line of text; the big reminders have a banner, heading, message and footer
+    const bigSends = (props.send.mock.calls as unknown as Array<[{ components: unknown[] }]>)
+      .filter(([payload]) => componentTexts(payload).length > 1);
     expect(bigSends.length).toBe(1);
+    const [bigPayload] = bigSends[0];
+    expect(componentsOf(bigPayload)[0].accent_color).toBe(Colors.Orange);
+    const bigTexts = componentTexts(bigPayload);
+    expect(bigTexts).toContain("## It's good to get up and move every hour!");
+    expect(bigTexts).toContain('*Get up, move around and react to get </h2flow:984560964051537972> points!*');
     expect(sent.react).toHaveBeenCalledWith('🕴');
 
     await collectorHandlers.collect({ emoji: { name: '🕴' } }, { id: 'reactor' });
@@ -95,7 +114,8 @@ describe('announcements', () => {
   it('sometimes posts a fun fact instead of a canned tip', async () => {
     const { announcements, freshEnv } = await load();
     vi.useFakeTimers({ toFake: ['setTimeout'] });
-    vi.spyOn(Math, 'random').mockReturnValue(0.9999999);
+    // The last slot is the fun fact
+    randomInt.mockImplementationOnce((max: number) => max - 1);
     const { channel, props } = channelFor(freshEnv as never);
     await run(announcements, channel, 100);
     await vi.advanceTimersByTimeAsync(3000);

@@ -3,13 +3,15 @@ import {
   DiscordAPIError, MessageFlags, RESTJSONErrorCodes, TextChannel,
 } from 'discord.js';
 import { dReminder } from '../../commands/guild/d.reminder';
-import { dH2flow } from '../../commands/guild/d.h2flow';
+import { dH2flow, H2FLOW_ABOUT_ID, H2flowButton } from '../../commands/guild/d.h2flow';
 import { dTripsitStats } from '../../commands/guild/d.tripsitstats';
 import { dBusyness } from '../../commands/guild/d.busyness';
 import { dLeaderboard } from '../../commands/guild/d.bountyleaderboard';
 import { dRss } from '../../commands/guild/d.rss';
 import { lastReply, slashStub } from '../../../vitest/utils/commandStubs';
-import { collectionOf, flushPromises, stubInstance } from '../../../vitest/utils/discordStubs';
+import {
+  collectionOf, componentsOf, componentTexts, flushPromises, stubInstance,
+} from '../../../vitest/utils/discordStubs';
 
 const mocks = vi.hoisted(() => ({
   user: vi.fn(), stats: vi.fn(), bounty: vi.fn(), rssCreate: vi.fn(), rssList: vi.fn(), rssDelete: vi.fn(), parseURL: vi.fn(),
@@ -50,15 +52,54 @@ describe('reminder', () => {
 });
 
 describe('h2flow', () => {
+  const points = (sparkle: number, empathy = 0, move = 0) => mocks.user.mockResolvedValueOnce({
+    sparkle_points: sparkle, empathy_points: empathy, move_points: move,
+  });
+
   it.each([
     [0, 'Non-member =('], [1, 'Copper Club'], [5, 'Bronze Club'], [10, 'Iron Club'], [25, 'Steel Club'], [50, 'Aluminum Club'], [100, 'Tin Club'],
     [200, 'Copper Club'], [300, 'Bronze Club'], [400, 'Silver Club'], [500, 'Gold Club'], [600, 'Platinum Club'], [700, 'Emerald Club'],
     [800, 'Sapphire Club'], [900, 'Ruby Club'], [1000, 'Diamond Club'],
-  ])('%i points -> %s', async (points, club) => {
-    mocks.user.mockResolvedValueOnce({ sparkle_points: points, move_points: 0, empathy_points: 0 });
+  ])('%i points -> %s', async (total, club) => {
+    points(total);
     const stub = slashStub({ options: { ephemeral: true } });
     expect(await dH2flow.execute(stub as never)).toBe(false);
-    expect(embedOf(stub).footer.text).toContain(club);
+    expect(componentTexts(lastReply(stub)).join('\n')).toContain(`**Club Status:** ${club}`);
+  });
+
+  it.each([undefined, true, false])('defaults to a private reply (ephemeral=%s)', async ephemeral => {
+    points(0);
+    const stub = slashStub({ options: { ephemeral } });
+    await dH2flow.execute(stub as never);
+    expect(stub.deferReply).toHaveBeenCalledWith({
+      flags: ephemeral === false ? undefined : MessageFlags.Ephemeral,
+    });
+  });
+
+  it('shows each award and its points in a Components V2 reply with an About button', async () => {
+    points(25, 12, 3);
+    const stub = slashStub();
+    await dH2flow.execute(stub as never);
+    const reply = lastReply(stub);
+    expect(reply.flags).toBe(MessageFlags.IsComponentsV2);
+    const text = componentTexts(reply).join('\n');
+    expect(text).toContain("Alice's H2Flow Progress");
+    expect(text).toContain('**2** 🌊 Aqua Badges 🔰 — 25 sparkle points');
+    expect(text).toContain('**1** 💖 Love Cups 🏆 — 12 empathy points');
+    expect(text).toContain('**0** 🏃 Move Medals 🏅 — 3 active points');
+    expect(text).toContain('**Total Points:** 40');
+    const [container] = componentsOf(reply);
+    expect(container.components?.at(-1)?.accessory?.custom_id).toBe(H2FLOW_ABOUT_ID);
+  });
+
+  it('explains the club privately to whoever presses About', async () => {
+    const reply = vi.fn();
+    await H2flowButton({ reply } as never);
+    const [payload] = reply.mock.calls[0] as [{ flags: unknown; components: unknown[] }];
+    expect(payload.flags).toEqual([MessageFlags.Ephemeral, MessageFlags.IsComponentsV2]);
+    const text = componentTexts(payload).join('\n');
+    expect(text).toContain('What is the H2Flow club?');
+    expect(text).toContain("you'll level up!");
   });
 });
 
