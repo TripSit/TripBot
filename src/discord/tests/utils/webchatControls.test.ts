@@ -39,7 +39,7 @@ vi.mock('../../../api/v2/webchat/webchat.moderation', async importOriginal => ({
   webchatControl: mocks.control,
 }));
 vi.mock('../../../api/v2/webchat/webchat.stream', () => ({ guestPageOpen: mocks.pageOpen }));
-vi.mock('../../utils/tripsitme', () => ({ tripsitterButtons: mocks.buttons, guestModerationButtons: mocks.modButtons }));
+vi.mock('../../utils/tripsitme', async original => ({ ...await original<object>(), tripsitterButtons: mocks.buttons, guestModerationButtons: mocks.modButtons }));
 vi.mock('../../utils/ticketIcons', async original => ({ ...await original<object>(), setTicketChannelName: mocks.rename }));
 const id = '11111111-1111-4111-8111-111111111111';
 const UNAVAILABLE = 'This guest session is unavailable.';
@@ -145,6 +145,11 @@ it('sends scoped backup alerts and tolerates unavailable message destinations', 
   expect(metaSend).toHaveBeenCalledWith(expect.objectContaining({ allowedMentions: { parse: [], roles: ['team', 'helper'] } }));
   channel.isSendable = () => false; await guestHelperButton(setup() as never);
   await guestHelperButton(i as never); expect(i.editReply).toHaveBeenCalledWith('Done.');
+});
+it('calls only Tripsitters for backup on a team member’s test', async () => {
+  dbMock.webchat_sessions.findUnique.mockResolvedValue({ ...session, test_by: '123' } as never);
+  await guestHelperButton(setup('tripsitmeBackup') as never);
+  expect(metaSend).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringMatching(/^<@&team> /), allowedMentions: { parse: [], roles: ['team'] } }));
 });
 it('uses a safe fallback name and rejects unknown actions', async () => {
   dbMock.webchat_sessions.findUnique.mockResolvedValueOnce({ ...session, display_name: null } as never);
