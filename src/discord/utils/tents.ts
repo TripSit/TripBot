@@ -442,6 +442,20 @@ const leaveMessages = [
   'Gone but not forgotten!',
 ];
 
+function scheduleTentHostTransfer(state: VoiceState, channel: VoiceBasedChannel, member: GuildMember): void {
+  // The tent may have been deleted while the announcement was in flight.
+  if (!state.channel) return;
+  hostTimeouts[channel.id] = setTimeout(async () => {
+    try {
+      if (state.channel) {
+        await transferTent(channel, member);
+      }
+    } catch (err) {
+      log.error(F, `Failed to transfer a tent to a new host: ${err}`);
+    }
+  }, 300000); // 5 minutes in milliseconds
+}
+
 export async function logTent(
   Old: VoiceState,
   New: VoiceState,
@@ -470,18 +484,7 @@ export async function logTent(
         Host will transfer <t:${Math.floor(Date.now() / 1000) + 300}:R> if they don't return`);
       await oldChannel.send({ embeds: [embed] });
 
-      // The tent may have been deleted while the announcement was in flight.
-      if (Old.channel) {
-        hostTimeouts[oldChannel.id] = setTimeout(async () => {
-          try {
-            if (Old.channel) {
-              await transferTent(oldChannel, oldMember);
-            }
-          } catch (err) {
-            log.error(F, `Failed to transfer a tent to a new host: ${err}`);
-          }
-        }, 300000); // 5 minutes in milliseconds
-      }
+      scheduleTentHostTransfer(Old, oldChannel, oldMember);
     } else {
       embed = new EmbedBuilder()
         .setColor(Colors.Red)
