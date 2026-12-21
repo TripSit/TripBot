@@ -18,7 +18,8 @@ app.use(express.json());
 app.use('/staff', staff);
 const appealId = '11111111-1111-4111-8111-111111111111';
 const memberFetch = vi.fn();
-const permission = vi.fn();
+const e = env as unknown as Record<string, string>;
+const roles = new Set<string>();
 const guild = { id: 'guild', members: { fetch: memberFetch } };
 let identity = 0;
 
@@ -26,8 +27,13 @@ beforeEach(() => {
   identity += 1;
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sub: 'keycloak-user' }) }));
   vi.mocked(getDiscordIdFromFederatedIdentity).mockResolvedValue(`reviewer-${identity}`);
-  permission.mockReturnValue(true);
-  memberFetch.mockResolvedValue({ id: `reviewer-${identity}`, displayName: 'Reviewer', permissions: { has: permission } });
+  roles.clear();
+  roles.add(e.ROLE_MODERATOR);
+  memberFetch.mockResolvedValue({
+    id: `reviewer-${identity}`,
+    displayName: 'Reviewer',
+    roles: { cache: { has: (id: string) => roles.has(id) } },
+  });
   vi.stubGlobal('discordClient', { guilds: { fetch: vi.fn().mockResolvedValue(guild) } });
   vi.mocked(listStaffAppeals).mockResolvedValue({ appeals: [], hasMore: false });
   vi.mocked(decideStaffAppeal).mockResolvedValue({ success: true });
@@ -42,11 +48,14 @@ it('requires a validated token before any staff data is read', async () => {
   expect(vi.mocked(listStaffAppeals).mock.calls).toHaveLength(0);
 });
 
-it('denies users without linked staff identity or live ban permission', async () => {
+it('denies users without linked staff identity or the live Moderator role', async () => {
   vi.mocked(getDiscordIdFromFederatedIdentity).mockResolvedValueOnce(null);
   await supertest(app).get(staffSession).set(authorization, bearerToken).expect(403);
-  permission.mockReturnValue(false);
-  await supertest(app).get('/staff').set(authorization, bearerToken).expect(403);
+  roles.clear();
+  roles.add(e.ROLE_TEAMTRIPSIT);
+  roles.add(e.ROLE_TRIPSITTER);
+  const result = await supertest(app).get('/staff').set(authorization, bearerToken).expect(403);
+  expect(result.body).toEqual({ error: 'The Moderator role is required to review appeals' });
   expect(vi.mocked(listStaffAppeals).mock.calls).toHaveLength(0);
 });
 
@@ -70,12 +79,12 @@ it('validates queue filters and pagination', async () => {
   await supertest(app).get('/staff?page=-1').set(authorization, bearerToken).expect(400);
 });
 
-it('ignores forged actor IDs and checks permission again on writes', async () => {
+it('ignores forged actor IDs and checks the role again on writes', async () => {
   await supertest(app).post(`/staff/${appealId}`).set(authorization, bearerToken)
     .send({ decision: 'ACCEPTED', responseMessage: ' Welcome back ', decidedByDiscordId: 'forged' })
     .expect(200);
   expect(decideStaffAppeal).toHaveBeenCalledWith(guild, appealId, 'ACCEPTED', 'Welcome back', `reviewer-${identity}`);
-  permission.mockReturnValue(false);
+  roles.delete(e.ROLE_MODERATOR);
   await supertest(app).post(`/staff/${appealId}`).set(authorization, bearerToken)
     .send({ decision: 'DENIED', responseMessage: 'No' })
     .expect(403);
