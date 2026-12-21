@@ -42,6 +42,8 @@ jobs:
           cache: "npm"
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
+      - name: Check Sonar rules on changed files
+        run: npm run sonar:precheck
       - name: Linting
         run: npx eslint .
       - name: Check Sonar rules on changed files
@@ -166,6 +168,37 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
         run: bash .github/scripts/report-sonar-gate.sh
+      - name: List new-code findings from the latest analysis
+        # Supplemental issue and hotspot lists may reflect a newer analysis than this run.
+        # Read-only API calls; the token never reaches the output.
+        if: ${{ !cancelled() && steps.sonar_scan.outcome == 'failure' && steps.sonar_retry.outcome != 'success' }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          key=$(sed -n 's/^sonar.projectKey=//p' sonar-project.properties)
+          api() { curl -fsS -H "Authorization: Bearer $SONAR_TOKEN" "${SONAR_HOST_URL%/}/api/$1"; }
+          # If the scan itself failed (e.g. a plugin download), the server still holds the
+          # previous analysis, so check the scanner output above before reading these.
+          echo "::group::Open issues in new code"
+          api "issues/search?components=$key&inNewCodePeriod=true&resolved=false&ps=100" |
+            jq -r '.issues[] | "\(.component | sub("^[^:]*:"; "")):\(.line // 0)\t\(.rule)\t\(.message)"'
+          echo "::endgroup::"
+          echo "::group::Open issues in changed files (latest analysis)"
+          base=$(git merge-base origin/uat HEAD)
+          changed=$(git diff --name-only "$base" HEAD | jq -R . | jq -s .)
+          api "issues/search?components=$key&resolved=false&ps=500&s=CREATION_DATE&asc=false" |
+            jq -r --argjson changed "$changed" '.issues[] | (.component | sub("^[^:]*:"; "")) as $path |
+              select($changed | index($path)) | "\($path):\(.line // 0)\t\(.rule)\t\(.message)"'
+          echo "::endgroup::"
+          echo "::group::Security hotspots in new code to review"
+          # The scan token may lack permission to browse hotspots (HTTP 403); say so and go on.
+          if hotspots=$(api "hotspots/search?projectKey=$key&inNewCodePeriod=true&status=TO_REVIEW&ps=100"); then
+            jq -r '.hotspots[] | "\(.component | sub("^[^:]*:"; "")):\(.line // 0)\t\(.ruleKey // .securityCategory)\t\(.message)"' <<<"$hotspots"
+          else
+            echo "(the scan token cannot list hotspots; check the dashboard)"
+          fi
+          echo "::endgroup::"
       - name: Fail when the Sonar scan did not pass
         if: ${{ !cancelled() && steps.sonar_scan.outcome == 'failure' && steps.sonar_retry.outcome != 'success' }}
         run: |
