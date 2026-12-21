@@ -18,6 +18,7 @@ import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
 import { embedTemplate } from '../../utils/embedTemplate';
 import { TEAM_ROLES } from '../../utils/roleGroups';
+import { executeTeamRoster, rosterCommands } from '../../utils/teamRosterCommand';
 import { TEAM_DOCUMENTS } from '../../../global/utils/teamDocuments';
 import { acceptTeamDocument, getTeamAcceptance } from '../../../global/commands/g.team';
 
@@ -196,7 +197,7 @@ export async function teamAcceptButton(interaction: ButtonInteraction): Promise<
 export const dTeam: SlashCommand = {
   data: new SlashCommandBuilder()
     .setName('team')
-    .setDescription('TripSit team documents')
+    .setDescription('TripSit team documents and roster')
     .setIntegrationTypes([0])
     .setContexts([0])
     .addSubcommand(subcommand => ephemeralOption(subcommand
@@ -204,16 +205,23 @@ export const dTeam: SlashCommand = {
       .setDescription(COMMANDS.AGREEMENT.description)))
     .addSubcommand(subcommand => ephemeralOption(subcommand
       .setName(COMMANDS.TERMS.subcommand)
-      .setDescription(COMMANDS.TERMS.description))),
+      .setDescription(COMMANDS.TERMS.description)))
+    .addSubcommandGroup(rosterCommands),
   async execute(interaction) {
-    log.info(F, await commandContext(interaction));
+    const roster = interaction.options.getSubcommandGroup(false) === 'roster';
+    if (!roster) log.info(F, await commandContext(interaction));
     const flags = (interaction.options.getBoolean('ephemeral') ?? true) ? MessageFlags.Ephemeral : undefined;
     await interaction.deferReply({ flags });
 
     const refusal = teamRefusal(interaction);
+    if (refusal) {
+      await interaction.editReply(refusal);
+      return false;
+    }
+    if (roster) return executeTeamRoster(interaction);
     const type = DOCUMENT_TYPES.find(key => COMMANDS[key].subcommand === interaction.options.getSubcommand());
-    if (refusal || !type) {
-      await interaction.editReply(refusal ?? 'Unknown /team subcommand.');
+    if (!type) {
+      await interaction.editReply('Unknown /team subcommand.');
       return false;
     }
 
