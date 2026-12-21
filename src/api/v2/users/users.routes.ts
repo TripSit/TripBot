@@ -3,6 +3,7 @@ import RateLimit from 'express-rate-limit';
 import keycloakAuth, { AuthenticatedRequest } from '../../middlewares/keycloakAuth';
 
 import users from './users.queries';
+import team from './team.routes';
 
 const F = f(__filename);
 
@@ -17,6 +18,7 @@ const limiter = RateLimit({
 // apply rate limiter to all requests
 router.use(limiter);
 router.use(keycloakAuth);
+router.use(team);
 
 router.get('/', async (req, res) => {
   res.json({ message: 'Oh, hello there!' });
