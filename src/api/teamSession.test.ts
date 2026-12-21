@@ -18,6 +18,7 @@ vi.mock('express-rate-limit', () => ({
 const authorization = 'Authorization';
 const bearerToken = 'Bearer token';
 const session = '/team/session';
+const displayName = 'Team Member';
 const e = env as unknown as Record<string, string>;
 const app = express();
 app.use('/team', team);
@@ -34,7 +35,7 @@ beforeEach(() => {
   vi.mocked(getDiscordIdFromFederatedIdentity).mockResolvedValue(`member-${identity}`);
   memberFetch.mockResolvedValue({
     id: `member-${identity}`,
-    displayName: 'Team Member',
+    displayName,
     roles: { cache: { has: (id: string) => roles.has(id) } },
   });
   vi.stubGlobal('discordClient', { guilds: { fetch: vi.fn().mockResolvedValue(guild) } });
@@ -52,8 +53,14 @@ it('requires a validated Keycloak token', async () => {
 it('fetches fresh membership and returns a minimal team session', async () => {
   const result = await supertest(app).get(session).set(authorization, bearerToken).expect(200);
   expect(memberFetch).toHaveBeenCalledWith({ user: `member-${identity}`, force: true });
-  expect(result.body).toEqual({ isTeamMember: true, displayName: 'Team Member' });
+  expect(result.body).toEqual({ isTeamMember: true, isModerator: false, displayName });
   expect(result.headers['cache-control']).toBe('private, no-store');
+});
+
+it('reports the Moderator role for the portal\'s moderator section', async () => {
+  roles.add(e.ROLE_MODERATOR);
+  const result = await supertest(app).get(session).set(authorization, bearerToken).expect(200);
+  expect(result.body).toEqual({ isTeamMember: true, isModerator: true, displayName });
 });
 
 it('denies a member without the Team TripSit role, even with other team roles', async () => {
