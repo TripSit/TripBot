@@ -18,6 +18,7 @@ import {
   seerPeek,
   tallyVotes,
   werewolfIdleRoundLimit,
+  werewolfParityMinPlayers,
   werewolfRequiredPlayers,
 } from '../../commands/g.werewolf';
 import { WerewolfGameWithPlayers } from '../../utils/werewolf/types';
@@ -84,6 +85,19 @@ describe('assignRoles', () => {
     const players = Array.from({ length: werewolfRequiredPlayers }, (_, i) => `player-${i}`);
     const assignments = assignRoles(players);
     expect(assignments.some(a => a.role === 'WOLF')).toBe(true);
+  });
+});
+
+describe('assignRoles with a test role', () => {
+  it('turns the only townsperson of a 2-player game into the requested role', () => {
+    const assignments = assignRoles(['a', 'b'], 'SEER');
+    expect(assignments.map(a => a.role).sort()).toEqual(['SEER', 'WOLF']);
+    expect(assignments.find(a => a.role === 'SEER')?.team).toBe('TOWN');
+  });
+
+  it('does not add a second copy when the player count already dealt that role', () => {
+    const assignments = assignRoles(Array.from({ length: 8 }, (_, i) => `p${i}`), 'HUNTER');
+    expect(assignments.filter(a => a.role === 'HUNTER')).toHaveLength(1);
   });
 });
 
@@ -388,7 +402,15 @@ describe('checkWinCondition', () => {
     // Standard Mafia/Werewolf rule: town can never win a fair vote once wolves have parity.
     dbMock.werewolf_players.count.mockResolvedValueOnce(2); // wolves alive
     dbMock.werewolf_players.count.mockResolvedValueOnce(2); // town alive
+    dbMock.werewolf_players.count.mockResolvedValueOnce(werewolfParityMinPlayers); // all players
     expect(await checkWinCondition(gameId)).toBe('WOLVES');
+  });
+
+  it('skips the parity win in a test game too small for production, so 1 wolf vs 1 villager can play', async () => {
+    dbMock.werewolf_players.count.mockResolvedValueOnce(1); // wolves alive
+    dbMock.werewolf_players.count.mockResolvedValueOnce(1); // town alive
+    dbMock.werewolf_players.count.mockResolvedValueOnce(2); // all players
+    expect(await checkWinCondition(gameId)).toBeNull();
   });
 });
 
@@ -405,7 +427,19 @@ describe('gameCreate', () => {
         guild_id: guildId,
         channel_id: channelId,
         wolfden_channel_id: env.CHANNEL_WOLFDEN || null,
+        test_role: null,
       },
+    });
+  });
+
+  it('stores a test role on the new game', async () => {
+    dbMock.werewolf_games.findUnique.mockResolvedValueOnce(null);
+    dbMock.werewolf_games.create.mockResolvedValueOnce({ id: gameId } as never);
+
+    await gameCreate(guildId, channelId, 'HUNTER');
+
+    expect(dbMock.werewolf_games.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ test_role: 'HUNTER' }),
     });
   });
 

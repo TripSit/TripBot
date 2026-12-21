@@ -24,6 +24,9 @@ export function lobbyEmbed(game: WerewolfGameWithPlayers, guild: Guild, required
   const status = players.length >= requiredPlayers
     ? 'You can start the game now!'
     : `You need at least ${requiredPlayers} players to start the game.`;
+  const testLine = game.test_role
+    ? `\n\nTest game: one townsperson will be the ${werewolfRoleDef(game.test_role).label}.`
+    : '';
 
   return new EmbedBuilder()
     .setTitle('Werewolf Lobby')
@@ -34,7 +37,7 @@ export function lobbyEmbed(game: WerewolfGameWithPlayers, guild: Guild, required
       There are currently ${players.length} players in the game${playersList}
 
       ${status}
-    `);
+    ` + testLine);
 }
 
 function roleLine(def: (typeof werewolfRoleRegistry)[number]): string {

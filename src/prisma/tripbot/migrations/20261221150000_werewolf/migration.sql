@@ -21,6 +21,7 @@ CREATE TABLE "werewolf_games" (
     "day" INTEGER NOT NULL DEFAULT 0,
     "message_id" TEXT,
     "wolf_message_id" TEXT,
+    "test_role" "werewolf_role",
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL,
 

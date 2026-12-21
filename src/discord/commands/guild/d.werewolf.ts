@@ -13,6 +13,7 @@ import {
   gameGet,
   gameGetById,
   gameSetMessageId,
+  gameSetTestRole,
   gameStart,
   getNightActionTarget,
   playerJoin,
@@ -21,7 +22,10 @@ import {
   resolveHunterRevenge,
   seerPeek,
   werewolfRequiredPlayers,
+  WerewolfTestRole,
+  werewolfTestRoles,
 } from '../../../global/commands/g.werewolf';
+import { werewolfRoleDef } from '../../../global/utils/werewolf/roles';
 import { WerewolfGameWithPlayers } from '../../../global/utils/werewolf/types';
 import {
   advanceToEnd,
@@ -442,11 +446,30 @@ export async function werewolfSelect(interaction: StringSelectMenuInteraction): 
 
 // No `ephemeral` option: the lobby has to be public for anyone to see it and press Join, and the game
 // later edits that message by id from the channel, which an ephemeral reply can't support.
+const isTestEnvironment = env.NODE_ENV !== 'production';
+
+const werewolfData = new SlashCommandBuilder()
+  .setName('werewolf')
+  .setDescription('Werewolf game!')
+  .setContexts(InteractionContextType.Guild);
+
+// Testing aid, never registered in production: a 2-player test game has one townsperson, who would
+// otherwise always be a Villager, so this lets a tester try the Seer, Doctor and Hunter.
+if (isTestEnvironment) {
+  werewolfData.addStringOption(option => option
+    .setName('test_role')
+    .setDescription('Testing only: give the town this special role, even in a tiny game')
+    .addChoices(werewolfTestRoles.map(role => ({ name: werewolfRoleDef(role).label, value: role }))));
+}
+
+function testRoleOption(interaction: Parameters<SlashCommand['execute']>[0]): WerewolfTestRole | null {
+  if (!isTestEnvironment) return null;
+  const value = interaction.options.getString('test_role');
+  return werewolfTestRoles.find(role => role === value) ?? null;
+}
+
 export const werewolf: SlashCommand = {
-  data: new SlashCommandBuilder()
-    .setName('werewolf')
-    .setDescription('Werewolf game!')
-    .setContexts(InteractionContextType.Guild),
+  data: werewolfData,
   async execute(interaction) {
     log.info(F, await commandContext(interaction));
     if (!interaction.guild || !interaction.channel) {
@@ -474,9 +497,14 @@ export const werewolf: SlashCommand = {
 
     await interaction.deferReply();
 
+    const testRole = testRoleOption(interaction);
     let game = await gameGet(interaction.guild.id);
+    if (game?.phase === 'LOBBY' && isTestEnvironment) {
+      await gameSetTestRole(game.id, testRole);
+      game = await gameGet(interaction.guild.id);
+    }
     if (!game) {
-      const created = await gameCreate(interaction.guild.id, interaction.channel.id);
+      const created = await gameCreate(interaction.guild.id, interaction.channel.id, testRole);
       if (!created) {
         await interaction.editReply({ content: 'A game is already in progress in this server!' });
         return false;

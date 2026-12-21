@@ -51,6 +51,7 @@ function game(phase: werewolf_phase, players: werewolf_players[], day = 1): Were
     day,
     message_id: 'game-message',
     wolf_message_id: null,
+    test_role: null,
     created_at: new Date('2026-12-21'),
     updated_at: new Date('2026-12-21'),
     werewolf_players: players,
@@ -123,6 +124,17 @@ describe('/werewolf definition', () => {
   it('is guild-only', () => {
     expect(werewolf.data.toJSON().contexts).toEqual([0]);
   });
+
+  it('offers the test_role option outside production', () => {
+    const option = werewolf.data.toJSON().options?.find(o => o.name === 'test_role') as { choices?: Array<{ value: string }> };
+    expect(option.choices?.map(choice => choice.value)).toEqual(['SEER', 'DOCTOR', 'HUNTER']);
+  });
+  it('never offers test_role in production', async () => {
+    vi.resetModules();
+    vi.stubGlobal('env', { ...env, NODE_ENV: 'production' });
+    const prod = await import('../../commands/guild/d.werewolf');
+    expect(prod.werewolf.data.toJSON().options ?? []).toEqual([]);
+  });
 });
 
 describe('/werewolf', () => {
@@ -147,6 +159,21 @@ describe('/werewolf', () => {
 
     expect(await result).toBe(false);
     expect(lastReply({ editReply: stub.reply })).toMatchObject({ content: "Werewolf isn't set up on this server yet." });
+  });
+
+  it('passes the chosen test role to a new lobby and shows it there', async () => {
+    dbMock.werewolf_games.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ ...game('LOBBY', []), test_role: 'DOCTOR' } as never);
+    dbMock.werewolf_games.create.mockResolvedValueOnce(game('LOBBY', []) as never);
+    const stub = slashStub({
+      guild, channel: { id: TOWN }, options: { test_role: 'DOCTOR' }, extra: { channelId: TOWN, fetchReply: vi.fn(async () => ({ id: 'lobby' })) },
+    });
+
+    expect(await werewolf.execute(stub as never)).toBe(true);
+    expect(dbMock.werewolf_games.create).toHaveBeenCalledWith({ data: expect.objectContaining({ test_role: 'DOCTOR' }) });
+    expect(replyOf(stub.editReply).embeds?.[0].data.description).toContain('one townsperson will be the Doctor');
   });
 
   it('opens a public lobby in the game channel and remembers its message', async () => {
@@ -364,13 +391,13 @@ describe('phases', () => {
   });
 
   it('ends the game at dawn when the night kill decides it', async () => {
-    const state = game('NIGHT', [wolf('w1'), player('v1'), player('v2')]);
+    const state = game('NIGHT', [wolf('w1'), player('v1'), player('v2'), player('v3', { is_alive: false })]);
     useGame(state);
     vi.mocked(dbMock.werewolf_votes.groupBy).mockResolvedValueOnce([{ target_id: 'v1', _count: { target_id: 1 } }] as never);
     dbMock.werewolf_night_actions.findFirst.mockResolvedValueOnce(null);
     dbMock.werewolf_players.updateMany.mockResolvedValueOnce({ count: 1 });
     dbMock.werewolf_diary_entries.findMany.mockResolvedValueOnce([]);
-    dbMock.werewolf_players.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
+    dbMock.werewolf_players.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1).mockResolvedValueOnce(4);
 
     await werewolfAdvancePhase(state, guild as never);
 
@@ -385,12 +412,36 @@ describe('phases', () => {
     dbMock.werewolf_night_actions.findFirst.mockResolvedValueOnce(null);
     dbMock.werewolf_players.updateMany.mockResolvedValueOnce({ count: 1 });
     dbMock.werewolf_diary_entries.findMany.mockResolvedValueOnce([]);
-    dbMock.werewolf_players.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
+    dbMock.werewolf_players.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1).mockResolvedValueOnce(4);
 
     await werewolfAdvancePhase(state, guild as never);
 
     expect(dbMock.werewolf_games.delete).not.toHaveBeenCalled();
     expect(rowIds(replyOf(town.send)).flat()).toEqual(['werewolfRevenge~h1~w1', 'werewolfRevenge~h1~v2']);
+  });
+
+  it('lets a 2-player test game go on past a parity it starts at, and ends it when the town is wiped out', async () => {
+    const survives = game('NIGHT', [wolf('w1'), player('v1')]);
+    useGame(survives);
+    vi.mocked(dbMock.werewolf_votes.groupBy).mockResolvedValueOnce([] as never);
+    dbMock.werewolf_players.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1).mockResolvedValueOnce(2);
+
+    await werewolfAdvancePhase(survives, guild as never);
+
+    expect(dbMock.werewolf_games.delete).not.toHaveBeenCalled();
+    expect(replyOf(town.gameMessage.edit).embeds?.[0].data.title).toBe('Morning');
+
+    const killed = game('NIGHT', [wolf('w1'), player('v1', { is_alive: false })]);
+    useGame(killed);
+    vi.mocked(dbMock.werewolf_votes.groupBy).mockResolvedValueOnce([{ target_id: 'v1', _count: { target_id: 1 } }] as never);
+    dbMock.werewolf_night_actions.findFirst.mockResolvedValueOnce(null);
+    dbMock.werewolf_players.updateMany.mockResolvedValueOnce({ count: 1 });
+    dbMock.werewolf_diary_entries.findMany.mockResolvedValueOnce([]);
+    dbMock.werewolf_players.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0).mockResolvedValueOnce(2);
+
+    await werewolfAdvancePhase(killed, guild as never);
+
+    expect(replyOf(town.gameMessage.edit).embeds?.[0].data.description).toContain('The wolves win!');
   });
 
   it('puts every hang button and the Role button in a full afternoon', async () => {

@@ -13,7 +13,16 @@ const F = f(__filename);
 export { Prisma };
 
 export const werewolfRequiredPlayers = werewolfRoleDef('WOLF').minPlayers;
-export const werewolfPhaseLengthSeconds = env.NODE_ENV === 'production' ? 5 * 60 : 10;
+// Outside production a phase is long enough for one tester to switch between two accounts.
+export const werewolfPhaseLengthSeconds = env.NODE_ENV === 'production' ? 5 * 60 : 60;
+
+// The fewest players production allows. Below this (test games only), wolves must wipe out the town
+// to win, since a 1-wolf, 1-villager game is already at parity before anyone acts.
+export const werewolfParityMinPlayers = 4;
+
+// Special roles a test game (outside production) can force onto one townsperson.
+export const werewolfTestRoles = ['SEER', 'DOCTOR', 'HUNTER'] as const satisfies readonly werewolf_role[];
+export type WerewolfTestRole = (typeof werewolfTestRoles)[number];
 
 export async function gameGet(guildId: string): Promise<WerewolfGameWithPlayers | null> {
   return db.werewolf_games.findUnique({
@@ -33,7 +42,11 @@ export async function gameGetById(gameId: string): Promise<WerewolfGameWithPlaye
 // The guild_id unique constraint is the real enforcement (two concurrent calls can both pass the
 // existence check below); the constraint violation is caught here and treated the same as finding
 // an existing game, so callers never see a raw DB error for this case.
-export async function gameCreate(guildId: string, channelId: string): Promise<werewolf_games | null> {
+export async function gameCreate(
+  guildId: string,
+  channelId: string,
+  testRole: WerewolfTestRole | null = null,
+): Promise<werewolf_games | null> {
   const existing = await gameGet(guildId);
   if (existing) return null;
 
@@ -43,6 +56,7 @@ export async function gameCreate(guildId: string, channelId: string): Promise<we
         guild_id: guildId,
         channel_id: channelId,
         wolfden_channel_id: env.CHANNEL_WOLFDEN || null,
+        test_role: testRole,
       },
     });
   } catch (err) {
@@ -69,7 +83,10 @@ export async function playerLeave(gameId: string, discordId: string): Promise<we
  * Assigns roles for a game. Extensible by design: adding a future role is a single entry in
  * werewolfRoleRegistry (src/global/utils/werewolf/roles.ts) - this function never needs to change.
  */
-export function assignRoles(playerIds: string[]): { discord_id: string; role: werewolf_role; team: werewolf_team }[] {
+export function assignRoles(
+  playerIds: string[],
+  testRole: werewolf_role | null = null,
+): { discord_id: string; role: werewolf_role; team: werewolf_team }[] {
   const shuffled = [...playerIds];
   for (let i = shuffled.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -94,6 +111,12 @@ export function assignRoles(playerIds: string[]): { discord_id: string; role: we
     discord_id: discordId, role: villagerDef.role, team: villagerDef.team,
   }));
 
+  // A test game forces one Villager into the requested role, if the player count didn't deal it already.
+  const forced = testRole && !assignments.some(a => a.role === testRole)
+    ? assignments.find(a => a.role === 'VILLAGER')
+    : undefined;
+  if (forced && testRole) Object.assign(forced, { role: testRole, team: werewolfRoleDef(testRole).team });
+
   return assignments;
 }
 
@@ -111,7 +134,7 @@ export async function gameStart(gameId: string): Promise<werewolf_players[] | nu
   if (claimed.count === 0) return null;
 
   const game = await gameGetById(gameId);
-  const assignments = assignRoles(game.werewolf_players.map(p => p.discord_id));
+  const assignments = assignRoles(game.werewolf_players.map(p => p.discord_id), game.test_role);
 
   await Promise.all(assignments.map(a => db.werewolf_players.update({
     where: { game_id_discord_id: { game_id: gameId, discord_id: a.discord_id } },
@@ -331,13 +354,15 @@ export async function resolveHunterRevenge(
 // reach parity with the town (not just when town hits zero) - from that point town can never win a
 // fair vote even with perfect play, so standard Mafia/Werewolf rules treat it as already decided.
 export async function checkWinCondition(gameId: string): Promise<werewolf_team | null> {
-  const [wolvesAlive, townAlive] = await Promise.all([
+  const [wolvesAlive, townAlive, players] = await Promise.all([
     db.werewolf_players.count({ where: { game_id: gameId, team: 'WOLVES', is_alive: true } }),
     db.werewolf_players.count({ where: { game_id: gameId, team: 'TOWN', is_alive: true } }),
+    db.werewolf_players.count({ where: { game_id: gameId } }),
   ]);
 
   if (wolvesAlive === 0) return 'TOWN';
-  if (wolvesAlive >= townAlive) return 'WOLVES';
+  if (townAlive === 0) return 'WOLVES';
+  if (players >= werewolfParityMinPlayers && wolvesAlive >= townAlive) return 'WOLVES';
   return null;
 }
 
@@ -387,6 +412,11 @@ export async function gameAdvancePhase(
       ...(incrementDay ? { day: { increment: 1 } } : {}),
     },
   });
+}
+
+// Re-running /werewolf on an open lobby can change (or clear) its test role before the game starts.
+export async function gameSetTestRole(gameId: string, testRole: WerewolfTestRole | null): Promise<void> {
+  await db.werewolf_games.updateMany({ where: { id: gameId, phase: 'LOBBY' }, data: { test_role: testRole } });
 }
 
 export async function gameSetMessageId(gameId: string, messageId: string): Promise<void> {

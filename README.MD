@@ -39,6 +39,7 @@ See [team roster setup](docs/team-roster.md) for the role order and channel requ
 
 `/werewolf` runs a game of Werewolf in the channel set by `CHANNEL_WOLFGAME`, with the wolves talking in `CHANNEL_WOLFDEN`.
 Players' roles, votes and diary entries are stored only until the game ends; a dead player's diary is shown in the game channel.
+Outside production a game can start with 2 players, phases last a minute, and `/werewolf test_role:` gives the lone townsperson the Seer, Doctor or Hunter role so two accounts can test every role.
 
 Fully Typescript
 Postgres Relational Database

@@ -773,6 +773,8 @@ model werewolf_games {
   day                Int            @default(0)
   message_id         String?
   wolf_message_id    String?
+  /// Outside production only: a special role forced onto one townsperson, so small test games can try it.
+  test_role          werewolf_role?
   created_at         DateTime       @default(now()) @db.Timestamptz(6)
   updated_at         DateTime       @updatedAt @db.Timestamptz(6)
 
