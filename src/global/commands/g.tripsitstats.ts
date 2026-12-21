@@ -160,7 +160,7 @@ async function getHelperStats(days = RESPONSE_WINDOW_DAYS): Promise<string> {
   });
 
   const responders = [...byResponder.values()]
-    .map(entry => ({ ...entry, times: entry.times.sort((a, b) => a - b) }))
+    .map(entry => ({ ...entry, times: [...entry.times].sort((a, b) => a - b) }))
     .sort((a, b) => b.times.length - a.times.length || median(a.times) - median(b.times));
   const users = await db.users.findMany({
     where: { id: { in: responders.map(entry => entry.responderId) } },
@@ -198,7 +198,7 @@ async function getTripSitStatistics(feature: string, command?: string | null, da
         return await getCommandStats(command, days);
 
       case 'helpers':
-        return await getHelperStats(days || undefined);
+        return await getHelperStats(days);
 
       default:
         throw new Error(`Feature not recognized: ${feature}`);

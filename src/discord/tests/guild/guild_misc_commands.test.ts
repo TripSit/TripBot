@@ -147,7 +147,7 @@ describe('tripsitstats', () => {
     // Uncached members arrive as a list of role IDs
     const coordinator = slashStub({ subcommand: 'helpers', member: member([String(e.ROLE_TEAMCOORDINATOR)]) });
     expect(await dTripsitStats.execute(coordinator as never)).toBe(true);
-    expect(mocks.stats).toHaveBeenLastCalledWith('helpers', null, 0);
+    expect(mocks.stats).toHaveBeenLastCalledWith('helpers', null, undefined);
   });
 });
 

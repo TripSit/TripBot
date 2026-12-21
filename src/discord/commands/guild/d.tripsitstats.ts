@@ -69,7 +69,7 @@ export const dTripsitStats: SlashCommand = {
         await interaction.editReply({ content: 'Only leads and moderators can see per-helper stats.' });
         return false;
       }
-      stats = await getTripSitStatistics(subcommand, null, interaction.options.getInteger('days') ?? 0);
+      stats = await getTripSitStatistics(subcommand, null, interaction.options.getInteger('days') ?? undefined);
     } else if (subcommand === 'command') {
       const command = interaction.options.getString('target_command');
       const days = interaction.options.getInteger('days') ?? 0;
