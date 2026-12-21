@@ -58,7 +58,7 @@ async function unWatchUser(interaction: ChatInputCommandInteraction): Promise<bo
     await interaction.editReply({ content: 'Done! You won\'t be notified the next time this user is active.' });
     return true;
   }
-  // eslint-disable-next-line max-len
+  // eslint-disable-next-line @stylistic/max-len
   await interaction.editReply({ content: 'Whoops, it seems like you don\'t have any watch requests on this user to cancel!' });
   return false;
 }
@@ -89,7 +89,7 @@ async function watchUser(interaction: ChatInputCommandInteraction, guild: Guild)
       });
     }
   } else {
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     await interaction.editReply({ content: 'Whoops, it seems like you\'re already watching this user! If you\'d like, you can cancel this or cancel and switch modes, by using /watch cancel.' });
   }
 
@@ -208,7 +208,7 @@ async function freezeLevel(interaction: ChatInputCommandInteraction, guild: Guil
     await setLevelFreeze(targetUser.id, level);
   } catch (error) {
     if (error instanceof RangeError) {
-      // eslint-disable-next-line max-len
+      // eslint-disable-next-line @stylistic/max-len
       await interaction.editReply({ content: `The level must be a whole number between ${MIN_EXPERIENCE_LEVEL} and ${MAX_EXPERIENCE_LEVEL}.` });
       return false;
     }
@@ -219,13 +219,13 @@ async function freezeLevel(interaction: ChatInputCommandInteraction, guild: Guil
 
   const nice = level === NICE_LEVEL;
   const niceBit = level === NICE_LEVEL ? ' Nice. 😏' : '';
-  // eslint-disable-next-line max-len
+  // eslint-disable-next-line @stylistic/max-len
   await interaction.editReply({ content: `Done! **${targetUser.username}**'s displayed level is now frozen at ${level}.${niceBit}` });
 
   const modName = (interaction.member as GuildMember).displayName;
   const channelBotlog = await guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
   if (channelBotlog) {
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     const botlogMsg = `${modName} froze ${targetUser.username} (${targetUser.id}) at displayed level ${level}`;
     await channelBotlog.send(nice ? `${botlogMsg}. Nice. 😎` : botlogMsg);
   }
@@ -236,7 +236,7 @@ async function unfreezeLevel(interaction: ChatInputCommandInteraction, guild: Gu
   const targetUser = interaction.options.getUser('target', true);
 
   if (!await removeLevelFreeze(targetUser.id)) {
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     await interaction.editReply({ content: `**${targetUser.username}** doesn't have their displayed level frozen.` });
     return false;
   }

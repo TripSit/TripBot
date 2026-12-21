@@ -112,11 +112,11 @@ type HelpResource = {
 };
 
 const template = // eslint-disable-line
-{
-  name: '',
-  country: '',
-  website: '',
-  phone: '',
-  text: '',
-  webchat: '',
-};
+  {
+    name: '',
+    country: '',
+    website: '',
+    phone: '',
+    text: '',
+    webchat: '',
+  };

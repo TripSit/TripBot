@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 /* eslint-disable no-unused-vars */
 
 import { stripIndents } from 'common-tags';
@@ -552,9 +552,9 @@ export async function buttonReactionRole(
     IM,
     IC,
   } = JSON.parse(`{${interaction.customId}}`) as {
-    RID:string,
-    IM?:boolean | string | null,
-    IC?:string | null,
+    RID: string,
+    IM?: boolean | string | null,
+    IC?: string | null,
   };
   if (!interaction.guild) return;
   if (!interaction.member) return;
@@ -1249,7 +1249,7 @@ export async function createNotificationMessage(
   const embed = embedTemplate()
     .setAuthor({ name: 'Notifications' })
     .setDescription(stripIndents`Click the button${isHome ? 's' : ''} below to pick your notification role${isHome ? 's' : ''}!`)
-    .setFooter({ text: 'Having one of these roles means you will receive a @ ping notification for the respective topic.' }) // eslint-disable-line max-len
+    .setFooter({ text: 'Having one of these roles means you will receive a @ ping notification for the respective topic.' }) // eslint-disable-line @stylistic/max-len
     .setColor(interaction.options.getString('embed_color') ? `#${interaction.options.getString('embed_color')}` : Colors.Red);
 
   const row1 = new ActionRowBuilder<ButtonBuilder>()

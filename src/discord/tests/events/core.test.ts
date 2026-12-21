@@ -60,6 +60,7 @@ vi.mock('../../utils/chatBridge', () => ({ relayDiscordMessage: mocks.relayDisco
 vi.mock('../../commands/guild/d.counting', () => ({ countMessage: mocks.countMessage }));
 vi.mock('../../utils/youAre', () => ({ youAre: mocks.youAre }));
 vi.mock('../../utils/karma', () => ({ karma: mocks.karma }));
+// eslint-disable-next-line sonarjs/no-duplicate-string -- vi.mock is hoisted, so its module path has to be a literal
 vi.mock('../../utils/imagesOnly', async importOriginal => ({ ...(await importOriginal<object>()), imagesOnly: mocks.imagesOnly }));
 vi.mock('../../utils/helperActivityUpdate', () => ({ helperActivityUpdate: mocks.helperActivity }));
 vi.mock('../../utils/tripsitResponseReminder', async importOriginal => ({
@@ -86,6 +87,7 @@ vi.mock('../../commands/guild/d.rpg', () => ({ rpgHome: mocks.rpgHome, rpgMarket
 vi.mock('../../utils/application', () => ({ applicationStart: mocks.applicationStart, applicationReject: mocks.applicationReject }));
 vi.mock('../../commands/guild/d.purge', () => ({ purgeMenu: mocks.purgeMenu }));
 vi.mock('../../utils/context', () => ({ default: mocks.context }));
+// eslint-disable-next-line sonarjs/no-duplicate-string -- vi.mock is hoisted, so its module path has to be a literal
 vi.mock('../../utils/populateBotBans', async importOriginal => ({ ...(await importOriginal<object>()), populateBans: mocks.populate }));
 vi.mock('timers/promises', () => ({ setTimeout: vi.fn(async () => undefined) }));
 
@@ -96,6 +98,21 @@ const setClient = (extra: Record<string, unknown> = {}) => {
     ...extra,
   };
 };
+
+it('logs a failed roster refresh during startup and continues to permission checks', async () => {
+  const error = vi.spyOn(log, 'error');
+  const guild = { id: e.DISCORD_GUILD_ID };
+  setClient({ guilds: { fetch: vi.fn(async () => guild) } });
+  vi.stubGlobal('db', { team_rosters: { findUnique: async () => { throw new Error('offline'); } } });
+  mocks.checkGuild.mockRejectedValueOnce(new Error('stop startup test'));
+  try {
+    await expect(ready.execute({} as never)).rejects.toThrow('stop startup test');
+    expect(error).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('roster startup refresh failed'));
+  } finally {
+    error.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
 
 beforeEach(() => {
   setClient();

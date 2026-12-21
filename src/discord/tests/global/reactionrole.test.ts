@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string, no-restricted-syntax, no-promise-executor-return, no-await-in-loop */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string, no-restricted-syntax, no-promise-executor-return, no-await-in-loop */
 import { ChannelType } from 'discord.js';
 import {
   buttonReactionRole, createColorMessage, createMindsetMessage, createNotificationMessage, createPremiumColorMessage, createPronounMessage,

@@ -32,7 +32,7 @@ export const dGuides: SlashCommand = {
 
     const embed = embedTemplate()
       .setTitle('Wiki Guides')
-      .setDescription(`These are the guides currently available on our [Wiki](https://wiki.tripsit.me)\n\n${message}\nYou're welcome to contribute. :heart:`); // eslint-disable-line max-len
+      .setDescription(`These are the guides currently available on our [Wiki](https://wiki.tripsit.me)\n\n${message}\nYou're welcome to contribute. :heart:`); // eslint-disable-line @stylistic/max-len
 
     await interaction.editReply({ embeds: [embed] });
 

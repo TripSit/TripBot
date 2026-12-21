@@ -108,7 +108,7 @@ export default async function watcher(
   log.debug(F, `lastMessageDate: ${lastMessageDate}`);
 
   if (!lastMessageDate) {
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     log.debug(F, `error - No lastMessageDate found for ${accountName}`);
   }
 

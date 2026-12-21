@@ -1,7 +1,8 @@
 /* eslint-disable no-param-reassign */
-/* eslint-disable no-promise-executor-return, sonarjs/no-unused-collection, max-len, sonarjs/no-duplicate-string, no-restricted-syntax, no-await-in-loop */
+/* eslint-disable no-promise-executor-return, sonarjs/no-unused-collection, @stylistic/max-len, sonarjs/no-duplicate-string, no-restricted-syntax, no-await-in-loop */
 import { ChannelType, TextChannel } from 'discord.js';
 import { helperButton, setup } from '../../commands/global/d.setup';
+import { tripsitIssueTypes } from '../../utils/techHelp';
 import { slashStub, resolvingModal, pendingModal } from '../../../vitest/utils/commandStubs';
 import { flushPromises, stubInstance } from '../../../vitest/utils/discordStubs';
 
@@ -131,6 +132,42 @@ describe('setup command', () => {
       await setup.execute(other as never);
       await flushPromises();
       expect(foreign.deferReply).not.toHaveBeenCalled();
+    });
+
+    it('adds the TripSit issue buttons only in the TripSit guild', async () => {
+      const postPanel = async (guildId: string) => {
+        const channel = textChannel();
+        const submit = {
+          customId: 'helpdeskModal~int1', guild: {}, channel, deferReply: vi.fn(), editReply: vi.fn(), fields: { getTextInputValue: vi.fn(() => 'v') },
+        };
+        db.discord_guilds.update = vi.fn().mockResolvedValue({ channel_tripsit: null }) as never;
+        const stub = slashStub({
+          subcommand: 'techhelp', channel, guild: { id: guildId, name: 'Guild' }, options: { roletechreviewer: { id: 'rev' } },
+        });
+        stub.awaitModalSubmit.mockImplementationOnce(resolvingModal(submit));
+        await setup.execute(stub as never);
+        await flushPromises();
+        return { intro: JSON.stringify(stub.showModal.mock.calls[0][0]), panel: JSON.stringify(vi.mocked(channel.send).mock.calls[0][0]) };
+      };
+      const previous = e.DISCORD_GUILD_ID;
+      e.DISCORD_GUILD_ID = 'tripsit';
+      try {
+        const tripsit = await postPanel('tripsit');
+        Object.entries(tripsitIssueTypes).forEach(([issue, { name }]) => {
+          expect(tripsit.panel).toContain(`techHelpClick~${issue}`);
+          expect(tripsit.intro).toContain(`• **${name}**: `);
+        });
+        expect(tripsit.panel.indexOf('techHelpClick~security')).toBeLessThan(tripsit.panel.indexOf('techHelpClick~other'));
+        expect(tripsit.intro).toContain('go straight to the team that handles them');
+        const other = await postPanel('elsewhere');
+        expect(other.panel).toContain('techHelpClick~discord');
+        expect(other.panel).toContain('techHelpClick~other');
+        expect(other.panel).not.toContain('techHelpClick~tripbot');
+        expect(other.intro).toContain('**I have something else!** button');
+        expect(other.intro).not.toContain('go straight to the team that handles them');
+      } finally {
+        e.DISCORD_GUILD_ID = previous;
+      }
     });
   });
 

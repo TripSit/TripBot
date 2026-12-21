@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 // Separate file: modHistory needs this and modUtils imports modHistory.
 // Only the account's own age and avatar are used: bans and memberships in other guilds are deliberately not checked.
 export default tripSitTrustScore;
@@ -27,9 +27,9 @@ function scoreAccountAge(accountAgeMs: number): ScoreResult {
 export async function tripSitTrustScore(
   targetId: string,
 ): Promise<{
-    trustScore: number;
-    tsReasoning: string;
-  }> {
+  trustScore: number;
+  tsReasoning: string;
+}> {
   const targetPromise = discordClient.users.fetch(targetId);
 
   const target = await targetPromise; // Await here since target is needed for the calculations below

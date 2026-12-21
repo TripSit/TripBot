@@ -41,7 +41,7 @@ locally first:
 npm ci
 
 # Lint (repo-wide lint may surface unrelated pre-existing failures; prefer linting just your changed files)
-npx eslint --ext .ts,.js path/to/file.ts
+npx eslint path/to/file.ts
 
 # Generate Prisma clients, then type-check
 npx prisma generate --schema ./src/prisma/tripbot/schema.prisma

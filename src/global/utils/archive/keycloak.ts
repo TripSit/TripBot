@@ -150,7 +150,7 @@ export async function setUserAttribute(
  *
  * @returns {UserAttribute}
  */
-// eslint-disable-next-line max-len
+// eslint-disable-next-line @stylistic/max-len
 export async function getUserAttribute(identifier:string, attributeName:string): Promise<{ name: string, value: string } | false> {
   await ensureAuthentication();
   const user = await findUser(identifier);

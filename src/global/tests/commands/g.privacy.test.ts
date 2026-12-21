@@ -22,6 +22,7 @@ beforeEach(() => {
   dbMock.user_tickets.findMany.mockResolvedValue([]);
   dbMock.appeals.findMany.mockResolvedValue([]);
   dbMock.best_of.findMany.mockResolvedValue([]);
+  dbMock.team_document_acceptances.count.mockResolvedValue(0);
   dbMock.$transaction.mockImplementation(async callback => {
     if (typeof callback !== 'function') throw new Error('Expected an interactive transaction');
     return callback(dbMock);
@@ -76,6 +77,14 @@ describe('privacy get', () => {
     expect(out).toContain('1 support ticket lifecycle records and any remaining Discord threads');
     expect(out).toContain('1 moderation appeal records');
     expect(out).toContain('1 saved messages in the Best Of archive');
+  });
+
+  it('reports team document acceptances', async () => {
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.team_document_acceptances.count.mockResolvedValueOnce(3);
+    expect(await privacy('get', '1'))
+      .toContain('You have 3 team document acceptance records from /team agreement and /team terms.');
+    expect(dbMock.team_document_acceptances.deleteMany).not.toHaveBeenCalled();
   });
 });
 
@@ -206,6 +215,17 @@ describe('privacy delete', () => {
     seed({ id: 'u', discord_id: null });
     await privacy('delete', 'x');
     expect(dbMock.best_of.deleteMany).not.toHaveBeenCalled();
+    expect(dbMock.team_document_acceptances.count).not.toHaveBeenCalled();
+    expect(dbMock.team_document_acceptances.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('deletes team document acceptances and reports how many', async () => {
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.team_document_acceptances.count.mockResolvedValueOnce(2);
+    const out = await privacy('delete', '1');
+    expect(dbMock.team_document_acceptances.count).toHaveBeenCalledWith({ where: { discord_id: '1' } });
+    expect(dbMock.team_document_acceptances.deleteMany).toHaveBeenCalledWith({ where: { discord_id: '1' } });
+    expect(out).toContain('I deleted 2 team document acceptance records.');
   });
 
   it('omits record summaries when there were none', async () => {

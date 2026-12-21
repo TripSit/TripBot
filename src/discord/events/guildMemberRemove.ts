@@ -8,6 +8,7 @@ import {
 import { errorEmbed } from '../utils/embedTemplate';
 import orDefault from '../../global/utils/orDefault';
 import { getOrCreateGuild } from '../../global/utils/dbRecords';
+import { hasRosterRole, scheduleRoster } from '../utils/teamRoster';
 
 const F = f(__filename);
 
@@ -41,6 +42,9 @@ export const guildMemberRemove: GuildMemberRemoveEvent = {
   async execute(member) {
     // Only run on Tripsit, we don't want to snoop on other guilds ( ͡~ ͜ʖ ͡°)
     if (member.guild.id !== env.DISCORD_GUILD_ID) return;
+    if (member.partial || !member.roles || hasRosterRole(member.guild.id, member.roles.cache.map(role => role.id))) {
+      scheduleRoster(member.guild);
+    }
     log.info(F, `${member} left guild: ${member.guild.name} (id: ${member.guild.id})`);
 
     const targetData = await db.users.upsert({
@@ -65,7 +69,7 @@ export const guildMemberRemove: GuildMemberRemoveEvent = {
 
     if (joinedTimestamp) {
       const duration = describeDuration(Math.abs(Date.now() - joinedTimestamp));
-      // eslint-disable-next-line max-len
+      // eslint-disable-next-line @stylistic/max-len
       embed.setDescription(`${member} (${orDefault(member.displayName, member.user?.tag)}) has left the guild after ${duration}`);
     } else {
       embed.setDescription(`${member} (${orDefault(member.displayName, member.user?.tag)}) has left the guild`);

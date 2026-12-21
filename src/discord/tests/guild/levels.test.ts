@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import { dLevels } from '../../commands/guild/d.levels';
 import { slashStub } from '../../../vitest/utils/commandStubs';
 

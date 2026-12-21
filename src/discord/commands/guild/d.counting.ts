@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import {
   SlashCommandBuilder,
   ChatInputCommandInteraction,
@@ -217,14 +217,14 @@ export async function countingScores(
   log.debug(F, `Data: ${JSON.stringify(countingData, null, 2)}`);
   if (!countingData) return { content: 'This channel is not set up for counting!' };
 
-  const currentLink = `[${countingData.current_number}](https://discord.com/channels/${interaction.guildId}/${interaction.channelId}/${countingData.current_number_message_id})`; // eslint-disable-line max-len
+  const currentLink = `[${countingData.current_number}](https://discord.com/channels/${interaction.guildId}/${interaction.channelId}/${countingData.current_number_message_id})`; // eslint-disable-line @stylistic/max-len
   const currentMember = await interaction.guild?.members.fetch(countingData.current_number_message_author);
   let description = `
   **Current Combo**
   ${currentLink} - ${currentMember} ${time(countingData.current_number_message_date, 'R')}`;
 
   if (countingData.last_number) {
-    const lastLink = `[${countingData.last_number}](https://discord.com/channels/${interaction.guildId}/${interaction.channelId}/${countingData.last_number_message_id})`; // eslint-disable-line max-len
+    const lastLink = `[${countingData.last_number}](https://discord.com/channels/${interaction.guildId}/${interaction.channelId}/${countingData.last_number_message_id})`; // eslint-disable-line @stylistic/max-len
     const lastMember = await interaction.guild?.members.fetch(countingData.last_number_message_author as string);
     const lastBreaker = await interaction.guild?.members.fetch(countingData.last_number_broken_by as string);
     description += `
@@ -235,7 +235,7 @@ export async function countingScores(
   }
 
   if (countingData.record_number) {
-    const recordLink = `[${countingData.record_number}](https://discord.com/channels/${interaction.guildId}/${interaction.channelId}/${countingData.record_number_message_id})`; // eslint-disable-line max-len
+    const recordLink = `[${countingData.record_number}](https://discord.com/channels/${interaction.guildId}/${interaction.channelId}/${countingData.record_number_message_id})`; // eslint-disable-line @stylistic/max-len
     const recordMember = await interaction.guild?.members.fetch(countingData.record_number_message_author as string);
     const recordBreaker = await interaction.guild?.members.fetch(countingData.record_number_broken_by as string);
     description += `

@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import {
   time,
   Colors,
@@ -180,8 +180,8 @@ async function notifyGuildOwner(
     **Do not message a moderator to talk about this!**
 
     ${command !== 'BOTBAN' && command !== 'BOTKICK'
-    ? 'You can respond to this bot and it will allow you to talk to the team privately!'
-    : 'You can send an email to appeals@tripsit.me to appeal this ban!'}
+      ? 'You can respond to this bot and it will allow you to talk to the team privately!'
+      : 'You can send an email to appeals@tripsit.me to appeal this ban!'}
     Please read the rules and be respectful of them.
 
     https://tripsit.me/rules

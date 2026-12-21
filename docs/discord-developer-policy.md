@@ -81,10 +81,15 @@ Run through this whenever a change touches any of the following. If an answer is
 ## Automatic error reports
 
 In production, `src/global/utils/errorIssue.ts` files a GitHub issue (label `bot-error`) for unexpected errors, and
-`.github/workflows/AutoFixErrors.yml` (off unless the `AUTOFIX_ENABLED` repository variable is `true`) lets Claude propose
+`.github/workflows/AutoFixErrors.yml` (enabled unless the `AUTOFIX_ENABLED` repository variable is `false`) lets Claude propose
 a fix PR. The issue holds only a redacted stack trace and the command name: snowflake IDs, emails, tokens and home paths
 are stripped, and message content or command options are never included. The `/privacy` text names this. If a change
 puts anything else into the issue body, re-run the checklist above.
+
+The autofix workflow authenticates with Anthropic Workload Identity Federation. Configure the repository Actions
+variables `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, and
+`ANTHROPIC_WORKSPACE_ID` with the corresponding values from the Claude Console. Restrict the federation rule to this
+repository and the workflow's trusted execution context. No Claude token secret is required.
 
 ## Developer Portal items (outside the code)
 
@@ -130,3 +135,14 @@ No notification or other service is involved. The time is included in guest priv
 Images and GIFs that volunteers post in a guest's support thread are shown in that guest's webchat. TripBot fetches
 each one from Discord's CDN or media proxy when the guest's browser asks for it, and passes it on without storing
 it; the guest's browser never connects to Discord. Guests can only send text.
+
+## Team rosters
+
+An administrator can link a roster in a server text channel. TripBot fetches current server members and their roles
+to update mentions in that channel after relevant role changes or departures. It stores the guild, channel, message
+and role IDs for the link, and does not store a separate member list. The bot suppresses notifications when editing
+the roster. No DMs or third-party services are involved. The existing Server Members intent is required.
+
+## Website team access
+
+Website sign-in: TripBot reads your linked Discord account's current TeamTripSit role in the TripSit server to direct team members to the website team area. Only a membership yes/no is returned to the signed-in browser; this check does not save a role history or share data with outside services.

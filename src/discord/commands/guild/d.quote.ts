@@ -270,7 +270,7 @@ function buildQuoteDescription(
   media: Awaited<ReturnType<typeof fetchQuoteMedia>>,
 ): string {
   const descriptionParts = [
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     `${target?.displayName ?? target?.user.username ?? 'Unknown User'} ${randomItem(flavorText)}`,
   ];
 

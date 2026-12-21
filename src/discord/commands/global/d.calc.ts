@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import { stripIndents } from 'common-tags';
 import {
   ChatInputCommandInteraction,
@@ -220,7 +220,7 @@ async function dCalcNasal(
     .setImage(imageUrl);
 
   if (calculationType === 'solvent') {
-    // eslint-disable-next-line max-len
+    // eslint-disable-next-line @stylistic/max-len
     // log.debug(F, `amount: ${amount}`);
     // log.debug(F, `desired_mg_per_push: ${desiredMgPerPush}`);
     // log.debug(F, `ml_per_push: ${mlPerPush}`);
@@ -472,7 +472,7 @@ export const dCalc: SlashCommand = {
         )
         .setRequired(true))
       .addStringOption(option => option.setName('taking')
-        // eslint-disable-next-line max-len
+        // eslint-disable-next-line @stylistic/max-len
         .setDescription('What are you taking? All products (except RoboTablets) contain DXM hBr.')
         .addChoices(
           { name: 'RoboTablets (30 mg freebase tablets)', value: 'RoboTablets (30 mg tablets)' },

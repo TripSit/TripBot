@@ -132,7 +132,7 @@ async function reopenExistingTicket(
     guildData,
     ticketData,
     threadHelpUser,
-    helpMessage: stripIndents`Hey ${target}, the team thinks you could still use some help, lets continue talking here!`, // eslint-disable-line max-len
+    helpMessage: stripIndents`Hey ${target}, the team thinks you could still use some help, lets continue talking here!`, // eslint-disable-line @stylistic/max-len
     metaSubject: `${interaction.member as GuildMember} has indicated that ${target.displayName} needs assistance!`,
     status: 'OWNED',
   });

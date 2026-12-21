@@ -92,7 +92,7 @@ export const dSay: SlashCommand = {
       allowedMentions: { parse: ['users'] },
     }), 3000);
 
-    await interaction.editReply({ content: `I said '${say}' in ${target.name}` }); // eslint-disable-line max-len
+    await interaction.editReply({ content: `I said '${say}' in ${target.name}` }); // eslint-disable-line @stylistic/max-len
 
     const channelBotlog = await interaction.guild.channels.fetch(env.CHANNEL_BOTLOG) as TextChannel;
     if (channelBotlog) {

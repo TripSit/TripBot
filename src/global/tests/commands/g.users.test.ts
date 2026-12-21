@@ -65,7 +65,7 @@ describe('profile', () => {
       { type: 'VOICE', category: 'IGNORED', total_points: 50 },
     ] as unknown as Awaited<ReturnType<typeof dbMock.user_experience.findMany>>);
     dbMock.personas.findFirst.mockResolvedValueOnce({ tokens: 7 } as unknown as Awaited<
-    ReturnType<typeof dbMock.personas.findFirst>>);
+      ReturnType<typeof dbMock.personas.findFirst>>);
 
     expect(await profile('1')).toEqual({
       birthday: null,

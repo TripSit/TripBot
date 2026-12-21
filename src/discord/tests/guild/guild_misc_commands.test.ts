@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string, no-restricted-syntax, no-await-in-loop */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string, no-restricted-syntax, no-await-in-loop */
 import {
   DiscordAPIError, MessageFlags, RESTJSONErrorCodes, TextChannel,
 } from 'discord.js';

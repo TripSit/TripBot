@@ -532,12 +532,14 @@ export const dVoice: SlashCommand = {
     let voiceChannel = member.voice.channel;
     const chosenTent = interaction.options.getChannel('tent');
     const isModerator = member.roles.cache.has(env.ROLE_MODERATOR);
-    if (chosenTent && !isModerator) {
+    // Naming the Tent you are already in is the same as leaving the option out, so hosts can still fill it in.
+    const otherTent = chosenTent && chosenTent.id !== voiceChannel?.id ? chosenTent : null;
+    if (otherTent && !isModerator) {
       await interaction.editReply({ embeds: [tentError('Only moderators can act on a Tent they are not in.')] });
       return false;
     }
-    if (chosenTent) {
-      voiceChannel = chosenTent as VoiceBasedChannel;
+    if (otherTent) {
+      voiceChannel = otherTent as VoiceBasedChannel;
     } else if (!voiceChannel && isModerator) {
       // If the user is a moderator and not in a voice channel, use the channel where the command was executed
       if (!interaction.channel?.isVoiceBased()) {

@@ -178,45 +178,45 @@ export type Types = {
   smoked: Roa
 };
 
-  type Image = {
-    thumb: string
-    image: string
-  };
+type Image = {
+  thumb: string
+  image: string
+};
 
-  type Effect = {
-    name: string
-    url: string
-    substances: [PwSubstance]
-    experiences: [Experience]
-  };
+type Effect = {
+  name: string
+  url: string
+  substances: [PwSubstance]
+  experiences: [Experience]
+};
 
-  type Experience = {
-    substances: [PwSubstance]
-    effects: [Experience]
-  };
+type Experience = {
+  substances: [PwSubstance]
+  effects: [Experience]
+};
 
-  type Query = {
-    substances(
-      effect: string,
-      query: string,
-      chemicalClass: string,
-      psychoactiveClass: string,
-      limit: number | 10,
-      offset: number | 10,
-    ): [PwSubstance]
-    substances_by_effect(
-      effect: [string],
-      limit: number | 50,
-      offset: number | 0,
-    ): [PwSubstance]
-    effects_by_substance(
-      substance: string,
-      limit: number | 50,
-      offset: number | 0
-    ): [Effect]
-    experiences(
-      substances_by_effect: string,
-      effects_by_substance: string,
-      substance: string
-    ): [Experience]
-  };
+type Query = {
+  substances(
+    effect: string,
+    query: string,
+    chemicalClass: string,
+    psychoactiveClass: string,
+    limit: number | 10,
+    offset: number | 10,
+  ): [PwSubstance]
+  substances_by_effect(
+    effect: [string],
+    limit: number | 50,
+    offset: number | 0,
+  ): [PwSubstance]
+  effects_by_substance(
+    substance: string,
+    limit: number | 50,
+    offset: number | 0
+  ): [Effect]
+  experiences(
+    substances_by_effect: string,
+    effects_by_substance: string,
+    substance: string
+  ): [Experience]
+};

@@ -1,4 +1,4 @@
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import {
   ActivityType,
   CategoryChannel,
@@ -692,7 +692,10 @@ async function checkMoodle() { // eslint-disable-line
         await coursePrevious; // Wait for the previous course to complete
 
         try {
+          if (!Object.hasOwn(courseRoleMap, course)) return;
           const roleId = courseRoleMap[course as keyof typeof courseRoleMap];
+          // Without an ID, Discord.js fetches every guild role instead of a single reward role.
+          if (!roleId) return;
           const role = await guild.roles.fetch(roleId);
 
           if (role) {
@@ -710,7 +713,7 @@ async function checkMoodle() { // eslint-disable-line
               log.info(F, `Skipped giving ${member.user.username} the ${role.name} because they have the Needs Help role`);
             }
 
-            // eslint-disable max-len
+            // eslint-disable @stylistic/max-len
             try {
               await member.user.send({
                 embeds: [

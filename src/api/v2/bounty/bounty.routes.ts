@@ -62,7 +62,7 @@ async function claimAndAward(guild: Guild, guildMember: GuildMember, body: Award
     throw awardError;
   }
 
-  // eslint-disable-next-line max-len
+  // eslint-disable-next-line @stylistic/max-len
   log.info(F, `Successfully awarded ${bountyAmount} XP to ${guildMember.displayName} (${guildMember.id}) for GitHub contributions`);
   return {
     status: 200,

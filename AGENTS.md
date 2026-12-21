@@ -67,7 +67,7 @@ Before editing:
 1. Run `git status --short --branch` and note pre-existing changes.
 2. Read this file and any more specific `AGENTS.md` in the target subtree.
 3. Read the relevant implementation, its callers, adjacent types, and existing tests before choosing a fix.
-4. Check `package.json`, `tsconfig.json`, `.eslintrc`, and the relevant Prisma schema only when the task touches them.
+4. Check `package.json`, `tsconfig.json`, `eslint.config.mjs`, and the relevant Prisma schema only when the task touches them.
 5. Keep the requested scope narrow. Do not turn a targeted fix into cleanup or modernization work.
 
 After editing:
@@ -106,10 +106,10 @@ Use `npm run <script>` for repository scripts and `npx <binary>` for locally ins
 npx tsc --noEmit --pretty false
 
 # Lint only files touched by the task
-npx eslint --ext .ts,.js path/to/file.ts
+npx eslint path/to/file.ts
 
 # Lint the repository without auto-fixing
-npx eslint --ext .ts,.js .
+npx eslint .
 
 # Run the active Vitest suite
 npm run tripbot:test

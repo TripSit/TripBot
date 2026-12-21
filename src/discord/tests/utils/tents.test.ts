@@ -13,7 +13,11 @@ async function load() {
 const perm = (...flags: bigint[]) => new PermissionsBitField(flags);
 
 type ChannelOpts = {
-  id?: string; name?: string; open?: boolean; deniedRoles?: string[]; members?: Array<{ id: string; bot?: boolean; displayName?: string }>;
+  id?: string;
+  name?: string;
+  open?: boolean;
+  deniedRoles?: string[];
+  members?: Array<{ id: string; bot?: boolean; displayName?: string }>;
   overwrites?: Record<string, { allow?: bigint[]; deny?: bigint[] }>;
 };
 
@@ -386,6 +390,31 @@ describe('logTent', () => {
     await logTent({ channel: c, member: user('host') } as never, { channel: null } as never);
     await vi.advanceTimersByTimeAsync(300001);
     expect(c.permissionOverwrites.create).toHaveBeenCalled();
+  });
+
+  it('does not crash when the tent is deleted while announcing that the host left', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { logTent } = await load();
+    const c = tent({ members: [{ id: 'friend', displayName: 'Friend' }], overwrites: { host: { allow: [Flags.MoveMembers] } } });
+    let deleted = false;
+    c.send.mockImplementation(async () => { deleted = true; });
+    // Like discord.js, the state's channel getter returns null once the channel is gone
+    const oldState = { member: user('host'), get channel() { return deleted ? null : c; } };
+    await expect(logTent(oldState as never, { channel: null } as never)).resolves.toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('skips the host transfer if the tent is deleted after the announcement', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { logTent } = await load();
+    const c = tent({ members: [{ id: 'friend' }], overwrites: { host: { allow: [Flags.MoveMembers] } } });
+    let deleted = false;
+    const oldState = { member: user('host'), get channel() { return deleted ? null : c; } };
+    await logTent(oldState as never, { channel: null } as never);
+    deleted = true;
+    await vi.advanceTimersByTimeAsync(300001);
+    expect(c.permissionOverwrites.edit).not.toHaveBeenCalled();
+    expect(c.permissionOverwrites.create).not.toHaveBeenCalled();
   });
 
   it('stays quiet when the host joins with no transfer pending', async () => {

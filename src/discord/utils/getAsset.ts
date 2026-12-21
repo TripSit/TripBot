@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars */
-/* eslint-disable max-len */
+/* eslint-disable @stylistic/max-len */
 import fs from 'fs';
 import path from 'path';
 import axios from 'axios';
@@ -109,19 +109,45 @@ const assetDef = {
   ProtestRevolution: { filePath: `${assetsDirectory}/font/ProtestRevolution.woff2`, url: 'https://fonts.gstatic.com/s/protestrevolution/v2/11hcGofZ0kXBbxQXFB7MJsjtqnVw6Z2c9_gy.woff2' },
 } as {
   [key: string]: { filePath: string;
-    url: string;
-  };
+    url: string; };
 };
+
+const MAX_DOWNLOAD_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 500;
+
+// Asset hosts occasionally answer 5xx or drop the connection; retry those, but fail fast on 4xx.
+function isTransientError(error: unknown): boolean {
+  const { response, code } = error as { response?: { status?: number }; code?: string };
+  if (response?.status !== undefined) return response.status >= 500 || response.status === 429;
+  return typeof code === 'string';
+}
+
+async function requestAsset(url: string) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      return await axios({
+        url,
+        method: 'GET',
+        responseType: 'stream',
+        timeout: 15000,
+      });
+    } catch (error) {
+      if (attempt >= MAX_DOWNLOAD_ATTEMPTS || !isTransientError(error)) throw error;
+      log.warn(F, `Download of ${url} failed (attempt ${attempt}), retrying`);
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise(resolve => {
+        setTimeout(resolve, RETRY_DELAY_MS * attempt);
+      });
+    }
+  }
+}
 
 export async function downloadAsset(
   url:string,
   filepath:string,
 ):Promise<void> {
-  const response = await axios({
-    url,
-    method: 'GET',
-    responseType: 'stream',
-  });
+  const response = await requestAsset(url);
   log.debug(F, `Saving ${url} to ${filepath}`);
 
   const directoryPath = path.dirname(filepath);

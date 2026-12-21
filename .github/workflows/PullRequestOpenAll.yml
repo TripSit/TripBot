@@ -34,6 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Use Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -41,8 +42,12 @@ jobs:
           cache: "npm"
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
+      - name: Check Sonar rules on changed files
+        run: npm run sonar:precheck
       - name: Linting
-        run: npx eslint --ext .ts,.js .
+        run: npx eslint .
+      - name: Check Sonar rules on changed files
+        run: npm run sonar:precheck
       - name: Lint delivery controls
         env:
           ESLINT_USE_FLAT_CONFIG: "true"
@@ -139,7 +144,7 @@ jobs:
         # Sonar rejects an analysis older than one another job already submitted for this project
         # (#1638). The next steps retry once in that case only, and the last step fails the job otherwise.
         continue-on-error: true
-        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
@@ -153,7 +158,7 @@ jobs:
       - name: Retry SonarQube scan with a fresh analysis date
         id: sonar_retry
         if: ${{ steps.sonar_race.outputs.retry == 'true' }}
-        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
@@ -163,6 +168,37 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
         run: bash .github/scripts/report-sonar-gate.sh
+      - name: List new-code findings from the latest analysis
+        # Supplemental issue and hotspot lists may reflect a newer analysis than this run.
+        # Read-only API calls; the token never reaches the output.
+        if: ${{ !cancelled() && steps.sonar_scan.outcome == 'failure' && steps.sonar_retry.outcome != 'success' }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          key=$(sed -n 's/^sonar.projectKey=//p' sonar-project.properties)
+          api() { curl -fsS -H "Authorization: Bearer $SONAR_TOKEN" "${SONAR_HOST_URL%/}/api/$1"; }
+          # If the scan itself failed (e.g. a plugin download), the server still holds the
+          # previous analysis, so check the scanner output above before reading these.
+          echo "::group::Open issues in new code"
+          api "issues/search?components=$key&inNewCodePeriod=true&resolved=false&ps=100" |
+            jq -r '.issues[] | "\(.component | sub("^[^:]*:"; "")):\(.line // 0)\t\(.rule)\t\(.message)"'
+          echo "::endgroup::"
+          echo "::group::Open issues in changed files (latest analysis)"
+          base=$(git merge-base origin/uat HEAD)
+          changed=$(git diff --name-only "$base" HEAD | jq -R . | jq -s .)
+          api "issues/search?components=$key&resolved=false&ps=500&s=CREATION_DATE&asc=false" |
+            jq -r --argjson changed "$changed" '.issues[] | (.component | sub("^[^:]*:"; "")) as $path |
+              select($changed | index($path)) | "\($path):\(.line // 0)\t\(.rule)\t\(.message)"'
+          echo "::endgroup::"
+          echo "::group::Security hotspots in new code to review"
+          # The scan token may lack permission to browse hotspots (HTTP 403); say so and go on.
+          if hotspots=$(api "hotspots/search?projectKey=$key&inNewCodePeriod=true&status=TO_REVIEW&ps=100"); then
+            jq -r '.hotspots[] | "\(.component | sub("^[^:]*:"; "")):\(.line // 0)\t\(.ruleKey // .securityCategory)\t\(.message)"' <<<"$hotspots"
+          else
+            echo "(the scan token cannot list hotspots; check the dashboard)"
+          fi
+          echo "::endgroup::"
       - name: Fail when the Sonar scan did not pass
         if: ${{ !cancelled() && steps.sonar_scan.outcome == 'failure' && steps.sonar_retry.outcome != 'success' }}
         run: |
@@ -215,13 +251,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           languages: javascript
       - name: Autobuild
-        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934
+        uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           category: "/language:javascript"
 

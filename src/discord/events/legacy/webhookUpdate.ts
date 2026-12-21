@@ -58,10 +58,10 @@ export const webhookUpdate: WebhookUpdateEvent = {
 
     if (auditLog.executor) {
       response = `Webhook **${channel.toString()}** was updated by ${auditLog.executor.tag}:`;
-      response += `\n${changes.join('\n')}`; // eslint-disable-line max-len
+      response += `\n${changes.join('\n')}`; // eslint-disable-line @stylistic/max-len
     } else {
       response = `Webhook ${channel.toString()} was updated, but the audit log was inconclusive.`;
-      response += `\n${changes.join('\n')}`; // eslint-disable-line max-len
+      response += `\n${changes.join('\n')}`; // eslint-disable-line @stylistic/max-len
     }
 
     await channelAuditlog.send(response);

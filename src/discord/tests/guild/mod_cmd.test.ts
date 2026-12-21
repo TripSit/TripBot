@@ -1,4 +1,4 @@
-/* eslint-disable max-len, sonarjs/no-duplicate-string */
+/* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import { ChannelType, TextChannel } from 'discord.js';
 import { dMod, lockdown, slowMode } from '../../commands/guild/d.mod';
 import { lastReply, slashStub } from '../../../vitest/utils/commandStubs';
