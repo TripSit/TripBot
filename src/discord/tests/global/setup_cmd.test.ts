@@ -368,6 +368,38 @@ describe('helperButton', () => {
     expect(b.member.roles.add).not.toHaveBeenCalled();
   });
 
+  it('leaves a submit to the click that opened its form when other forms are still open', async () => {
+    type Submit = { customId: string; deferReply: () => Promise<void> };
+    const waiting: { filter: (i: Submit) => boolean; resolve: (i: Submit) => void }[] = [];
+    // Like the real collector: every waiting form sees every modal submit, and only its filter tells them apart
+    const awaitModalSubmit = vi.fn(({ filter }: { filter: (i: Submit) => boolean }) => new Promise<Submit>(resolve => {
+      waiting.push({ filter, resolve });
+    }));
+    const dismissed = press({ id: 'i1', awaitModalSubmit });
+    const retry = press({ id: 'i2', awaitModalSubmit });
+    await helperButton(dismissed as never);
+    await helperButton(retry as never);
+
+    const submit = {
+      customId: '"ID":"RR","II":"i2"',
+      guild: retry.guild,
+      member: {},
+      deferReply: vi.fn(async () => {
+        if (submit.deferReply.mock.calls.length > 1) throw new Error('Interaction has already been acknowledged');
+      }),
+      editReply: vi.fn(),
+      fields: { getTextInputValue: vi.fn(() => 'answer') },
+    };
+    waiting.filter(({ filter }) => filter(submit)).forEach(({ resolve }) => resolve(submit));
+    await flushPromises();
+
+    expect(submit.deferReply).toHaveBeenCalledTimes(1);
+    expect(dismissed.member.roles.add).not.toHaveBeenCalled();
+    expect(retry.member.roles.add).toHaveBeenCalledTimes(1);
+    expect(submit.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('Added role Helper') });
+    expect(metaSent).toHaveLength(2);
+  });
+
   it('collects an application for new helpers and announces them', async () => {
     const sent: string[] = [];
     const meta = { id: 'meta', send: vi.fn((m: string) => { sent.push(m); }) };

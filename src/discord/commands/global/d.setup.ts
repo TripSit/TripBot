@@ -681,15 +681,12 @@ export async function helperButton(
   await interaction.showModal(modal);
 
   // Collect a modal submit interaction
-  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('"ID":"RR"');
+  // Every open form sees every modal submit, so the filter must only accept the one this click opened
+  const filter = (i:ModalSubmitInteraction) => i.customId.startsWith('"ID":"RR"')
+    && i.customId.includes(`"II":"${interaction.id}"`);
   awaitModal(interaction, filter)
     .then(async i => {
       await i.deferReply({ flags: MessageFlags.Ephemeral });
-      const {
-        II,
-      } = JSON.parse(`{${i.customId}}`);
-
-      if (II !== interaction.id) return;
       if (!i.guild) return;
       if (!i.member) return;
       if (!guildData.channel_tripsitmeta) return;
