@@ -277,7 +277,6 @@ export const HELP_PAGES: HelpPage[] = [
           { commands: ['tripsitmode on', 'tripsitmode off'], text: 'Turn tripsit mode on or off for a member.' },
           { commands: ['counting setup', 'counting reset', 'counting end'], text: 'Run a counting channel.' },
           { commands: ['rss add', 'rss list', 'rss remove'], text: 'Post an RSS feed to a channel.' },
-          { commands: ['cooperative info', 'cooperative apply', 'cooperative setup', 'cooperative leave', 'cooperative add', 'cooperative remove'], text: 'The TripSit Discord Cooperative.' },
         ],
       },
     ],
