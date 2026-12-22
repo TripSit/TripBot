@@ -21,6 +21,7 @@ import { TEAM_ROLES } from '../../utils/roleGroups';
 import { executeTeamRoster, rosterCommands } from '../../utils/teamRosterCommand';
 import { TEAM_DOCUMENTS } from '../../../global/utils/teamDocuments';
 import { acceptTeamDocument, getTeamAcceptance } from '../../../global/commands/g.team';
+import { comboFeedbackEnabled, setComboFeedbackEnabled } from '../../../global/commands/g.comboFeedback';
 
 const F = f(__filename);
 
@@ -194,10 +195,28 @@ export async function teamAcceptButton(interaction: ButtonInteraction): Promise<
   await recordAcceptance(interaction, type as team_document_type, version);
 }
 
+/** Turns the website's combo chart feedback form on or off, or says which it is when no state is given. */
+async function switchComboFeedback(interaction: ChatInputCommandInteraction): Promise<boolean> {
+  const state = interaction.options.getString('state');
+  try {
+    if (state) await setComboFeedbackEnabled(state === 'on');
+    const enabled = state ? state === 'on' : await comboFeedbackEnabled();
+    const next = enabled ? 'off' : 'on';
+    await interaction.editReply(`Combo chart feedback is ${state ? 'now ' : ''}**${enabled ? 'on' : 'off'}**.`
+      + `${state ? ' The website follows within about 15 seconds.' : ''}`
+      + ` Turn it ${next} with \`/team combo_feedback state:${enabled ? 'Off' : 'On'}\`.`);
+    return true;
+  } catch (error) {
+    log.error(F, `Could not read or change the combo feedback switch: ${String(error)}`);
+    await interaction.editReply('That could not be confirmed. Run `/team combo_feedback` to check, then try again.');
+    return false;
+  }
+}
+
 export const dTeam: SlashCommand = {
   data: new SlashCommandBuilder()
     .setName('team')
-    .setDescription('TripSit team documents and roster')
+    .setDescription('TripSit team documents, roster and website switches')
     .setIntegrationTypes([0])
     .setContexts([0])
     .addSubcommand(subcommand => ephemeralOption(subcommand
@@ -206,6 +225,13 @@ export const dTeam: SlashCommand = {
     .addSubcommand(subcommand => ephemeralOption(subcommand
       .setName(COMMANDS.TERMS.subcommand)
       .setDescription(COMMANDS.TERMS.description)))
+    .addSubcommand(subcommand => ephemeralOption(subcommand
+      .setName('combo_feedback')
+      .setDescription('Turn the website\'s combo chart feedback form on or off')
+      .addStringOption(option => option
+        .setName('state')
+        .setDescription('Leave empty to see whether it is on')
+        .addChoices({ name: 'Off', value: 'off' }, { name: 'On', value: 'on' }))))
     .addSubcommandGroup(rosterCommands),
   async execute(interaction) {
     const roster = interaction.options.getSubcommandGroup(false) === 'roster';
@@ -219,6 +245,7 @@ export const dTeam: SlashCommand = {
       return false;
     }
     if (roster) return executeTeamRoster(interaction);
+    if (interaction.options.getSubcommand() === 'combo_feedback') return switchComboFeedback(interaction);
     const type = DOCUMENT_TYPES.find(key => COMMANDS[key].subcommand === interaction.options.getSubcommand());
     if (!type) {
       await interaction.editReply('Unknown /team subcommand.');
