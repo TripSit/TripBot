@@ -22,6 +22,7 @@ import {
 } from '@db/tripbot';
 import updateDb from './updateDb';
 import { checkChannelPermissions } from '../../discord/utils/checkPermissions';
+import { werewolfAdvancePhase } from '../../discord/utils/werewolf';
 import { embedTemplate } from '../../discord/utils/embedTemplate';
 import { experience } from './experience';
 import { profile } from '../commands/g.learn';
@@ -936,6 +937,26 @@ async function checkBirthdays() {
   }
 }
 
+async function checkWerewolfPhase() {
+  const dueGames = await db.werewolf_games.findMany({
+    where: {
+      phase: { notIn: ['LOBBY', 'ENDED'] },
+      phase_end_time: { lte: new Date() },
+    },
+    include: { werewolf_players: true },
+  });
+  if (dueGames.length === 0) return;
+
+  await Promise.all(dueGames.map(async game => {
+    try {
+      const guild = await discordClient.guilds.fetch(game.guild_id);
+      await werewolfAdvancePhase(game, guild);
+    } catch (err) {
+      log.error(F, `Error advancing werewolf game ${game.id} in guild ${game.guild_id}: ${err}`);
+    }
+  }));
+}
+
 /**
  * Wraps a job that acts on a calendar day. The job is polled all day and runs at most once per UTC day, so a restart
  * or a drifting timer chain can no longer skip the day or fire around midnight. With an `hourUtc` it runs only during
@@ -1022,6 +1043,7 @@ async function runTimer() {
     { callback: oncePerUtcDay(checkBirthdays), interval: hours1 },
     // Polled hourly and run at the first poll of each UTC day, so restarts cannot keep postponing it
     { callback: oncePerUtcDay(enforceRetention, null), interval: hours1 },
+    { callback: checkWerewolfPhase, interval: env.NODE_ENV === 'production' ? seconds10 : seconds5 },
   ];
 
   timers.forEach(timer => {

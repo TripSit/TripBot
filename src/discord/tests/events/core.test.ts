@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => ({
   applicationStart: vi.fn(),
   applicationReject: vi.fn(),
   purgeMenu: vi.fn(),
+  werewolfSelect: vi.fn(),
   context: vi.fn(),
 }));
 
@@ -86,6 +87,7 @@ vi.mock('../../commands/global/d.help', () => ({ helpMenu: mocks.helpMenu }));
 vi.mock('../../commands/guild/d.rpg', () => ({ rpgHome: mocks.rpgHome, rpgMarketChange: mocks.rpgMarketChange }));
 vi.mock('../../utils/application', () => ({ applicationStart: mocks.applicationStart, applicationReject: mocks.applicationReject }));
 vi.mock('../../commands/guild/d.purge', () => ({ purgeMenu: mocks.purgeMenu }));
+vi.mock('../../commands/guild/d.werewolf', () => ({ werewolfSelect: mocks.werewolfSelect }));
 vi.mock('../../utils/context', () => ({ default: mocks.context }));
 // eslint-disable-next-line sonarjs/no-duplicate-string -- vi.mock is hoisted, so its module path has to be a literal
 vi.mock('../../utils/populateBotBans', async importOriginal => ({ ...(await importOriginal<object>()), populateBans: mocks.populate }));
@@ -547,6 +549,7 @@ describe('selectMenu', () => {
   it.each([
     ['modHistory1', () => mocks.modHistoryButton], ['helpSelectMenu', () => mocks.helpMenu],
     ['applicationReject1', () => mocks.applicationReject], ['applicationRoleSelectMenu', () => mocks.applicationStart],
+    ['werewolfPeekSelect~u1', () => mocks.werewolfSelect],
   ])('routes %s', async (id, handler) => {
     await selectMenu(menu(id) as never);
     expect(handler()).toHaveBeenCalled();

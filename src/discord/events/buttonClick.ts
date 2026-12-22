@@ -22,6 +22,7 @@ import {
   rpgArcade, rpgArcadeGame, rpgArcadeWager, rpgBounties, rpgHelp, rpgHome, rpgHomeAccept, rpgHomeDecline, rpgHomeSell, rpgHomeNameChange, rpgMarket, rpgMarketAccept, rpgMarketPreview, rpgTown, rpgFlairAccept, rpgFlairDecline,
 } from '../commands/guild/d.rpg';
 import { helperButton } from '../commands/global/d.setup';
+import { werewolfButton } from '../commands/guild/d.werewolf';
 import { acknowledgeButton, modModal, refusalButton } from '../utils/modUtils';
 import { modHistoryButton } from '../utils/modHistory';
 import { feedbackReportModal } from '../commands/global/d.feedback';
@@ -129,6 +130,7 @@ const buttonRoutes: [string, (interaction: ButtonInteraction) => Promise<unknown
   ['acknowledgeButton', acknowledgeButton],
   ['refusalButton', refusalButton],
   ['rpg', handleRpgButton],
+  ['werewolf', werewolfButton],
   ['helperButton', helperButton],
   ['"ID":"RR"', buttonReactionRole],
   ['"ID":"PR"', prReviewButton],

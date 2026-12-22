@@ -9,6 +9,7 @@ import commandContext from '../utils/context';
 import { helpMenu } from '../commands/global/d.help';
 import { purgeMenu } from '../commands/guild/d.purge';
 import { modHistoryButton } from '../utils/modHistory';
+import { werewolfSelect } from '../commands/guild/d.werewolf';
 
 const F = f(__filename);
 
@@ -36,6 +37,8 @@ async function handleStringSelect(interaction: StringSelectMenuInteraction): Pro
     await applicationReject(interaction);
   } else if (menuID.startsWith('applicationRoleSelectMenu')) {
     await applicationStart(interaction);
+  } else if (menuID.startsWith('werewolf')) {
+    await werewolfSelect(interaction);
   }
 }
 

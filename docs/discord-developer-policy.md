@@ -150,6 +150,17 @@ to update mentions in that channel after relevant role changes or departures. It
 and role IDs for the link, and does not store a separate member list. The bot suppresses notifications when editing
 the roster. No DMs or third-party services are involved. The existing Server Members intent is required.
 
+## Werewolf
+
+Players join a lobby by pressing a button in the channel where `/werewolf` was used. While a game runs, TripBot stores each
+player's Discord ID, secret role, votes, night actions and any diary entries they choose to write. A diary is shown in
+the game channel if its writer dies, as the bot tells them when they write one. The whole game is deleted when it ends, including a
+game called off after three rounds without a death, and `/privacy delete` removes a player's records from a game in
+progress. The wolves talk in a private thread under the game channel, which the bot deletes, with its messages, when
+the game ends. Only someone with Manage Channels can start a game, because it changes that channel's `@everyone` send
+permission. Moderators with Manage Threads can still see the wolves' thread. No DMs or third-party services are involved, and roles are shown only in
+ephemeral replies.
+
 ## Website team access
 
 Website sign-in: TripBot reads your linked Discord account's current TeamTripSit role in the TripSit server to direct team members to the website team area. Only a membership yes/no is returned to the signed-in browser; this check does not save a role history or share data with outside services.

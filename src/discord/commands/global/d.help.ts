@@ -208,6 +208,7 @@ export const HELP_PAGES: HelpPage[] = [
           { commands: ['h2flow'], text: 'Points from reacting to the hydrate, move and love reminders in chat.' },
           { commands: ['leaderboard', 'bounty_leaderboard'], text: 'Experience and RPG bounty leaderboards.' },
           { commands: ['counting scores'], text: 'Scores for a counting channel.' },
+          { commands: ['werewolf'], text: 'Start a game of Werewolf in the channel: find the wolves before they eat the town.' },
           { commands: ['sheesh lightjoint', 'sheesh passjoint'], text: 'Light up a virtual joint and pass it around.' },
         ],
       },
