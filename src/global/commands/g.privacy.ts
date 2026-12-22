@@ -16,6 +16,9 @@ export const MODERATION_ACTION_RETENTION_YEARS = 2;
 /** A moderator thread is deleted after this many days without activity, unless its user has an action in force. */
 export const MOD_THREAD_RETENTION_DAYS = 90;
 
+/** Who answered a TripSit wait first is kept this long after the reply, for first-responder stats. */
+export const FIRST_RESPONDER_RETENTION_DAYS = 90;
+
 /** Action types that keep a user's moderator thread alive for as long as they are in force. */
 const IN_FORCE_ACTION_TYPES: user_action_type[] = [
   'FULL_BAN', 'TICKET_BAN', 'DISCORD_BOT_BAN', 'HELPER_BAN', 'CONTRIBUTOR_BAN', 'TIMEOUT',
@@ -54,6 +57,7 @@ type RecordCounts = {
   bestOf: number;
   teamDocuments: number;
   werewolf: number;
+  firstResponses: number;
 };
 /** Returns the Discord IDs currently banned from a guild, or null when the complete list cannot be read. */
 export type FetchGuildBanIds = (guildId: string) => Promise<Set<string> | null>;
@@ -136,9 +140,11 @@ async function deleteUserRecords(tx: TransactionClient, userData: UserRecord, di
 
   // Ticket ownership and appeal content are user data.
   await tx.user_tickets.updateMany({
-    where: { OR: [{ closed_by: userData.id }, { reopened_by: userData.id }] },
-    data: { closed_by: null, reopened_by: null },
+    where: { closed_by: userData.id },
+    data: { closed_by: null },
   });
+  await tx.user_tickets.updateMany({ where: { reopened_by: userData.id }, data: { reopened_by: null } });
+  await tx.user_tickets.updateMany({ where: { responded_by: userData.id }, data: { responded_by: null } });
   await tx.user_tickets.deleteMany({ where: { user_id: userData.id } });
   await tx.appeals.deleteMany({ where: { user_id: userData.id } });
   await tx.drug_articles.updateMany({
@@ -182,6 +188,7 @@ function describeStoredData(userData: UserRecord, counts: RecordCounts): string 
   if (counts.bestOf > 0) response += `\n\nYou have ${counts.bestOf} saved messages in the Best Of archive.`;
   if (counts.teamDocuments > 0) response += `\n\nYou have ${counts.teamDocuments} team document acceptance records from /team agreement and /team terms.`;
   if (counts.werewolf > 0) response += `\n\nYou are a player in ${counts.werewolf} Werewolf lobby or game. Its records, including any diary entries you wrote, are deleted when the game ends.`;
+  if (counts.firstResponses > 0) response += `\n\nYou were the first to reply in ${counts.firstResponses} TripSit sessions in the last ${FIRST_RESPONDER_RETENTION_DAYS} days. This is kept for first-responder stats and cleared after ${FIRST_RESPONDER_RETENTION_DAYS} days.`;
   return response;
 }
 
@@ -201,6 +208,7 @@ function describeDeletedData(counts: RecordCounts): string {
   if (counts.bestOf > 0) response += `\n\nI removed ${counts.bestOf} saved messages from the Best Of archive.`;
   if (counts.teamDocuments > 0) response += `\n\nI deleted ${counts.teamDocuments} team document acceptance records.`;
   if (counts.werewolf > 0) response += `\n\nI removed you from ${counts.werewolf} Werewolf lobby or game, with your diary entries, votes and actions.`;
+  if (counts.firstResponses > 0) response += `\n\nI removed your name from ${counts.firstResponses} TripSit sessions you were first to reply in.`;
   response += '\n\nI also deleted your quotes, game scores, RPG character, linked accounts, tickets, appeals, moderation history, and their Discord threads. Your moderator identity and notes on other moderation records were anonymized. TripBot kept no Discord-account ban records about you: if you had a temporary Discord ban, its timer was deleted too, so that ban stays in place until a moderator lifts it. Command usage is retained only as aggregate totals and the most recent use time per command, without user, guild, channel, or option data. Discord-managed bans are not changed by this command. Copies already relayed to IRC and data in service logs or backups may remain as described in our privacy policy.';
   return response;
 }
@@ -248,6 +256,7 @@ export async function privacy(
   const werewolf = userData.discord_id ? await db.werewolf_players.count({
     where: { discord_id: userData.discord_id },
   }) : 0;
+  const firstResponses = await db.user_tickets.count({ where: { responded_by: userData.id } });
   const counts = {
     doses: userDrugDoses.length,
     experience: userExperience.length,
@@ -257,6 +266,7 @@ export async function privacy(
     bestOf: userBestOf.length,
     teamDocuments,
     werewolf,
+    firstResponses,
   };
 
   if (command === 'get') {
@@ -353,6 +363,17 @@ export async function pruneModerationActions(now: Date = new Date()): Promise<nu
     },
   });
   log.info(F, `Pruned ${count} moderation actions older than ${MODERATION_ACTION_RETENTION_YEARS} years`);
+  return count;
+}
+
+/** Clears who answered a TripSit wait once the reply is FIRST_RESPONDER_RETENTION_DAYS old. Returns rows cleared. */
+export async function pruneFirstResponders(now: Date = new Date()): Promise<number> {
+  const cutoff = new Date(now.getTime() - FIRST_RESPONDER_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  const { count } = await db.user_tickets.updateMany({
+    where: { responded_by: { not: null }, OR: [{ responded_at: null }, { responded_at: { lt: cutoff } }] },
+    data: { responded_by: null },
+  });
+  log.info(F, `Cleared the first responder on ${count} TripSit sessions older than ${FIRST_RESPONDER_RETENTION_DAYS} days`);
   return count;
 }
 

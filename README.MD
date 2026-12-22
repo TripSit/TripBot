@@ -266,7 +266,7 @@ V2 : the new prisma api that interacts with postgres for the appeal system.
 
 ## Guest webchat
 
-Guest support replies are relayed between the TripSit website and a private Discord support thread, using Discord incoming webhooks. Staff discussion threads are never shown to guests. Session names, hashed access secrets and delivery IDs are stored until ticket cleanup; transcripts remain in Discord, with a short-lived in-memory display cache. Guests can inspect or delete their conversation from webchat; deleting it removes the support thread and the guest's name, while the staff discussion and the session's network record are kept for moderation until the ticket is removed on its normal schedule. Guests may opt to share a resettable browser-reported request number and local time in their intake. These are unverified context, retained only with that Discord conversation. The browser only reads or updates the counter after opt-in, counts only opted-in requests, and clears it when the option is disabled or reset; deleting a conversation clears the local name/count too. The local name and count have no automatic expiry. Volunteers' images are shown to the guest through TripBot, which fetches them from Discord without storing them; guests send text only. When a volunteer uses a thread's **Get their attention** button, TripBot stores the time with the session, and the guest's page plays a sound and flashes its tab. See [guest webchat setup](docs/guest-webchat.md).
+Guest support replies are relayed between the TripSit website and a private Discord support thread, using Discord incoming webhooks. Staff discussion threads are never shown to guests. Session names, hashed access secrets and delivery IDs are stored until ticket cleanup; transcripts remain in Discord, with a short-lived in-memory display cache. Guests can inspect or delete their conversation from webchat; deleting it removes the support thread and the guest's name, while the staff discussion and the session's network record are kept for moderation until the ticket is removed on its normal schedule. Guests may opt to share a resettable browser-reported request number and local time in their intake. These are unverified context, retained only with that Discord conversation. The browser only reads or updates the counter after opt-in, counts only opted-in requests, and clears it when the option is disabled or reset; deleting a conversation clears the local name/count too. The local name and count have no automatic expiry. Volunteers' images are shown to the guest through TripBot, which fetches them from Discord without storing them; guests send text only. When a volunteer uses a thread's **Get their attention** button, TripBot stores the time with the session, and the guest's page plays a sound and flashes its tab. A team member's test from the website's `/team/webchat` page stores their Discord ID with the session and alerts only Tripsitters. See [guest webchat setup](docs/guest-webchat.md).
 
 Webchat abuse protection requires a stable `WEBCHAT_ABUSE_SECRET` (32 random bytes encoded as 64 hex characters).
 Sessions hold a keyed network hash, not a raw IP address in the moderation database. Bans (by moderators, or by
@@ -277,6 +277,15 @@ cover one address; IPv6 bans cover a /64. Shared networks may affect other visit
 bypass a network ban. For that, a guest thread's **Pause webchat** button lets tripsitters pause new requests (or all
 of webchat) for up to 24 hours, ending by itself, and moderator `/webchat` commands pause either way, timed or until
 resumed. Every pause also alerts moderators.
+
+## TripSit session stats
+
+`/tripsit_stats session` reports ticket counts and response times from timestamps the unanswered-request reminder
+already records. `/tripsit_stats helpers` (leads and moderators only) shows who sent the first reply in each TripSit
+wait. For that, TripBot stores the replying team member's user ID with the ticket. No message content is kept. The
+attribution is cleared 90 days after the reply by the daily retention job, is set to null if that team member deletes
+their data, and is included in their `/privacy get`. It only counts first replies, so it is an activity signal, not a
+measure of who carried a session.
 
 ## Website team access
 

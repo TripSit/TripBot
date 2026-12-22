@@ -66,7 +66,7 @@ export const messageCreate: MessageCreateEvent = {
 
     const userData = await getOrCreateUser(message.author.id);
     if (!message.author.bot) touchLastSeen(userData);
-    await recordTripSitResponse(message).catch(error => {
+    await recordTripSitResponse(message, userData.id).catch(error => {
       log.error(F, `Failed to track a help-thread response: ${error}`);
     });
 

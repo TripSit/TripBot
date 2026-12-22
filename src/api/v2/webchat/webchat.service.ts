@@ -6,7 +6,7 @@ import { discord_guilds, user_tickets, webchat_sessions } from '@db/tripbot';
 import { getOrCreateGuild } from '../../../global/utils/dbRecords';
 import { ticketExpiryDates } from '../../../global/utils/tickets';
 import {
-  createTripSitThread, GuestBrowserContext, GUEST_INTAKE_TITLE, GUEST_INTAKE_FOOTER, GUEST_TAKEN_LABEL, GUEST_ISSUE_LABEL,
+  createTripSitThread, guestAlertRoles, GuestBrowserContext, GUEST_INTAKE_TITLE, GUEST_INTAKE_FOOTER, GUEST_TAKEN_LABEL, GUEST_ISSUE_LABEL,
 } from '../../../discord/utils/tripsitme';
 import { retagTicketChannelName, setTicketChannelName } from '../../../discord/utils/ticketIcons';
 import { tripSitReminderState } from '../../../discord/utils/tripsitResponseReminder';
@@ -197,7 +197,15 @@ export async function supportReady(): Promise<boolean> {
   return ready;
 }
 
-export async function startGuestRequest(session: GuestSession, displayName: string, triage: string, intro: string, context?: GuestBrowserContext): Promise<void> {
+/** testBy: the team member sending a test from the website's /team/webchat page. */
+export async function startGuestRequest(
+  session: GuestSession,
+  displayName: string,
+  triage: string,
+  intro: string,
+  context?: GuestBrowserContext,
+  testBy: string | null = null,
+): Promise<void> {
   // Claim and persist before Discord calls: an uncertain create must never be blindly repeated.
   const claimed = await withGuestLock(session.id, async () => {
     const current = await db.webchat_sessions.findUniqueOrThrow({ where: { id: session.id } });
@@ -217,7 +225,11 @@ export async function startGuestRequest(session: GuestSession, displayName: stri
       await tx.webchat_sessions.update({
         where: { id: session.id },
         data: {
-          ticket_id: ticket.id, display_name: displayName, started_at: new Date(), expires_at: expiry.deletedAt,
+          ticket_id: ticket.id,
+          display_name: displayName,
+          started_at: new Date(),
+          expires_at: expiry.deletedAt,
+          test_by: testBy,
         },
       });
     });
@@ -231,11 +243,12 @@ export async function startGuestRequest(session: GuestSession, displayName: stri
     } = await supportSetup(session.guild_id);
     await createTripSitThread(guild, config, parent, meta, {
       userId: current.user_id,
-      displayName: `${displayName} (web)`,
+      displayName: `${displayName} (web${current.test_by ? ' TEST' : ''})`,
       mention: guestLabel(displayName),
       buttonId: `web:${current.id}`,
       guest: true,
       ticketId: current.ticket_id as string,
+      testBy: current.test_by,
     }, { triage, intro, browserContext: context });
     await db.webchat_sessions.update({ where: { id: session.id }, data: { ready_at: new Date(), failed_at: null } });
   } catch {
@@ -702,7 +715,7 @@ export async function reopenGuestTicket(session: GuestSession): Promise<boolean>
     await thread.send({ content: `Hey ${name}, thanks for asking for help again. We can continue talking here: what’s up?`, allowedMentions: { parse: [] } });
     await setTicketChannelName(thread, retagTicketChannelName(thread.name, 'reopened'));
     const config = await getOrCreateGuild(current.guild_id);
-    const roles = quiet ? [config.role_tripsitter, config.role_helper].filter((id): id is string => Boolean(id)) : [];
+    const roles = quiet ? guestAlertRoles(config, current.test_by) : [];
     await noteToStaff(current.guild_id, ticket, `${name} has asked for help again in <#${thread.id}>.`, roles);
     return true;
   });

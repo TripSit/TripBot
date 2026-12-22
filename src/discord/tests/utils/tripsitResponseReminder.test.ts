@@ -9,6 +9,8 @@ import { flushPromises } from '../../../vitest/utils/discordStubs';
 const NOW = new Date('2030-01-01T12:05:00Z');
 const START = new Date('2030-01-01T12:00:00Z');
 const HELPER_ROLE = 'helper-role';
+const HELPER_USER = 'helper-user';
+const TRIPSITTER_ROLE = 'tripsitter-role';
 const FOLLOW_UP = [
   "Hey there <@requester>, we're sending out another alert.",
   "In the meantime, there are friends in #open-tripsit who may be able to help if you're okay talking in a group!",
@@ -30,6 +32,7 @@ const ticket = (over: Partial<user_tickets> = {}): user_tickets => ({
   created_at: START,
   response_due_at: NOW,
   responded_at: null,
+  responded_by: null,
   team_reminded_at: null,
   user_reminded_at: null,
   ...over,
@@ -64,7 +67,7 @@ function setup(over: Partial<user_tickets> = {}) {
   (global as unknown as { discordClient: unknown }).discordClient = { channels: { fetch } };
   dbMock.users.findUnique.mockResolvedValue({ discord_id: 'requester' } as never);
   dbMock.discord_guilds.upsert.mockResolvedValue({
-    role_helper: HELPER_ROLE, role_tripsitter: 'tripsitter-role', channel_tripsitmeta: 'meta',
+    role_helper: HELPER_ROLE, role_tripsitter: TRIPSITTER_ROLE, channel_tripsitmeta: 'meta',
   } as never);
   dbMock.user_tickets.findFirst.mockImplementation((async (args: { where: { response_due_at: Date } }) => (
     data.status === 'OPEN' && !data.responded_at
@@ -102,7 +105,7 @@ it('schedules the reminder five minutes after the request', () => {
 
 it('initializes reminder state only for open TRIPSIT requests', () => {
   expect(tripSitReminderState('TRIPSIT', 'OPEN', START)).toEqual({
-    response_due_at: NOW, responded_at: null, team_reminded_at: null, user_reminded_at: null,
+    response_due_at: NOW, responded_at: null, responded_by: null, team_reminded_at: null, user_reminded_at: null,
   });
   expect(tripSitReminderState('TRIPSIT', 'OPEN').response_due_at).toEqual(tripSitResponseDueAt());
   expect(tripSitReminderState('TRIPSIT', 'OWNED', START).response_due_at).toBeNull();
@@ -114,7 +117,7 @@ it('sends one team alert and the requested user follow-up at the deadline', asyn
   await remindUnansweredTripSitTicket(s.data);
   expect(s.team.send).toHaveBeenCalledWith(expect.objectContaining({
     content: expect.stringContaining('<@&helper-role> <@&tripsitter-role>'),
-    allowedMentions: { parse: [], roles: [HELPER_ROLE, 'tripsitter-role'] },
+    allowedMentions: { parse: [], roles: [HELPER_ROLE, TRIPSITTER_ROLE] },
     enforceNonce: true,
   }));
   expect(s.thread.send).toHaveBeenCalledWith(expect.objectContaining({
@@ -170,9 +173,14 @@ it.each(['missing', 'other', 'archived', 'locked'])('ignores %s help threads', a
 it('records a human response found during downtime instead of sending alerts', async () => {
   const s = setup();
   s.history.mockResolvedValue(page('helper'));
+  dbMock.users.upsert.mockResolvedValue({ id: HELPER_USER } as never);
   await remindUnansweredTripSitTicket(s.data);
+  expect(dbMock.users.upsert).toHaveBeenCalledWith({
+    where: { discord_id: 'helper' }, create: { discord_id: 'helper' }, update: {},
+  });
   expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({
-    where: { id: 'ticket', response_due_at: NOW, responded_at: null }, data: { responded_at: NOW },
+    where: { id: 'ticket', response_due_at: NOW, responded_at: null },
+    data: { responded_at: NOW, responded_by: HELPER_USER },
   });
   expect(s.team.send).not.toHaveBeenCalled();
   expect(s.thread.send).not.toHaveBeenCalled();
@@ -197,6 +205,7 @@ it('ignores responses from an earlier request cycle', async () => {
 it('paginates full history pages before concluding a request is unanswered', async () => {
   const s = setup();
   s.history.mockResolvedValueOnce(page('requester', 100)).mockResolvedValueOnce(page('helper'));
+  dbMock.users.upsert.mockResolvedValue({ id: HELPER_USER } as never);
   await remindUnansweredTripSitTicket(s.data);
   expect(s.history).toHaveBeenNthCalledWith(2, { limit: 100, before: 'message-99' });
   expect(s.team.send).not.toHaveBeenCalled();
@@ -353,12 +362,12 @@ describe('response tracking', () => {
   it.each([
     { guild: null }, { author: { id: 'bot', bot: true } }, { system: true }, { channel: { isThread: () => false } },
   ])('ignores non-human or non-thread messages: %j', async over => {
-    await recordTripSitResponse(message(over));
+    await recordTripSitResponse(message(over), HELPER_USER);
     expect(dbMock.user_tickets.updateMany).not.toHaveBeenCalled();
   });
 
   it('only records another human for the current open TRIPSIT request', async () => {
-    await recordTripSitResponse(message());
+    await recordTripSitResponse(message(), HELPER_USER);
     expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({
       where: {
         thread_id: 'help',
@@ -368,7 +377,7 @@ describe('response tracking', () => {
         response_due_at: { not: null, lte: new Date(NOW.getTime() + 300000) },
         users_user_tickets_user_idTousers: { OR: [{ discord_id: { not: 'helper' } }, { discord_id: null }] },
       },
-      data: { responded_at: NOW },
+      data: { responded_at: NOW, responded_by: HELPER_USER },
     });
   });
 });
@@ -383,4 +392,15 @@ it('reminds webchat guests in their thread without directing them to another roo
   expect(content).toContain('Please keep this chat open');
   expect(content).not.toContain('#open-tripsit');
   expect(content).not.toContain('<@null>');
+});
+
+it('alerts only Tripsitters for a team member’s webchat test', async () => {
+  const s = setup();
+  dbMock.users.findUnique.mockResolvedValue({ discord_id: null } as never);
+  dbMock.webchat_sessions.findFirst.mockResolvedValue({ id: 'guest-session', test_by: '123' } as never);
+  await remindUnansweredTripSitTicket(s.data, NOW);
+  expect(s.team.send).toHaveBeenCalledWith(expect.objectContaining({
+    content: expect.stringMatching(/^<@&tripsitter-role> A webchat guest/),
+    allowedMentions: { parse: [], roles: [TRIPSITTER_ROLE] },
+  }));
 });

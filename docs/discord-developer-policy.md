@@ -130,6 +130,13 @@ A support thread's **Get their attention** button stores only the time it was pr
 and it is deleted with the session. The guest's page then plays a sound made in the browser and flashes its tab.
 No notification or other service is involved. The time is included in guest privacy access.
 
+## Guest webchat team tests
+
+Team members can try webchat from the website's `/team/webchat` page. TripBot checks their current TeamTripSit role
+and gives the page a pass that lasts an hour; the pass itself is not stored. A request sent with it stores the team
+member's Discord ID with that webchat session, and it is deleted with the session. The support thread and the team's
+announcement say it is a test and who sent it, and only Tripsitters are alerted. No other service is involved.
+
 ## Guest webchat pictures
 
 Images and GIFs that volunteers post in a guest's support thread are shown in that guest's webchat. TripBot fetches
@@ -157,3 +164,12 @@ ephemeral replies.
 ## Website team access
 
 Website sign-in: TripBot reads your linked Discord account's current TeamTripSit role in the TripSit server to direct team members to the website team area. Only a membership yes/no is returned to the signed-in browser; this check does not save a role history or share data with outside services.
+
+## First-responder stats
+
+When a team member sends the first reply in a TripSit wait, TripBot stores their user ID and the reply time on the
+ticket. Only timestamps and that ID are read; message content is not stored. `/tripsit_stats helpers` shows the counts
+and median reply times to leads and moderators only, ephemeral by default, and never publicly ranks volunteers. The
+attribution is cleared 90 days after the reply (`pruneFirstResponders`), set to null on `/privacy delete` and the
+inactive-account purge, and counted in `/privacy get`. It uses only data from the TripSit server. No DMs, third-party
+services or new intents are involved.

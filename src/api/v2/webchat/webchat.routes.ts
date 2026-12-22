@@ -9,6 +9,7 @@ import {
 
 import { networkKey, guestAccess, bindGuestNetwork } from './webchat.moderation';
 import openGuestStream from './webchat.stream';
+import { testPassHolder } from './webchat.testPass';
 
 function browserContext(value: unknown): GuestBrowserContext | undefined {
   if (value === undefined) return undefined;
@@ -172,7 +173,9 @@ router.get('/media/:messageId/:index', wrap(async (req, res) => {
   res.send(media.body);
 }));
 router.post('/request', wrap(async (req, res) => {
-  const { displayName, triage, intro } = req.body ?? {};
+  const {
+    displayName, triage, intro, testPass,
+  } = req.body ?? {};
   if (typeof displayName !== 'string' || displayName.trim().length < 1 || displayName.trim().length > 32
     || /[\p{Cc}\p{Cf}@]/u.test(displayName) || /discord|clyde/i.test(displayName)
     || typeof triage !== 'string' || triage.length > 120
@@ -180,10 +183,15 @@ router.post('/request', wrap(async (req, res) => {
     throw new WebchatError(400, 'Enter a name (1–32 characters), substance details (up to 120), and your situation (1–1,100).');
   }
   const context = browserContext(req.body?.browserContext);
+  // A team member's test from the website's team portal. A pass that doesn't check out never becomes a real request.
+  const testBy = testPass === undefined ? null : testPassHolder(testPass);
+  if (testPass !== undefined && !testBy) {
+    throw new WebchatError(400, 'This test page has expired. Reload it to send a test request.');
+  }
   // Checked again before anything is written, in case support stopped being available.
   if (!(res.locals.guest as GuestSession | null)?.started_at && !await supportReady()) throw new WebchatError(503, UNAVAILABLE, 'UNAVAILABLE');
   const session = (res.locals.guest as GuestSession | null) ?? await issueSession(res);
-  await startGuestRequest(session, displayName.trim(), triage.trim(), intro.trim(), context);
+  await startGuestRequest(session, displayName.trim(), triage.trim(), intro.trim(), context, testBy);
   res.json(await guestState(session));
 }));
 router.post('/messages', wrap(async (req, res) => {

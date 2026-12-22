@@ -29,7 +29,7 @@ import { profile } from '../commands/g.learn';
 import getTripSitStatistics from '../commands/g.tripsitstats';
 import { getOrCreateGuild } from './dbRecords';
 import {
-  pruneModerationActions, pruneModThreads, purgeInactiveUsers, reconcileLiftedBans,
+  pruneFirstResponders, pruneModerationActions, pruneModThreads, purgeInactiveUsers, reconcileLiftedBans,
 } from '../commands/g.privacy';
 import { deleteDiscordPrivacyData, deleteStaleModThread } from '../../discord/utils/privacyDeletion';
 import { fetchGuildBanIds } from '../../discord/utils/guildBans';
@@ -988,6 +988,7 @@ async function enforceRetention(): Promise<void> {
   }
   await purgeInactiveUsers(new Date(), deleteDiscordPrivacyData);
   await pruneModerationActions();
+  await pruneFirstResponders();
   await pruneModThreads(deleteStaleModThread);
 }
 

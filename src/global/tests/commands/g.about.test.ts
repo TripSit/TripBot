@@ -38,6 +38,8 @@ describe('About', () => {
     expect(About.privacy).toContain('We do not send promotional DMs');
     expect(About.privacy).toContain('or delete ordinary Discord messages');
     expect(About.privacy).toContain('TripBot has no AI features');
+    expect(About.privacy).toContain('records who replied and when');
+    expect(About.privacy).toContain('cleared 90 days after the reply');
     expect(About.privacy).toContain('never used to train AI models');
     expect(About.privacy).not.toContain('/ai');
     expect(About.privacy).not.toContain('consent');
