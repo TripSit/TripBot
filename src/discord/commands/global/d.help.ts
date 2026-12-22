@@ -198,7 +198,7 @@ export const HELP_PAGES: HelpPage[] = [
           { commands: ['karma'], text: 'Karma you\'ve given and received.' },
           { commands: ['birthday set', 'birthday get'], text: 'Share your birthday (month and day only).' },
           { commands: ['timezone set', 'timezone get'], text: 'Let people know what time it is for you.' },
-          { commands: ['learn link', 'learn profile', 'learn unlink'], text: `Connect your [TripSit Learn](${tripsit.learnUrl}) account.` },
+          { commands: ['learn profile', 'learn unlink'], text: `Show or unlink your [TripSit Learn](${tripsit.learnUrl}) courses.` },
         ],
       },
       {

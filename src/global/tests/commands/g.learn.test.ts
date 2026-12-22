@@ -1,11 +1,13 @@
 import { DateTime } from 'luxon';
 import {
-  help, link, linkByDiscordId, profile, unlink,
+  help, linkByDiscordId, profile, unlink,
 } from '../../commands/g.learn';
 
 const mocks = vi.hoisted(() => ({
   tripbot: {
-    users: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    users: {
+      findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn(), upsert: vi.fn(),
+    },
   },
   moodle: {
     mdl_user: { findFirst: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
@@ -27,34 +29,13 @@ describe('learn help', () => {
   });
 });
 
-describe('learn link', () => {
-  it('requires a known user', async () => {
-    mocks.tripbot.users.findUnique.mockResolvedValueOnce(null);
-    expect(await link('a@b.c', '1')).toMatch(/No user found with that Discord/);
-  });
-
-  it('requires a matching moodle email', async () => {
-    mocks.tripbot.users.findUnique.mockResolvedValueOnce({ id: 'u' });
-    mocks.moodle.mdl_user.findFirst.mockResolvedValueOnce(null);
-    expect(await link('a@b.c', '1')).toMatch(/No user found with that email/);
-  });
-
-  it('stores the moodle username', async () => {
-    mocks.tripbot.users.findUnique.mockResolvedValueOnce({ id: 'u' });
-    mocks.moodle.mdl_user.findFirst.mockResolvedValueOnce({ username: 'mu' });
-    mocks.tripbot.users.update.mockResolvedValueOnce({});
-    expect(await link('a@b.c', '1')).toContain('(mu)');
-    expect(mocks.tripbot.users.update).toHaveBeenCalledWith({ where: { id: 'u' }, data: { moodle_id: 'mu' } });
-  });
-});
-
 describe('learn linkByDiscordId', () => {
   const { mdl_user: moodleUsers, mdl_auth_oidc_token: logins } = mocks.moodle;
 
   beforeEach(() => {
     moodleUsers.findMany.mockReset().mockResolvedValue([]);
     logins.findMany.mockReset().mockResolvedValue([]);
-    mocks.tripbot.users.update.mockReset().mockResolvedValue({});
+    mocks.tripbot.users.upsert.mockReset().mockResolvedValue({});
     mocks.keycloakUser.mockReset().mockResolvedValue({ id: 'kc', email: 'a@b.c', emailVerified: true });
   });
 
@@ -64,7 +45,9 @@ describe('learn linkByDiscordId', () => {
     expect(await linkByDiscordId('1')).toBe('linked');
     expect(logins.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: { userid: true } }));
     expect(moodleUsers.findMany).toHaveBeenCalledTimes(1);
-    expect(mocks.tripbot.users.update).toHaveBeenCalledWith({ where: { discord_id: '1' }, data: { moodle_id: 'mu' } });
+    expect(mocks.tripbot.users.upsert).toHaveBeenCalledWith({
+      where: { discord_id: '1' }, create: { discord_id: '1', moodle_id: 'mu' }, update: { moodle_id: 'mu' },
+    });
   });
 
   it('falls back to the verified email, also when the login table is unreadable', async () => {
@@ -88,7 +71,7 @@ describe('learn linkByDiscordId', () => {
     expect(await linkByDiscordId('1')).toBe('not_found');
     mocks.keycloakUser.mockResolvedValue(null);
     expect(await linkByDiscordId('1')).toBe('not_found');
-    expect(mocks.tripbot.users.update).not.toHaveBeenCalled();
+    expect(mocks.tripbot.users.upsert).not.toHaveBeenCalled();
   });
 
   it('reports an outage as a failure, not as a missing account', async () => {

@@ -522,11 +522,14 @@ async function helper(
    ${guild.name} is run by volunteers and we're always looking for people who want to help out!
   
   While we do value lived/living experience with drug use it is not required to be an effective Helper: \
-as long as you have a general understanding of how drugs work and how hey interact with mental health conditions we do not require a formal education for users interested in taking on the helper role. 
+as long as you have a general understanding of how drugs work and how they interact with mental health conditions we do not require a formal education for users interested in taking on the helper role.
   
-  > In order to ensure quality for the participants, we have built a training program that we ask all helpers to complete. Please visit the [Trip Sit Learn](${env.MOODLE_URL}) portal and complete the Intro to Tripsitting course.
+  > In order to ensure quality for the participants, we have built a training program that we ask all helpers to complete.
 
-  Sign in there with a TripSit account that has your Discord connected, and once you complete the course you can click the button below.
+  **How to become a Helper**
+  1. Sign in to [TripSit Learn](${env.MOODLE_URL}) with a TripSit account that has your Discord connected.
+  2. Complete the Intro to Tripsitting course.
+  3. Click the button below. I'll check that you completed the course, and there's nothing to link by hand.
   
   **While the Helper is not a formal team position, it's a way to signify you want to help out and potentially become a tripsitter.**
   `;
@@ -583,7 +586,7 @@ async function checkHelperCourse(interaction: ButtonInteraction): Promise<boolea
   } else if (!learnProfile.fullName) {
     content = stripIndents`I couldn't find a TripSit Learn account that belongs to your Discord account.
 
-      Sign in to [Trip Sit Learn](<${env.MOODLE_URL}>) with a TripSit account that has your Discord connected, then click the button again. If that doesn't work, use \`/learn link\``;
+      Sign in to [Trip Sit Learn](<${env.MOODLE_URL}>) with a TripSit account that has your Discord connected, then click the button again. If that doesn't work, ask the team for help!`;
   }
   await interaction.reply({ content, flags: MessageFlags.Ephemeral });
   return false;

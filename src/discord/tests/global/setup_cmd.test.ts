@@ -85,6 +85,9 @@ describe('setup command', () => {
     it('posts the helper sign-up message', async () => {
       const { stub, channel } = await run({ channel_tripsit: 'a', channel_tripsitmeta: 'b', role_helper: 'h' });
       expect(channel.send).toHaveBeenCalledTimes(1);
+      const [embed] = (channel.send.mock.calls[0][0] as { embeds: { data: { description: string } }[] }).embeds;
+      expect(embed.data.description).toContain('has your Discord connected');
+      expect(embed.data.description).not.toContain('/learn link');
       expect(stub.editReply).toHaveBeenCalledWith({ content: 'Done!' });
     });
   });

@@ -6,7 +6,7 @@ import { lastReply, slashStub } from '../../../vitest/utils/commandStubs';
 
 const e = env as unknown as Record<string, string>;
 const mocks = vi.hoisted(() => ({
-  idose: vi.fn(), runPager: vi.fn(), combo: vi.fn(), help: vi.fn(), link: vi.fn(), unlink: vi.fn(), profile: vi.fn(), getMember: vi.fn(),
+  idose: vi.fn(), runPager: vi.fn(), combo: vi.fn(), help: vi.fn(), linkByDiscordId: vi.fn(), unlink: vi.fn(), profile: vi.fn(), getMember: vi.fn(),
 }));
 
 vi.mock('../../utils/context', () => ({ default: vi.fn(async () => 'ctx') }));
@@ -14,7 +14,7 @@ vi.mock('../../../global/commands/g.idose', () => ({ idose: mocks.idose }));
 vi.mock('../../utils/pager', () => ({ runPager: mocks.runPager, default: mocks.runPager }));
 vi.mock('../../../global/commands/g.combo', () => ({ combo: mocks.combo }));
 vi.mock('../../../global/commands/g.learn', () => ({
-  help: mocks.help, link: mocks.link, unlink: mocks.unlink, profile: mocks.profile,
+  help: mocks.help, linkByDiscordId: mocks.linkByDiscordId, unlink: mocks.unlink, profile: mocks.profile,
 }));
 vi.mock('../../utils/guildMemberLookup', () => ({ getDiscordMember: mocks.getMember }));
 
@@ -182,29 +182,35 @@ describe('learn', () => {
     expect(embedOf(stub).title).toBe('T');
   });
 
-  it('links accounts privately, validating the email', async () => {
-    mocks.link.mockResolvedValue('linked!');
-    const ok = slashStub({ subcommand: 'link', options: { email: 'a@b.c' } });
-    await dLearn.execute(ok as never);
-    expect(ok.deferReply).toHaveBeenCalledWith({ flags: 64 });
-    expect(mocks.link).toHaveBeenCalledWith('a@b.c', 'u1');
-    const bad = slashStub({ subcommand: 'link', options: { email: 'nope' } });
-    await dLearn.execute(bad as never);
-    expect(embedOf(bad).description).toContain("doesn't look like a valid email");
+  it('has no way to link an account by typing an email', () => {
+    const { options } = dLearn.data.toJSON() as { options: Array<{ name: string }> };
+    expect(options.map(option => option.name)).toEqual(['help', 'unlink', 'profile']);
   });
 
-  it('lets only the owner link or unlink other users', async () => {
-    mocks.link.mockResolvedValue('linked!');
+  it('finds your own account by Discord ID, but never links someone else', async () => {
+    mocks.profile.mockReset().mockResolvedValueOnce({}).mockResolvedValueOnce(profileData());
+    mocks.linkByDiscordId.mockReset().mockResolvedValue('linked');
+    const self = slashStub({ subcommand: 'profile', member: { id: 'u1', displayName: 'Ally' } });
+    await dLearn.execute(self as never);
+    expect(mocks.linkByDiscordId).toHaveBeenCalledWith('u1');
+    expect(embedOf(self).fields).toHaveLength(2);
+
+    mocks.profile.mockResolvedValue({});
+    mocks.getMember.mockResolvedValue([{ id: 'other', displayName: 'Bob' }]);
+    const other = slashStub({ subcommand: 'profile', options: { user: 'bob' } });
+    await dLearn.execute(other as never);
+    expect(embedOf(other).description).toContain('does not have a linked TSL account');
+    expect(mocks.linkByDiscordId).toHaveBeenCalledTimes(1);
+
+    mocks.linkByDiscordId.mockResolvedValue('failed');
+    const failed = slashStub({ subcommand: 'profile', member: { id: 'u1', displayName: 'Ally' } });
+    await dLearn.execute(failed as never);
+    expect(embedOf(failed).description).toContain('try again in a few minutes');
+    mocks.linkByDiscordId.mockResolvedValue('not_found');
+  });
+
+  it('unlinks privately, and lets only the owner unlink other users', async () => {
     mocks.unlink.mockResolvedValue('unlinked!');
-    const denied = slashStub({ subcommand: 'link', options: { email: 'a@b.c', discord_id: '999' } });
-    await dLearn.execute(denied as never);
-    expect(embedOf(denied).description).toContain('not allowed');
-    const owner = slashStub({ subcommand: 'link', options: { email: 'a@b.c', discord_id: '999' }, user: { id: ownerId() } });
-    await dLearn.execute(owner as never);
-    expect(mocks.link).toHaveBeenCalledWith('a@b.c', '999');
-    const badEmail = slashStub({ subcommand: 'link', options: { email: 'nope', discord_id: '999' }, user: { id: ownerId() } });
-    await dLearn.execute(badEmail as never);
-    expect(embedOf(badEmail).description).toContain('valid email');
     const unlinkDenied = slashStub({ subcommand: 'unlink', options: { discord_id: '999' } });
     await dLearn.execute(unlinkDenied as never);
     expect(embedOf(unlinkDenied).description).toContain('not allowed');
@@ -214,6 +220,7 @@ describe('learn', () => {
     const self = slashStub({ subcommand: 'unlink' });
     await dLearn.execute(self as never);
     expect(mocks.unlink).toHaveBeenLastCalledWith('u1');
+    expect(self.deferReply).toHaveBeenCalledWith({ flags: 64 });
   });
 
   it('shows learning profiles', async () => {

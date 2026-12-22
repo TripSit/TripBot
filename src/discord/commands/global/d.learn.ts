@@ -10,7 +10,7 @@ import { SlashCommand } from '../../@types/commandDef';
 import { embedTemplate, errorEmbed } from '../../utils/embedTemplate';
 import {
   help,
-  link,
+  linkByDiscordId,
   unlink,
   profile,
 } from '../../../global/commands/g.learn';
@@ -27,39 +27,6 @@ async function moodleHelp():Promise<EmbedBuilder> {
     .setFooter({
       text: helpData.footer,
     });
-}
-
-async function moodleLink(
-  interaction:ChatInputCommandInteraction,
-):Promise<EmbedBuilder> {
-  // Check if the discord_id option was used
-  if (interaction.options.getString('discord_id')) {
-    if (interaction.user.id !== env.DISCORD_OWNER_ID) {
-      return errorEmbed('You are not allowed to use this option!');
-    }
-
-    // Check if the email given is valid
-    if (!interaction.options.getString('email', true).includes('@')) {
-      return errorEmbed('That doesn\'t look like a valid email address!');
-    }
-
-    return embedTemplate()
-      .setDescription(await link(
-        interaction.options.getString('email', true),
-        interaction.options.getString('discord_id', true),
-      ));
-  }
-
-  // Check if the email given is valid
-  if (!interaction.options.getString('email', true).includes('@')) {
-    return errorEmbed('That doesn\'t look like a valid email address!');
-  }
-
-  return embedTemplate()
-    .setDescription(await link(
-      interaction.options.getString('email', true),
-      interaction.user.id,
-    ));
 }
 
 async function moodleUnlink(
@@ -115,12 +82,19 @@ async function moodleProfile(
       .setDescription('Member not found!');
   }
 
-  const moodleProfileData = await profile(discordMember.id);
+  let moodleProfileData = await profile(discordMember.id);
+
+  // Only look up the member's own account: checking someone else's profile must not link it for them
+  if (!moodleProfileData.fullName && discordMember.id === interaction.user.id) {
+    const result = await linkByDiscordId(interaction.user.id);
+    if (result === 'failed') return errorEmbed('I couldn\'t check TripSit Learn just now. Please try again in a few minutes!');
+    if (result === 'linked') moodleProfileData = await profile(interaction.user.id);
+  }
 
   if (!moodleProfileData.fullName) {
     return new EmbedBuilder()
       .setDescription(`${discordMember.displayName} does not have a linked TSL account!
-      Ask them to sign up and use \`/learn link\` to link their account!
+      To link one, sign in to [TripSit Learn](${env.MOODLE_URL}) with a TripSit account that has Discord connected, then use \`/learn profile\`.
       `);
   }
 
@@ -177,14 +151,6 @@ export const dLearn: SlashCommand = {
       .addBooleanOption(option => option.setName('ephemeral')
         .setDescription('Set to "True" to show the response only to you')))
     .addSubcommand(subcommand => subcommand
-      .setName('link')
-      .setDescription('Link your discord with your TripSitLearn account')
-      .addStringOption(option => option.setName('email')
-        .setDescription('What email did you use to register on moodle?')
-        .setRequired(true))
-      .addStringOption(option => option.setName('discord_id')
-        .setDescription('Ignore this, admin use only!')))
-    .addSubcommand(subcommand => subcommand
       .setName('unlink')
       .setDescription('Unlink your discord with your TripSitLearn account')
       .addStringOption(option => option.setName('discord_id')
@@ -203,7 +169,7 @@ export const dLearn: SlashCommand = {
     let embed = embedTemplate();
     const subcommand = interaction.options.getSubcommand();
 
-    if (subcommand === 'link' || subcommand === 'unlink') {
+    if (subcommand === 'unlink') {
       ephemeral = MessageFlags.Ephemeral;
     }
     await interaction.deferReply({ flags: ephemeral });
@@ -211,9 +177,6 @@ export const dLearn: SlashCommand = {
     switch (subcommand) {
       case 'help':
         embed = await moodleHelp();
-        break;
-      case 'link':
-        embed = await moodleLink(interaction);
         break;
       case 'unlink':
         embed = await moodleUnlink(interaction);
