@@ -29,13 +29,16 @@ import { missingPermission } from '../../utils/checkPermissions';
 import { applicationSetup } from '../../utils/application';
 import { paginationEmbed } from '../../utils/pagination';
 import { embedTemplate } from '../../utils/embedTemplate';
-import { profile } from '../../../global/commands/g.learn';
+import { linkByDiscordId, profile } from '../../../global/commands/g.learn';
 import tripsitInfo from '../../../global/commands/g.about';
 import { getOrCreateGuild, getOrCreateUser } from '../../../global/utils/dbRecords';
 import { awaitModal } from '../../utils/awaitModal';
 import { techHelpButtonRows, tripsitIssueTypes } from '../../utils/techHelp';
 
 const F = f(__filename);
+
+/** How long the helper button waits for the TripSit Learn account lookup before asking for another click. */
+const LEARN_LOOKUP_TIMEOUT_MS = 1500;
 
 const channelOnly = 'You must run this in the channel you want the prompt to be in!';
 const SETUP_GUILD_ONLY = 'You must run this in the guild you want the prompt to be in!';
@@ -523,7 +526,7 @@ as long as you have a general understanding of how drugs work and how hey intera
   
   > In order to ensure quality for the participants, we have built a training program that we ask all helpers to complete. Please visit the [Trip Sit Learn](${env.MOODLE_URL}) portal and complete the Intro to Tripsitting course.
 
-  Then use \`/learn link\` to link your Trip Sit Learn account to your Discord account, and once you complete the course you'll get permissions to click the button below.
+  Sign in there with a TripSit account that has your Discord connected, and once you complete the course you can click the button below.
   
   **While the Helper is not a formal team position, it's a way to signify you want to help out and potentially become a tripsitter.**
   `;
@@ -551,6 +554,39 @@ as long as you have a general understanding of how drugs work and how hey intera
   await interaction.editReply({
     content: 'Done!',
   });
+}
+
+/** Checks TripSit Learn for the course helpers need, and tells the member what is missing when they can't continue. */
+async function checkHelperCourse(interaction: ButtonInteraction): Promise<boolean> {
+  const hasCourse = (learnProfile: Awaited<ReturnType<typeof profile>>) => learnProfile.completedCourses
+    ?.toString().includes('Intro to Tripsitting') ?? false;
+
+  let learnProfile = await profile(interaction.user.id);
+  if (hasCourse(learnProfile)) return true;
+
+  // No link yet, or a link to an account without the course: look for the account they sign in to Learn with.
+  // The form can only be shown as the first reply, within Discord's three seconds, so don't wait for a slow lookup.
+  let timer: NodeJS.Timeout | undefined;
+  const result = await Promise.race([
+    linkByDiscordId(interaction.user.id),
+    new Promise<'slow'>(resolve => { timer = setTimeout(() => resolve('slow'), LEARN_LOOKUP_TIMEOUT_MS); }),
+  ]);
+  clearTimeout(timer);
+  if (result === 'linked') learnProfile = await profile(interaction.user.id);
+  if (hasCourse(learnProfile)) return true;
+
+  let content = stripIndents`You need to complete the Intro to Tripsitting course first! Visit [Trip Sit Learn](<${env.MOODLE_URL}>)!`;
+  if (result === 'slow') {
+    content = 'I\'m still looking up your TripSit Learn account. Please click the button again in a few seconds!';
+  } else if (result === 'failed') {
+    content = 'I couldn\'t check TripSit Learn just now. Please try again in a few minutes!';
+  } else if (!learnProfile.fullName) {
+    content = stripIndents`I couldn't find a TripSit Learn account that belongs to your Discord account.
+
+      Sign in to [Trip Sit Learn](<${env.MOODLE_URL}>) with a TripSit account that has your Discord connected, then click the button again. If that doesn't work, use \`/learn link\``;
+  }
+  await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  return false;
 }
 
 export async function helperButton(
@@ -609,25 +645,7 @@ export async function helperButton(
     return;
   }
 
-  const moodleProfile = await profile(interaction.user.id);
-  log.debug(F, `Moodle Profile: ${JSON.stringify(moodleProfile, null, 2)}`);
-  if (!moodleProfile.fullName) {
-    await interaction.reply({
-      content: stripIndents`You need to link your Trip Sit Learn account to your Discord account first!
-
-      Visit [Trip Sit Learn](<${env.MOODLE_URL}>) to create an account and then use \`/learn link\``,
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
-
-  if (moodleProfile.completedCourses.toString().indexOf('Intro to Tripsitting') === -1) {
-    await interaction.reply({
-      content: stripIndents`You need to complete the Intro to Tripsitting course first! Visit [Trip Sit Learn](<${env.MOODLE_URL}>)!`,
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
+  if (!await checkHelperCourse(interaction)) return;
 
   const userHasBeenAHelper = Boolean(userData.last_was_helper);
 

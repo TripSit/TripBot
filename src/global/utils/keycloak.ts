@@ -128,6 +128,22 @@ export async function getDiscordIdFromFederatedIdentity(userId: string): Promise
   }
 }
 
+/** Finds the Keycloak user whose linked Discord account has this ID, or null when nobody has linked it. */
+export async function getKeycloakUserByDiscordId(discordId: string): Promise<UserRepresentation | null> {
+  const adminClient = await getAdminClient();
+  const query = {
+    idpAlias: 'discord',
+    idpUserId: discordId,
+    max: 2,
+    realm: process.env.KEYCLOAK_REALM ?? 'TripSit',
+  };
+  const users = await adminClient.users.find(query);
+  if (users.length !== 1 || !users[0].id) return null;
+
+  // Keycloak ignores filters it doesn't know and would then return unrelated users, so confirm the link itself
+  return await lookupDiscordId(users[0].id) === discordId ? users[0] : null;
+}
+
 // Helper function to fetch all users, one page at a time, stopping at the first page that is not full
 async function fetchAllUsers(): Promise<UserRepresentation[]> {
   const adminClient = await getAdminClient();

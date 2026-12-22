@@ -3,6 +3,7 @@ import { stripIndents } from 'common-tags';
 import { DateTime } from 'luxon';
 import tripbotDb from '../../prisma/tripbot/client';
 import moodleDb from '../../prisma/moodle/client';
+import { getKeycloakUserByDiscordId } from '../utils/keycloak';
 
 const F = f(__filename);
 
@@ -86,6 +87,67 @@ export async function link(
 
   return stripIndents`You have linked the moodle account - ${email} (${moodleUserData.username}) - with Discord account ${discordId}
   Use the /learn profile command to see the profile!`;
+}
+
+/** The username of the one active Moodle account that belongs to this Keycloak user, or null. */
+async function findMoodleUsername(
+  keycloakId: string,
+  verifiedEmail: string | null,
+): Promise<string | null> {
+  const activeUser = {
+    mnethostid: 1, deleted: false, confirmed: true, suspended: false,
+  };
+
+  try {
+    // Moodle's OpenID Connect plugin keeps the Keycloak user ID. This table also holds tokens: never select those.
+    const logins = await moodleDb.mdl_auth_oidc_token.findMany({
+      where: { oidcuniqid: keycloakId, userid: { gt: 0 } },
+      select: { userid: true },
+    });
+    if (logins.length > 0) {
+      const users = await moodleDb.mdl_user.findMany({
+        where: { ...activeUser, id: { in: logins.map(login => login.userid) } },
+        select: { username: true },
+        take: 2,
+      });
+      if (users.length === 1) return users[0].username;
+    }
+  } catch (err) {
+    // The table may be unreadable for the bot's Moodle login. If Moodle itself is down, the next query throws too.
+    log.warn(F, `findMoodleUsername: could not read the OpenID Connect logins: ${err}`);
+  }
+
+  if (!verifiedEmail) return null;
+  const users = await moodleDb.mdl_user.findMany({
+    where: { ...activeUser, email: verifiedEmail },
+    select: { username: true },
+    take: 2,
+  });
+  // Moodle can allow several accounts per email, and then there is no telling which one is theirs
+  return users.length === 1 ? users[0].username : null;
+}
+
+/**
+ * Links a Discord user to their TripSit Learn account through the TripSit (Keycloak) account that both sign in with.
+ * Only call this for the person who is asking: it stores the link on their record.
+ */
+export async function linkByDiscordId(discordId: string): Promise<'linked' | 'not_found' | 'failed'> {
+  try {
+    const keycloakUser = await getKeycloakUserByDiscordId(discordId);
+    if (!keycloakUser?.id) return 'not_found';
+
+    const username = await findMoodleUsername(
+      keycloakUser.id,
+      keycloakUser.emailVerified && keycloakUser.email ? keycloakUser.email : null,
+    );
+    if (!username) return 'not_found';
+
+    await tripbotDb.users.update({ where: { discord_id: discordId }, data: { moodle_id: username } });
+    return 'linked';
+  } catch (err) {
+    log.error(F, `linkByDiscordId: lookup failed: ${err}`);
+    return 'failed';
+  }
 }
 
 export async function unlink(

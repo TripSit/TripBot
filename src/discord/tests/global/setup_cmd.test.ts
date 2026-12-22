@@ -7,14 +7,14 @@ import { slashStub, resolvingModal, pendingModal } from '../../../vitest/utils/c
 import { flushPromises, stubInstance } from '../../../vitest/utils/discordStubs';
 
 const mocks = vi.hoisted(() => ({
-  missing: vi.fn(), appSetup: vi.fn(), paginate: vi.fn(), profile: vi.fn(), guild: vi.fn(), user: vi.fn(),
+  missing: vi.fn(), appSetup: vi.fn(), paginate: vi.fn(), profile: vi.fn(), linkByDiscordId: vi.fn(), guild: vi.fn(), user: vi.fn(),
 }));
 
 vi.mock('../../utils/context', () => ({ default: vi.fn(async () => 'ctx') }));
 vi.mock('../../utils/checkPermissions', () => ({ missingPermission: mocks.missing }));
 vi.mock('../../utils/application', () => ({ applicationSetup: mocks.appSetup }));
 vi.mock('../../utils/pagination', () => ({ paginationEmbed: mocks.paginate }));
-vi.mock('../../../global/commands/g.learn', () => ({ profile: mocks.profile }));
+vi.mock('../../../global/commands/g.learn', () => ({ profile: mocks.profile, linkByDiscordId: mocks.linkByDiscordId }));
 vi.mock('../../../global/utils/dbRecords', () => ({ getOrCreateGuild: mocks.guild, getOrCreateUser: mocks.user }));
 
 const e = env as unknown as Record<string, string>;
@@ -261,6 +261,7 @@ describe('helperButton', () => {
     mocks.guild.mockResolvedValue(guildRow());
     mocks.user.mockResolvedValue({ id: 'db1' });
     mocks.profile.mockResolvedValue({ fullName: 'Name', completedCourses: ['Intro to Tripsitting'] });
+    mocks.linkByDiscordId.mockReset().mockResolvedValue('not_found');
     db.users.findUnique = vi.fn().mockResolvedValue({ last_was_helper: null }) as never;
     db.users.upsert = vi.fn() as never;
   });
@@ -282,11 +283,51 @@ describe('helperButton', () => {
     mocks.profile.mockResolvedValueOnce({ fullName: null });
     const c = press();
     await helperButton(c as never);
-    expect(content(c)).toContain('link your Trip Sit Learn');
+    expect(content(c)).toContain('find a TripSit Learn account');
     mocks.profile.mockResolvedValueOnce({ fullName: 'N', completedCourses: [] });
     const d = press();
     await helperButton(d as never);
     expect(content(d)).toContain('Intro to Tripsitting');
+  });
+
+  it('finds the Learn account by Discord ID when nothing is linked or the linked account lacks the course', async () => {
+    for (const before of [{}, { fullName: 'N', completedCourses: [] }]) {
+      mocks.profile.mockResolvedValueOnce(before);
+      mocks.linkByDiscordId.mockResolvedValueOnce('linked');
+      const b = press();
+      // eslint-disable-next-line no-await-in-loop
+      await helperButton(b as never);
+      expect(mocks.linkByDiscordId).toHaveBeenLastCalledWith('u1');
+      expect(b.showModal).toHaveBeenCalled();
+    }
+  });
+
+  it('skips the lookup for members whose linked account has the course', async () => {
+    const b = press();
+    await helperButton(b as never);
+    expect(b.showModal).toHaveBeenCalled();
+    expect(mocks.linkByDiscordId).not.toHaveBeenCalled();
+  });
+
+  it('says so when the lookup fails or is too slow for the form', async () => {
+    mocks.profile.mockResolvedValue({});
+    mocks.linkByDiscordId.mockResolvedValueOnce('failed');
+    const failed = press();
+    await helperButton(failed as never);
+    expect(content(failed)).toContain('try again in a few minutes');
+
+    vi.useFakeTimers();
+    try {
+      mocks.linkByDiscordId.mockReturnValueOnce(new Promise(() => { /* never settles */ }));
+      const slow = press();
+      const done = helperButton(slow as never);
+      await vi.advanceTimersByTimeAsync(1500);
+      await done;
+      expect(content(slow)).toContain('click the button again');
+      expect(slow.showModal).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('handles deleted roles', async () => {

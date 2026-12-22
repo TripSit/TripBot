@@ -173,3 +173,11 @@ and median reply times to leads and moderators only, ephemeral by default, and n
 attribution is cleared 90 days after the reply (`pruneFirstResponders`), set to null on `/privacy delete` and the
 inactive-account purge, and counted in `/privacy get`. It uses only data from the TripSit server. No DMs, third-party
 services or new intents are involved.
+
+## Helper course check
+
+When a member clicks the helper button, TripBot looks up the TripSit (Keycloak) account linked to their Discord ID and
+the TripSit Learn (Moodle) account that belongs to it, to see whether they completed the course. Both are TripSit's own
+services, and Discord IDs are only sent to Keycloak, which already holds them from the member's own sign-in. Only the
+TripSit Learn username is stored, on the member's TripBot record, and `/learn unlink` removes it. The lookup runs only
+for the member who clicked, never for other members or in the background.

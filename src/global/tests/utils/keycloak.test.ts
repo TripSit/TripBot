@@ -45,6 +45,27 @@ describe('getAdminClient', () => {
   });
 });
 
+describe('getKeycloakUserByDiscordId', () => {
+  it('returns the user whose Discord link matches', async () => {
+    const { mod, users } = await load();
+    users.find.mockResolvedValue([{ id: 'kc1' }]);
+    users.listFederatedIdentities.mockResolvedValue([discord('123')]);
+    expect(await mod.getKeycloakUserByDiscordId('123')).toEqual({ id: 'kc1' });
+    expect(users.find).toHaveBeenCalledWith(expect.objectContaining({ idpAlias: 'discord', idpUserId: '123' }));
+  });
+
+  it('rejects unrelated, ambiguous and missing results', async () => {
+    const { mod, users } = await load();
+    users.listFederatedIdentities.mockResolvedValue([discord('999')]);
+    users.find.mockResolvedValue([{ id: 'kc1' }]);
+    expect(await mod.getKeycloakUserByDiscordId('123')).toBeNull();
+    users.find.mockResolvedValue([{ id: 'kc1' }, { id: 'kc2' }]);
+    expect(await mod.getKeycloakUserByDiscordId('123')).toBeNull();
+    users.find.mockResolvedValue([]);
+    expect(await mod.getKeycloakUserByDiscordId('123')).toBeNull();
+  });
+});
+
 describe('getDiscordIdFromFederatedIdentity', () => {
   it('returns the discord user id and caches it', async () => {
     const { mod, users } = await load();

@@ -739,7 +739,7 @@ async function checkMoodle() { // eslint-disable-line
 
                     Thanks so much for taking the time to learn with us, we hope you enjoyed it!
 
-                    You're receiving this one-time message because you linked your TripSit Learn account with \`/learn\` and completed this course.
+                    You're receiving this one-time message because your TripSit Learn account is linked to TripBot and you completed this course.
                     `),
                 ],
               });
