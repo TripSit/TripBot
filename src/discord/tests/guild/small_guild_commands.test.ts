@@ -368,6 +368,7 @@ describe('report setup check', () => {
     const stub = slashStub({ options: { target: 'x' } });
     expect(await dReport.execute(stub as never)).toBe(false);
     expect(stub.editReply).toHaveBeenCalledWith(expect.stringContaining('not been set up'));
+    expect(stub.editReply).not.toHaveBeenCalledWith(expect.stringContaining('/cooperative'));
   });
 });
 
