@@ -948,7 +948,9 @@ describe('diary entries', () => {
     await werewolfButton(click as never);
     await vi.waitFor(() => expect(submit.reply).toHaveBeenCalled());
 
-    expect(click.showModal).toHaveBeenCalled();
+    const modal = (click.showModal.mock.calls[0] as unknown as [{ toJSON: () => { custom_id: string; components: unknown[] } }])[0].toJSON();
+    expect(modal.custom_id).toBe('werewolfDiary~int1');
+    expect(modal.components[0]).toMatchObject({ label: 'Dear Diary,', component: { custom_id: 'werewolfDiaryEntry', required: true } });
     expect(dbMock.werewolf_diary_entries.create).toHaveBeenCalledWith({
       data: {
         game_id: GAME, discord_id: 'u1', day: 2, entry: 'dear diary',

@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { DateTime } from 'luxon';
 import {
   Prisma, werewolf_games, werewolf_night_action, werewolf_phase, werewolf_players, werewolf_role, werewolf_team,
@@ -88,7 +89,7 @@ export function assignRoles(
 ): { discord_id: string; role: werewolf_role; team: werewolf_team }[] {
   const shuffled = [...playerIds];
   for (let i = shuffled.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = randomInt(i + 1);
     [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
   }
 

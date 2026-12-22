@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
+  LabelBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 
 export const WerewolfModalId = {
@@ -11,9 +11,10 @@ export function diaryModal(day: number, interactionId: string): ModalBuilder {
   return new ModalBuilder()
     .setCustomId(`${WerewolfModalId.DIARY}~${interactionId}`)
     .setTitle(`My Diary on Night ${day}`)
-    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder()
+    .addLabelComponents(new LabelBuilder()
       .setLabel('Dear Diary,')
-      .setStyle(TextInputStyle.Paragraph)
-      .setCustomId(WerewolfModalId.DIARY_ENTRY)
-      .setRequired(true)));
+      .setTextInputComponent(new TextInputBuilder()
+        .setStyle(TextInputStyle.Paragraph)
+        .setCustomId(WerewolfModalId.DIARY_ENTRY)
+        .setRequired(true)));
 }
