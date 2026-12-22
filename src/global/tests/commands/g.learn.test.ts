@@ -1,20 +1,25 @@
 import { DateTime } from 'luxon';
 import {
-  help, link, profile, unlink,
+  help, linkByDiscordId, profile, unlink,
 } from '../../commands/g.learn';
 
 const mocks = vi.hoisted(() => ({
   tripbot: {
-    users: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    users: {
+      findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn(), upsert: vi.fn(),
+    },
   },
   moodle: {
     mdl_user: { findFirst: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
     mdl_user_enrolments: { findMany: vi.fn() },
+    mdl_auth_oidc_token: { findMany: vi.fn() },
   },
+  keycloakUser: vi.fn(),
 }));
 
 vi.mock('../../../prisma/tripbot/client', () => ({ default: mocks.tripbot }));
 vi.mock('../../../prisma/moodle/client', () => ({ default: mocks.moodle }));
+vi.mock('../../utils/keycloak', () => ({ getKeycloakUserByDiscordId: mocks.keycloakUser }));
 
 describe('learn help', () => {
   it('describes TripSit Learn', async () => {
@@ -24,24 +29,56 @@ describe('learn help', () => {
   });
 });
 
-describe('learn link', () => {
-  it('requires a known user', async () => {
-    mocks.tripbot.users.findUnique.mockResolvedValueOnce(null);
-    expect(await link('a@b.c', '1')).toMatch(/No user found with that Discord/);
+describe('learn linkByDiscordId', () => {
+  const { mdl_user: moodleUsers, mdl_auth_oidc_token: logins } = mocks.moodle;
+
+  beforeEach(() => {
+    moodleUsers.findMany.mockReset().mockResolvedValue([]);
+    logins.findMany.mockReset().mockResolvedValue([]);
+    mocks.tripbot.users.upsert.mockReset().mockResolvedValue({});
+    mocks.keycloakUser.mockReset().mockResolvedValue({ id: 'kc', email: 'a@b.c', emailVerified: true });
   });
 
-  it('requires a matching moodle email', async () => {
-    mocks.tripbot.users.findUnique.mockResolvedValueOnce({ id: 'u' });
-    mocks.moodle.mdl_user.findFirst.mockResolvedValueOnce(null);
-    expect(await link('a@b.c', '1')).toMatch(/No user found with that email/);
+  it('links the account that signed in with the Keycloak ID, without reading its tokens', async () => {
+    logins.findMany.mockResolvedValue([{ userid: 5n }]);
+    moodleUsers.findMany.mockResolvedValue([{ username: 'mu' }]);
+    expect(await linkByDiscordId('1')).toBe('linked');
+    expect(logins.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: { userid: true } }));
+    expect(moodleUsers.findMany).toHaveBeenCalledTimes(1);
+    expect(mocks.tripbot.users.upsert).toHaveBeenCalledWith({
+      where: { discord_id: '1' }, create: { discord_id: '1', moodle_id: 'mu' }, update: { moodle_id: 'mu' },
+    });
   });
 
-  it('stores the moodle username', async () => {
-    mocks.tripbot.users.findUnique.mockResolvedValueOnce({ id: 'u' });
-    mocks.moodle.mdl_user.findFirst.mockResolvedValueOnce({ username: 'mu' });
-    mocks.tripbot.users.update.mockResolvedValueOnce({});
-    expect(await link('a@b.c', '1')).toContain('(mu)');
-    expect(mocks.tripbot.users.update).toHaveBeenCalledWith({ where: { id: 'u' }, data: { moodle_id: 'mu' } });
+  it('falls back to the verified email, also when the login table is unreadable', async () => {
+    moodleUsers.findMany.mockResolvedValue([{ username: 'mu' }]);
+    expect(await linkByDiscordId('1')).toBe('linked');
+    logins.findMany.mockRejectedValue(new Error('denied'));
+    expect(await linkByDiscordId('1')).toBe('linked');
+    expect(moodleUsers.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: {
+        email: 'a@b.c', mnethostid: 1, deleted: false, confirmed: true, suspended: false,
+      },
+    }));
+  });
+
+  it('never matches on an unverified email or picks between several accounts', async () => {
+    moodleUsers.findMany.mockResolvedValue([{ username: 'mu' }]);
+    mocks.keycloakUser.mockResolvedValue({ id: 'kc', email: 'a@b.c', emailVerified: false });
+    expect(await linkByDiscordId('1')).toBe('not_found');
+    mocks.keycloakUser.mockResolvedValue({ id: 'kc', email: 'a@b.c', emailVerified: true });
+    moodleUsers.findMany.mockResolvedValue([{ username: 'a' }, { username: 'b' }]);
+    expect(await linkByDiscordId('1')).toBe('not_found');
+    mocks.keycloakUser.mockResolvedValue(null);
+    expect(await linkByDiscordId('1')).toBe('not_found');
+    expect(mocks.tripbot.users.upsert).not.toHaveBeenCalled();
+  });
+
+  it('reports an outage as a failure, not as a missing account', async () => {
+    moodleUsers.findMany.mockRejectedValue(new Error('down'));
+    expect(await linkByDiscordId('1')).toBe('failed');
+    mocks.keycloakUser.mockRejectedValue(new Error('down'));
+    expect(await linkByDiscordId('1')).toBe('failed');
   });
 });
 
