@@ -1373,4 +1373,14 @@ describe('werewolf', () => {
     expect(mocks.werewolfAdvance).toHaveBeenCalledTimes(1);
     expect(scheduled).toHaveLength(13);
   });
+
+  it('does nothing when no game is due', async () => {
+    dbMock.werewolf_games.findMany.mockResolvedValue([]);
+    client().guilds.fetch = vi.fn();
+    const { run } = await start();
+    await run('werewolf');
+
+    expect(client().guilds.fetch).not.toHaveBeenCalled();
+    expect(mocks.werewolfAdvance).not.toHaveBeenCalled();
+  });
 });

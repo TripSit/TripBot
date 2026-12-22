@@ -4,6 +4,8 @@ import {
   castNightAction,
   castVote,
   checkWinCondition,
+  diaryAdd,
+  diaryGet,
   gameCreate,
   gameSetTestRole,
   gameStart,
@@ -22,12 +24,14 @@ import {
   werewolfParityMinPlayers,
   werewolfRequiredPlayers,
 } from '../../commands/g.werewolf';
+import { werewolfRoleDef } from '../../utils/werewolf/roles';
 import { WerewolfGameWithPlayers } from '../../utils/werewolf/types';
 import { dbMock } from '../../../vitest/utils/mockDb';
 
 const gameId = 'a0000000-0000-4000-8000-000000000001';
 const guildId = '960606557622657026';
 const channelId = '123456789';
+const dbDown = 'connection lost';
 
 type VoteCount = { target_id: string; _count: { target_id: number } };
 
@@ -209,9 +213,9 @@ describe('seerPeek', () => {
 
   it('rethrows unexpected database errors', async () => {
     dbMock.werewolf_players.findUnique.mockResolvedValueOnce(player({ discord_id: 'target-1' }));
-    dbMock.werewolf_night_actions.create.mockRejectedValueOnce(new Error('connection lost'));
+    dbMock.werewolf_night_actions.create.mockRejectedValueOnce(new Error(dbDown));
 
-    await expect(seerPeek(gameId, 1, 'seer-1', 'target-1')).rejects.toThrow('connection lost');
+    await expect(seerPeek(gameId, 1, 'seer-1', 'target-1')).rejects.toThrow(dbDown);
   });
 });
 
@@ -309,6 +313,26 @@ describe('resolveHunterRevenge', () => {
     expect(resolved).toBe(false);
     expect(dbMock.werewolf_players.updateMany).not.toHaveBeenCalled();
   });
+
+  it('falls back to the current day for a Hunter with no recorded death day', async () => {
+    dbMock.werewolf_players.findUnique
+      .mockResolvedValueOnce(player({ discord_id: 'hunter-1', role: 'HUNTER', is_alive: false }))
+      .mockResolvedValueOnce(player({ discord_id: 'target-1' }));
+    dbMock.werewolf_players.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await resolveHunterRevenge(gameId, 4, 'hunter-1', 'target-1');
+
+    expect(dbMock.werewolf_night_actions.create).toHaveBeenCalledWith({ data: expect.objectContaining({ day: 4 }) });
+  });
+
+  it('rethrows database errors other than the one-shot constraint', async () => {
+    dbMock.werewolf_players.findUnique
+      .mockResolvedValueOnce(player({ discord_id: 'hunter-1', role: 'HUNTER', is_alive: false }))
+      .mockResolvedValueOnce(player({ discord_id: 'target-1' }));
+    dbMock.werewolf_night_actions.create.mockRejectedValueOnce(new Error(dbDown));
+
+    await expect(resolveHunterRevenge(gameId, 2, 'hunter-1', 'target-1')).rejects.toThrow(dbDown);
+  });
 });
 
 describe('resolveNightKill', () => {
@@ -376,6 +400,44 @@ describe('resolveDayHang', () => {
     expect(dbMock.werewolf_players.updateMany).toHaveBeenCalledWith({
       where: { game_id: gameId, discord_id: 'suspect-1', is_alive: true },
       data: { is_alive: false, hung_on_day: 5 },
+    });
+  });
+
+  it('hangs no one when there is no clear vote', async () => {
+    vi.mocked(dbMock.werewolf_votes.groupBy).mockResolvedValueOnce([] as never);
+
+    expect(await resolveDayHang(gameId, 5)).toBeNull();
+    expect(dbMock.werewolf_players.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('hangs no one when the suspect already died', async () => {
+    vi.mocked(dbMock.werewolf_votes.groupBy).mockResolvedValueOnce([
+      { target_id: 'suspect-1', _count: { target_id: 2 } },
+    ] as never);
+    dbMock.werewolf_players.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    expect(await resolveDayHang(gameId, 5)).toBeNull();
+  });
+});
+
+describe('diaryAdd / diaryGet', () => {
+  it('stores an entry against the player and day', async () => {
+    await diaryAdd(gameId, 'player-1', 2, 'I trust no one');
+
+    expect(dbMock.werewolf_diary_entries.create).toHaveBeenCalledWith({
+      data: {
+        game_id: gameId, discord_id: 'player-1', day: 2, entry: 'I trust no one',
+      },
+    });
+  });
+
+  it("returns a player's entries for the day, oldest first", async () => {
+    dbMock.werewolf_diary_entries.findMany.mockResolvedValueOnce([{ entry: 'first' }, { entry: 'second' }] as never);
+
+    expect(await diaryGet(gameId, 'player-1', 2)).toEqual(['first', 'second']);
+    expect(dbMock.werewolf_diary_entries.findMany).toHaveBeenCalledWith({
+      where: { game_id: gameId, discord_id: 'player-1', day: 2 },
+      orderBy: { created_at: 'asc' },
     });
   });
 });
@@ -463,6 +525,29 @@ describe('gameCreate', () => {
     const game = await gameCreate(guildId, channelId);
 
     expect(game).toBeNull();
+  });
+
+  it('rethrows database errors other than the one-game-per-guild constraint', async () => {
+    dbMock.werewolf_games.findUnique.mockResolvedValueOnce(null);
+    dbMock.werewolf_games.create.mockRejectedValueOnce(new Error(dbDown));
+
+    await expect(gameCreate(guildId, channelId)).rejects.toThrow(dbDown);
+  });
+});
+
+describe('werewolfRoleDef', () => {
+  it('throws for a role the registry does not know', () => {
+    expect(() => werewolfRoleDef('JESTER' as never)).toThrow('Unknown werewolf role: JESTER');
+  });
+
+  it('never deals extra Villagers by count, since they fill whatever seats are left', () => {
+    expect(werewolfRoleDef('VILLAGER').count(20)).toBe(0);
+  });
+
+  it.each(['SEER', 'DOCTOR', 'HUNTER'] as const)('deals the %s only once the game is big enough', role => {
+    const def = werewolfRoleDef(role);
+    expect(def.count(def.minPlayers - 1)).toBe(0);
+    expect(def.count(def.minPlayers)).toBe(1);
   });
 });
 
