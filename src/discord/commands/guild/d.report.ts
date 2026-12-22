@@ -37,7 +37,7 @@ export const dReport: SlashCommand = {
       
       Please contact an administrator to set up moderation.
       
-      If you are the admin, please use /cooperative to set up moderation.
+      If you are the admin, please contact the TripSit team to set up moderation.
       `);
       return false;
     }

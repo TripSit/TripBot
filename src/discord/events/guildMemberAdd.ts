@@ -31,6 +31,7 @@ export const guildMemberAdd: GuildMemberAddEvent = {
 
       if (!guildData) return;
 
+      // /cooperative is archived, but this flag still turns on the join checks below. It's set in the database.
       if (!guildData.cooperative) return;
 
       await trust(member);
