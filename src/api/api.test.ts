@@ -3,21 +3,32 @@ import supertest from 'supertest';
 import { Server } from 'http';
 
 import app from './app';
-import api from './api';
 
 describe('API Server', () => {
   let server: Server;
 
   beforeAll(async () => {
-    server = await api();
+    const original = env.API_PORT;
+    // Port 0 picks a free port. api.ts reads it on load, so it is imported only now.
+    env.API_PORT = '0';
+    try {
+      const { default: api } = await import('./api');
+      server = await api();
+    } finally {
+      env.API_PORT = original;
+    }
   });
 
-  afterAll(() => {
-    server.close();
+  afterAll(async () => {
+    if (!server) return;
+    await new Promise<void>((resolve, reject) => {
+      server.close(err => (err ? reject(err) : resolve()));
+    });
   });
 
   it('should start and listen on the given port', async () => {
-    const response = await supertest(app).get('/api');
+    expect(server.address()).toEqual(expect.objectContaining({ port: expect.any(Number) }));
+    const response = await supertest(server).get('/api');
     expect(response.statusCode).toBe(200);
   });
 

@@ -54,8 +54,10 @@ describe('API app middleware', () => {
 describe('api() startup failure', () => {
   it('rejects when the port is already taken', async () => {
     const original = env.API_PORT;
-    env.API_PORT = 18439;
     vi.resetModules();
+    // Loading the app reloads env.config, which resets the port, so set it after that and before api.ts reads it.
+    await import('./app');
+    env.API_PORT = 18439;
     const { default: api } = await import('./api');
     let first: Server | undefined;
     try {
