@@ -123,7 +123,10 @@ describe('ticket buttons', () => {
   function setup(opts: { guild?: boolean; self?: boolean; channel?: boolean; member?: boolean; metaFetch?: 'ok' | 'fail'; threadFetch?: 'ok' | 'fail'; textChannel?: boolean } = {}) {
     const meta = { id: 'meta1', send: vi.fn() };
     const metaThread = { send: vi.fn() };
-    const created = { id: 'new-meta', send: vi.fn() };
+    const created = { id: 'new-meta', send: vi.fn(), members: { add: vi.fn() } };
+    const existing = {
+      id: 'th', archived: false, isThread: () => true, setArchived: vi.fn(), members: { add: vi.fn() },
+    };
     const channelProps = { id: 'chan', send: vi.fn(), threads: { create: vi.fn(async () => created) } };
     const channel = opts.textChannel === false ? channelProps : stubInstance<TextChannel>(TextChannel, channelProps);
     const target = { id: opts.self ? 'actor' : 'target', displayName: 'Target', toString: (): string => '<@target>' };
@@ -140,14 +143,14 @@ describe('ticket buttons', () => {
         channels: {
           fetch: vi.fn(async (id: string) => {
             if (id === 'meta') { if (opts.metaFetch === 'fail') throw new Error('Unknown'); return meta; }
-            if (id === 'th') { if (opts.threadFetch === 'fail') throw new Error('Unknown'); return { id: 'th' }; }
+            if (id === 'th') { if (opts.threadFetch === 'fail') throw new Error('Unknown'); return existing; }
             return metaThread;
           }),
         },
       },
     };
     return {
-      interaction: interaction as never, raw: interaction, meta, metaThread, created, channelProps,
+      interaction: interaction as never, raw: interaction, meta, metaThread, created, existing, channelProps,
     };
   }
 
@@ -240,7 +243,8 @@ describe('ticket buttons', () => {
       expect(embeds[0].data.description).not.toContain('a description');
       expect(JSON.stringify(components)).toContain('tripsitmeBackup~target');
       expect(JSON.stringify(components)).not.toContain('tripsitmeMeta~');
-      expect(s.raw.editReply).toHaveBeenLastCalledWith({ content: 'Donezo!' });
+      expect(s.created.members.add).toHaveBeenCalledWith('actor');
+      expect(s.raw.editReply).toHaveBeenLastCalledWith({ content: 'Donezo! <#new-meta>' });
     });
 
     it('uses the newest ticket that is not deleted, so ended sessions still get a linked thread', async () => {
@@ -259,8 +263,29 @@ describe('ticket buttons', () => {
       const s = setup();
       await tripsitmeMeta(s.interaction);
       expect(s.raw.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('<#th>') });
+      expect(s.existing.setArchived).not.toHaveBeenCalled();
+      expect(s.existing.members.add).toHaveBeenCalledWith('actor');
       expect(s.channelProps.threads.create).not.toHaveBeenCalled();
       expect(dbMock.user_tickets.update).not.toHaveBeenCalled();
+    });
+
+    it('un-archives an existing thread before adding the helper', async () => {
+      dbMock.user_tickets.findFirst.mockResolvedValue(ticket({ meta_thread_id: 'th' }) as never);
+      const s = setup();
+      s.existing.archived = true;
+      await tripsitmeMeta(s.interaction);
+      expect(s.existing.setArchived).toHaveBeenCalledWith(false);
+      expect(s.existing.setArchived.mock.invocationCallOrder[0])
+        .toBeLessThan(s.existing.members.add.mock.invocationCallOrder[0]);
+    });
+
+    it('does not let a team member into the discussion about their own session', async () => {
+      dbMock.user_tickets.findFirst.mockResolvedValue(ticket({ meta_thread_id: 'th' }) as never);
+      const s = setup({ self: true });
+      await tripsitmeMeta(s.interaction);
+      expect(s.raw.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('your own session') });
+      expect(s.existing.members.add).not.toHaveBeenCalled();
+      expect(s.channelProps.threads.create).not.toHaveBeenCalled();
     });
 
     it('replaces a discussion thread only when Discord says it is gone', async () => {
