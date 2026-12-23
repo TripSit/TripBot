@@ -98,5 +98,6 @@ it.each(['?type=OTHER', '?type=toString', '?type=NOTE&type=KICK', '?page=-1', '?
 
 it('passes a database failure to the error handler', async () => {
   dbMock.user_actions.findMany.mockRejectedValue(new Error('database down'));
-  await get().expect(500);
+  const result = await get();
+  expect(result.status).toBe(500);
 });
