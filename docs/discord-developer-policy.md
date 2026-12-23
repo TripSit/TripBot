@@ -91,6 +91,26 @@ variables `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPI
 `ANTHROPIC_WORKSPACE_ID` with the corresponding values from the Claude Console. Restrict the federation rule to this
 repository and the workflow's trusted execution context. No Claude token secret is required.
 
+## Team mediation
+
+`/team mediation` (see [mediation.md](mediation.md)) stores team members' statements, evidence and mediation records.
+It was checked against the list above:
+
+- **Content:** what participants write is stored only to run the case, is shown only to the people in it and their
+  mediators, is in `/privacy get` and `/privacy delete`, and is deleted with its channels after the configured
+  retention. Nothing is logged; alerts to the mediators' and leadership channels carry no names or content.
+- **Third parties:** none. No AI, analysis or classification. Message links are stored, never fetched; uploaded files
+  are only re-posted from Discord's own file servers into the participant's private channel.
+- **DMs:** none. Notices go to the case's private channels.
+- **Roles and accounts:** none are changed. Access is per-channel permission overwrites.
+- **Scores or flags:** none. Outcomes are recorded by a mediator and are not findings of misconduct; nothing uses
+  activity or bans from other servers.
+- **Sensitive data:** every command reply is private, and the subcommands deliberately have no `ephemeral` option.
+- **Intents:** no new intent; members are looked up by ID.
+
+Someone named in a request is not told, and it is not in their `/privacy get`, until a mediator invites them, so a
+request stays confidential while it is reviewed. `/privacy delete` still removes them from it.
+
 ## Developer Portal items (outside the code)
 
 Keep these in sync whenever the bot's behavior changes; a code change cannot verify them:
@@ -181,3 +201,10 @@ the TripSit Learn (Moodle) account that belongs to it, to see which courses they
 services, and Discord IDs are only sent to Keycloak, which already holds them from the member's own sign-in. Only the
 TripSit Learn username is stored, on the member's TripBot record, and `/learn unlink` removes it until they do either again.
 The lookup runs only for the member who asked, never for other members or in the background.
+
+## Website moderation log
+
+Moderators can read TripBot's existing moderation records on the website's `/team/moderation` page. TripBot checks their
+current Moderator role on every request and returns records for the TripSit server only: the action, the member, who
+took it, the internal note, the message sent to the member, and its dates. These are the records moderators already
+see in Discord. Nothing new is collected, the website stores none of it, and no outside service is involved.

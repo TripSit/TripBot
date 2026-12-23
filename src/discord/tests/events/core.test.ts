@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   purgeMenu: vi.fn(),
   werewolfSelect: vi.fn(),
   context: vi.fn(),
+  mediationInteraction: vi.fn(),
 }));
 
 vi.mock('../../utils/commandRun', () => ({ commandRun: mocks.commandRun }));
@@ -89,6 +90,7 @@ vi.mock('../../utils/application', () => ({ applicationStart: mocks.applicationS
 vi.mock('../../commands/guild/d.purge', () => ({ purgeMenu: mocks.purgeMenu }));
 vi.mock('../../commands/guild/d.werewolf', () => ({ werewolfSelect: mocks.werewolfSelect }));
 vi.mock('../../utils/context', () => ({ default: mocks.context }));
+vi.mock('../../utils/mediation', () => ({ mediationInteraction: mocks.mediationInteraction }));
 // eslint-disable-next-line sonarjs/no-duplicate-string -- vi.mock is hoisted, so its module path has to be a literal
 vi.mock('../../utils/populateBotBans', async importOriginal => ({ ...(await importOriginal<object>()), populateBans: mocks.populate }));
 vi.mock('timers/promises', () => ({ setTimeout: vi.fn(async () => undefined) }));
@@ -251,6 +253,12 @@ describe('interactionCreate', () => {
   beforeEach(() => {
     botBannedUsers.length = 0;
     dbMock.users.upsert.mockResolvedValue({ id: 'uid', last_seen_at: new Date(0) } as never);
+  });
+
+  it('routes team mediation forms to the mediation module, which survives a restart', async () => {
+    const submit = base({ type: InteractionType.ModalSubmit, customId: 'med~note~case' });
+    await interactionCreate.execute(submit as never);
+    expect(mocks.mediationInteraction).toHaveBeenCalledWith(submit);
   });
 
   it('hands modal submissions to the modal handler', async () => {
@@ -553,6 +561,18 @@ describe('selectMenu', () => {
   ])('routes %s', async (id, handler) => {
     await selectMenu(menu(id) as never);
     expect(handler()).toHaveBeenCalled();
+  });
+
+  it.each(['string', 'user'] as const)('routes team mediation %s menus to the mediation module', async kind => {
+    const pick = menu('med~open~-', kind);
+    await selectMenu(pick as never);
+    expect(mocks.mediationInteraction).toHaveBeenCalledWith(pick);
+  });
+
+  it('leaves a channel menu with a mediation id alone', async () => {
+    mocks.mediationInteraction.mockClear();
+    await selectMenu(menu('med~open~-', 'channel') as never);
+    expect(mocks.mediationInteraction).not.toHaveBeenCalled();
   });
 
   it('ignores retired AI menus for string and channel selects', async () => {

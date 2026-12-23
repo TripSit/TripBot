@@ -1,8 +1,8 @@
-import express, { Response, NextFunction } from 'express';
+import express from 'express';
 import RateLimit from 'express-rate-limit';
 import keycloakAuth, { AuthenticatedRequest } from '../../middlewares/keycloakAuth';
 import { decideStaffAppeal, listStaffAppeals, StaffAppealError } from './staff.queries';
-import requireGuildId from '../../../global/utils/requireGuildId';
+import requireModerator from '../../middlewares/requireModerator';
 
 const router = express.Router();
 router.use((_req, res, next) => {
@@ -11,33 +11,7 @@ router.use((_req, res, next) => {
 });
 router.use(keycloakAuth);
 
-// Authentication alone never grants staff access. Fetch current guild membership on every request.
-async function requireAppealStaff(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const discordId = req.user?.discord_id;
-  if (!discordId) {
-    res.status(403).json({ error: 'A linked Discord staff account is required' });
-    return;
-  }
-  try {
-    const guild = await discordClient.guilds.fetch(requireGuildId());
-    const member = await guild.members.fetch({ user: discordId, force: true });
-    // The bot makes the unban itself, so reviewers need the Moderator role rather than Ban Members.
-    if (!member.roles.cache.has(env.ROLE_MODERATOR)) {
-      res.status(403).json({ error: 'The Moderator role is required to review appeals' });
-      return;
-    }
-    res.locals.staffGuild = guild;
-    res.locals.staffMember = member;
-    next();
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 10007) {
-      res.status(403).json({ error: 'Staff guild membership is required' });
-      return;
-    }
-    res.status(503).json({ error: 'Unable to verify current staff permissions' });
-  }
-}
-router.use(requireAppealStaff);
+router.use(requireModerator('review appeals'));
 router.use(RateLimit({
   windowMs: 60_000,
   limit: 120,

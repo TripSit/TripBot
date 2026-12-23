@@ -10,6 +10,7 @@ import { helpMenu } from '../commands/global/d.help';
 import { purgeMenu } from '../commands/guild/d.purge';
 import { modHistoryButton } from '../utils/modHistory';
 import { werewolfSelect } from '../commands/guild/d.werewolf';
+import { mediationInteraction } from '../utils/mediation';
 
 const F = f(__filename);
 
@@ -49,7 +50,9 @@ export async function selectMenu(
 
   const menuID = interaction.customId;
 
-  if (interaction.isStringSelectMenu()) {
+  if (menuID.startsWith('med~') && (interaction.isStringSelectMenu() || interaction.isUserSelectMenu())) {
+    await mediationInteraction(interaction);
+  } else if (interaction.isStringSelectMenu()) {
     await handleStringSelect(interaction);
   } else if (interaction.isUserSelectMenu() && menuID.startsWith('purge')) {
     await purgeMenu(interaction);

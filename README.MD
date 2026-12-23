@@ -264,6 +264,17 @@ to provide a commercial product or service, is not permitted.
 
 V2 : the new prisma api that interacts with postgres for the appeal system.
 
+## Team mediation
+
+`/team mediation` gives TripSit team members a private, human-led way to work through an interpersonal issue: a
+private intake channel for each participant, mediator review, invitations, a shared mediation channel, structured
+records, versioned resolution proposals that each participant answers, a case report and optional follow-up
+reminders. TripBot does not analyze, score or moderate what people write, uses no AI and sends no DMs. Statements and
+evidence are visible only to their author and the case's mediators (and to Discord server administrators, who can see
+every channel); message links are never fetched. Case content and channels are deleted a configurable time after a
+case closes (one year by default), and `/privacy get` and `/privacy delete` cover it. See
+[team mediation](docs/mediation.md).
+
 ## Guest webchat
 
 Guest support replies are relayed between the TripSit website and a private Discord support thread, using Discord incoming webhooks. Staff discussion threads are never shown to guests. Session names, hashed access secrets and delivery IDs are stored until ticket cleanup; transcripts remain in Discord, with a short-lived in-memory display cache. Guests can inspect or delete their conversation from webchat; deleting it removes the support thread and the guest's name, while the staff discussion and the session's network record are kept for moderation until the ticket is removed on its normal schedule. Guests may opt to share a resettable browser-reported request number and local time in their intake. These are unverified context, retained only with that Discord conversation. The browser only reads or updates the counter after opt-in, counts only opted-in requests, and clears it when the option is disabled or reset; deleting a conversation clears the local name/count too. The local name and count have no automatic expiry. Volunteers' images are shown to the guest through TripBot, which fetches them from Discord without storing them; guests send text only. When a volunteer uses a thread's **Get their attention** button, TripBot stores the time with the session, and the guest's page plays a sound and flashes its tab. A team member's test from the website's `/team/webchat` page stores their Discord ID with the session and alerts only Tripsitters. See [guest webchat setup](docs/guest-webchat.md).

@@ -11,6 +11,8 @@ import { dbMock } from '../../../vitest/utils/mockDb';
 import { slashStub } from '../../../vitest/utils/commandStubs';
 
 vi.mock('../../utils/context', () => ({ default: vi.fn(async () => 'ctx') }));
+const mediationCommand = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../../utils/mediation', () => ({ mediationCommand }));
 
 const GUILD = 'guild';
 const DEC_13 = new Date('2026-12-13T15:00:00Z');
@@ -124,10 +126,21 @@ describe('/team definition', () => {
   });
 
   it('has agreement and terms subcommands, each with an ephemeral option', () => {
-    const subcommands = dTeam.data.toJSON().options as Array<{ name: string; options?: Array<{ name: string; required?: boolean }> }>;
-    const documents = subcommands.filter(sub => !['roster', 'combo_feedback'].includes(sub.name));
-    expect(documents.map(sub => sub.name)).toEqual(['agreement', 'terms']);
-    documents.forEach(sub => expect(sub.options).toEqual([expect.objectContaining({ name: 'ephemeral', required: false })]));
+    type Option = { name: string; type: number; required?: boolean; options?: Option[] };
+    const options = dTeam.data.toJSON().options as Option[];
+    const subcommands = options.filter(option => option.type === 1 && option.name !== 'combo_feedback');
+    expect(subcommands.map(sub => sub.name)).toEqual(['agreement', 'terms']);
+    subcommands.forEach(sub => expect(sub.options).toEqual([expect.objectContaining({ name: 'ephemeral', required: false })]));
+  });
+
+  it('has a mediation group whose answers are always private, so it has no ephemeral option', () => {
+    type Option = { name: string; type: number; options?: Option[] };
+    const group = (dTeam.data.toJSON().options as Option[]).find(option => option.name === 'mediation');
+    expect(group?.type).toBe(2);
+    expect(group?.options?.map(sub => sub.name)).toEqual(['start', 'status', 'manage', 'panel']);
+    const names = group?.options?.flatMap(sub => (sub.options ?? []).map(option => option.name));
+    expect(names).toEqual(['case', 'status', 'mediator', 'participant', 'outcome', 'since']);
+    expect(names).not.toContain('ephemeral');
   });
 
   it('defines both documents with a title, content and a version that fits in a button id', () => {
@@ -221,6 +234,15 @@ describe('/team agreement and /team terms', () => {
     const stub = command('agreement');
     stub.member = { roles: [env.ROLE_MODERATOR] } as never;
     expect(await dTeam.execute(stub as never)).toBe(true);
+  });
+
+  it('hands every /team mediation subcommand to the mediation module', async () => {
+    const stub = slashStub({
+      group: 'mediation', subcommand: 'status', member: teamMember(), user: { id: 'u1' }, extra: { guildId: GUILD },
+    });
+    expect(await dTeam.execute(stub as never)).toBe(true);
+    expect(mediationCommand).toHaveBeenCalledWith(stub);
+    expect(stub.deferReply).not.toHaveBeenCalled();
   });
 
   it('rejects an unknown subcommand', async () => {
