@@ -2,6 +2,7 @@
 import type { user_action_type } from '@db/tripbot';
 import { stripIndents } from 'common-tags';
 import { getOrCreateUser } from '../utils/dbRecords';
+import { deleteMediationData, mediationChannelIds, mediationPrivacyCounts } from './g.mediation';
 
 const F = f(__filename);
 
@@ -58,6 +59,8 @@ type RecordCounts = {
   teamDocuments: number;
   werewolf: number;
   firstResponses: number;
+  mediationCases: number;
+  mediationSubmissions: number;
 };
 /** Returns the Discord IDs currently banned from a guild, or null when the complete list cannot be read. */
 export type FetchGuildBanIds = (guildId: string) => Promise<Set<string> | null>;
@@ -66,6 +69,7 @@ export type DeleteDiscordData = (
   channelIds: string[],
   bestOfMessageIds: string[],
   moderationLogChannelIds: string[],
+  privateChannelIds: string[],
 ) => Promise<void>;
 
 /** Deletes a moderator thread that has had no activity since `cutoff`. Resolves true once the thread is gone. */
@@ -167,6 +171,7 @@ async function deleteUserRecords(tx: TransactionClient, userData: UserRecord, di
     await tx.werewolf_votes.deleteMany({ where: { OR: [{ voter_id: discordId }, { target_id: discordId }] } });
     await tx.werewolf_night_actions.deleteMany({ where: { OR: [{ actor_id: discordId }, { target_id: discordId }] } });
     await tx.werewolf_players.deleteMany({ where: { discord_id: discordId } });
+    await deleteMediationData(tx, discordId);
     await tx.members.deleteMany({ where: { id: discordId } });
   }
   await tx.users.delete({ where: { id: userData.id } });
@@ -189,6 +194,7 @@ function describeStoredData(userData: UserRecord, counts: RecordCounts): string 
   if (counts.teamDocuments > 0) response += `\n\nYou have ${counts.teamDocuments} team document acceptance records from /team agreement and /team terms.`;
   if (counts.werewolf > 0) response += `\n\nYou are a player in ${counts.werewolf} Werewolf lobby or game. Its records, including any diary entries you wrote, are deleted when the game ends.`;
   if (counts.firstResponses > 0) response += `\n\nYou were the first to reply in ${counts.firstResponses} TripSit sessions in the last ${FIRST_RESPONDER_RETENTION_DAYS} days. This is kept for first-responder stats and cleared after ${FIRST_RESPONDER_RETENTION_DAYS} days.`;
+  if (counts.mediationCases > 0) response += `\n\nYou are part of ${counts.mediationCases} team mediation case(s), with ${counts.mediationSubmissions} statement version(s) and evidence item(s) you submitted. Use /team mediation status to see them.`;
   return response;
 }
 
@@ -209,6 +215,7 @@ function describeDeletedData(counts: RecordCounts): string {
   if (counts.teamDocuments > 0) response += `\n\nI deleted ${counts.teamDocuments} team document acceptance records.`;
   if (counts.werewolf > 0) response += `\n\nI removed you from ${counts.werewolf} Werewolf lobby or game, with your diary entries, votes and actions.`;
   if (counts.firstResponses > 0) response += `\n\nI removed your name from ${counts.firstResponses} TripSit sessions you were first to reply in.`;
+  if (counts.mediationCases > 0) response += `\n\nI deleted your ${counts.mediationSubmissions} team mediation statement version(s) and evidence item(s), your answers and acknowledgments, any private notes you wrote as a mediator, and your private mediation channels, and removed your Discord ID from ${counts.mediationCases} case(s). Records your mediator wrote for everyone in a case stay without your ID, so the other participants' case history is intact.`;
   response += '\n\nI also deleted your quotes, game scores, RPG character, linked accounts, tickets, appeals, moderation history, and their Discord threads. Your moderator identity and notes on other moderation records were anonymized. TripBot kept no Discord-account ban records about you: if you had a temporary Discord ban, its timer was deleted too, so that ban stays in place until a moderator lifts it. Command usage is retained only as aggregate totals and the most recent use time per command, without user, guild, channel, or option data. Discord-managed bans are not changed by this command. Copies already relayed to IRC and data in service logs or backups may remain as described in our privacy policy.';
   return response;
 }
@@ -257,7 +264,10 @@ export async function privacy(
     where: { discord_id: userData.discord_id },
   }) : 0;
   const firstResponses = await db.user_tickets.count({ where: { responded_by: userData.id } });
+  const mediation = await mediationPrivacyCounts(userData.discord_id);
   const counts = {
+    mediationCases: mediation.cases,
+    mediationSubmissions: mediation.submissions,
     doses: userDrugDoses.length,
     experience: userExperience.length,
     reminders: userReminders.length,
@@ -283,6 +293,7 @@ export async function privacy(
       userData.mod_thread_id,
       ...userTickets.flatMap(ticket => [ticket.thread_id, ticket.meta_thread_id]),
     ].filter((id): id is string => Boolean(id)))];
+    const mediationChannels = discordId ? await mediationChannelIds(discordId) : [];
     if (deleteDiscordData) {
       const moderationLogChannels = await db.discord_guilds.findMany({
         where: { channel_mod_log: { not: null } },
@@ -296,8 +307,9 @@ export async function privacy(
         discordChannelIds,
         userBestOf.map(entry => entry.message_id),
         moderationLogChannelIds,
+        mediationChannels,
       );
-    } else if (discordChannelIds.length > 0) throw new Error('Discord thread cleanup is required before deleting user data');
+    } else if (discordChannelIds.length + mediationChannels.length > 0) throw new Error('Discord thread cleanup is required before deleting user data');
     // Keep the data deletion and all dependent-record cleanup atomic.
     await db.$transaction(async tx => {
       await deleteUserRecords(tx, userData, discordId);

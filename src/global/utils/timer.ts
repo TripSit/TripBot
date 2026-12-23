@@ -36,6 +36,7 @@ import { fetchGuildBanIds } from '../../discord/utils/guildBans';
 import deleteGuestAnnouncement from '../../discord/utils/guestRetention';
 import { remindUnansweredTripSitTicket } from '../../discord/utils/tripsitResponseReminder';
 import { readdHelperToActiveThreads } from '../../discord/utils/tripsitme';
+import { mediationTimer } from '../../discord/utils/mediation';
 
 const F = f(__filename);
 
@@ -1044,6 +1045,8 @@ async function runTimer() {
     // Polled hourly and run at the first poll of each UTC day, so restarts cannot keep postponing it
     { callback: oncePerUtcDay(enforceRetention, null), interval: hours1 },
     { callback: checkWerewolfPhase, interval: env.NODE_ENV === 'production' ? seconds10 : seconds5 },
+    // Team mediation: follow-up reminders, channel access reconciliation and case retention
+    { callback: mediationTimer, interval: hours1 },
   ];
 
   timers.forEach(timer => {

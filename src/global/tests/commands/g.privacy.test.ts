@@ -24,6 +24,10 @@ beforeEach(() => {
   dbMock.best_of.findMany.mockResolvedValue([]);
   dbMock.team_document_acceptances.count.mockResolvedValue(0);
   dbMock.werewolf_players.count.mockResolvedValue(0);
+  dbMock.mediation_participants.count.mockResolvedValue(0);
+  dbMock.mediation_statements.count.mockResolvedValue(0);
+  dbMock.mediation_evidence.count.mockResolvedValue(0);
+  dbMock.mediation_participants.findMany.mockResolvedValue([]);
   dbMock.$transaction.mockImplementation(async callback => {
     if (typeof callback !== 'function') throw new Error('Expected an interactive transaction');
     return callback(dbMock);
@@ -67,6 +71,17 @@ describe('privacy get', () => {
   it('is empty for a user with nothing stored', async () => {
     seed({ id: 'u', discord_id: '1' });
     expect(await privacy('get', '1')).toBe('');
+  });
+
+  it('reports team mediation cases the person is part of, without pending requests', async () => {
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.mediation_participants.count.mockResolvedValueOnce(1);
+    dbMock.mediation_statements.count.mockResolvedValueOnce(2);
+    const out = await privacy('get', '1');
+    expect(dbMock.mediation_participants.count).toHaveBeenCalledWith({
+      where: { discord_id: '1', status: { not: 'PENDING' } },
+    });
+    expect(out).toContain('You are part of 1 team mediation case(s), with 2 statement version(s)');
   });
 
   it('reports stored ticket and appeal records', async () => {
@@ -188,7 +203,7 @@ describe('privacy delete', () => {
     dbMock.user_tickets.count.mockResolvedValueOnce(2);
     const deleteDiscordData = vi.fn().mockResolvedValue(undefined);
     const out = await privacy('delete', '1', deleteDiscordData);
-    expect(deleteDiscordData).toHaveBeenCalledWith('1', ['mod-thread', 'ticket', 'meta'], [], ['mod-log']);
+    expect(deleteDiscordData).toHaveBeenCalledWith('1', ['mod-thread', 'ticket', 'meta'], [], ['mod-log'], []);
     // Each attribution is cleared separately, so other people's attribution on the same ticket is kept
     expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({ where: { closed_by: 'u' }, data: { closed_by: null } });
     expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({
@@ -212,7 +227,7 @@ describe('privacy delete', () => {
     dbMock.appeals.findMany.mockResolvedValueOnce([{ id: 'appeal' }] as never);
     const cleanup = vi.fn().mockResolvedValue(undefined);
     expect(await privacy('delete', '1', cleanup)).toContain('1 saved messages');
-    expect(cleanup).toHaveBeenCalledWith('1', [], ['source'], []);
+    expect(cleanup).toHaveBeenCalledWith('1', [], ['source'], [], []);
   });
 
   it('does not delete database records if Discord thread cleanup fails', async () => {
@@ -275,6 +290,31 @@ describe('privacy delete', () => {
     });
     expect(dbMock.werewolf_players.deleteMany).toHaveBeenCalledWith({ where: { discord_id: '1' } });
     expect(out).toContain('I removed you from 1 Werewolf lobby or game');
+  });
+
+  it('deletes team mediation data and the person\'s private mediation channels', async () => {
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.mediation_participants.count.mockResolvedValueOnce(2);
+    dbMock.mediation_statements.count.mockResolvedValueOnce(3);
+    dbMock.mediation_evidence.count.mockResolvedValueOnce(1);
+    dbMock.mediation_participants.findMany.mockResolvedValueOnce([{ channel_id: 'intake' }, { channel_id: null }] as never);
+    const cleanup = vi.fn().mockResolvedValue(undefined);
+    const out = await privacy('delete', '1', cleanup);
+    expect(cleanup).toHaveBeenCalledWith('1', [], [], [], ['intake']);
+    expect(dbMock.mediation_statements.deleteMany).toHaveBeenCalledWith({ where: { participant: { discord_id: '1' } } });
+    expect(dbMock.mediation_participants.updateMany).toHaveBeenCalledWith({
+      where: { discord_id: '1' },
+      data: { discord_id: null, channel_id: null, message_id: null },
+    });
+    expect(out).toContain('I deleted your 4 team mediation statement version(s) and evidence item(s)');
+    expect(out).toContain('removed your Discord ID from 2 case(s)');
+  });
+
+  it('requires Discord cleanup when only private mediation channels remain', async () => {
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.mediation_participants.findMany.mockResolvedValueOnce([{ channel_id: 'intake' }] as never);
+    await expect(privacy('delete', '1')).rejects.toThrow('Discord thread cleanup is required');
+    expect(dbMock.$transaction).not.toHaveBeenCalled();
   });
 
   it('omits record summaries when there were none', async () => {

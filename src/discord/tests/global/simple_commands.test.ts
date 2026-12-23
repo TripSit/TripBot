@@ -122,6 +122,7 @@ describe('privacy', () => {
     dbMock.user_tickets.findMany.mockResolvedValue([]);
     dbMock.appeals.findMany.mockResolvedValue([]);
     dbMock.best_of.findMany.mockResolvedValue([]);
+    dbMock.mediation_participants.findMany.mockResolvedValue([]);
     dbMock.discord_guilds.findMany.mockResolvedValue([]);
     dbMock.user_actions.findMany.mockResolvedValue([]);
   });

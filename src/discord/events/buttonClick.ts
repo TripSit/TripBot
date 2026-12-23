@@ -28,6 +28,7 @@ import { modHistoryButton } from '../utils/modHistory';
 import { feedbackReportModal } from '../commands/global/d.feedback';
 import { purgeButton } from '../commands/guild/d.purge';
 import { TEAM_ACCEPT_PREFIX, teamAcceptButton } from '../commands/guild/d.team';
+import { mediationInteraction } from '../utils/mediation';
 import { mushroomPageEmbed } from '../utils/hrUtils';
 import { H2FLOW_ABOUT_ID, H2flowButton } from '../commands/guild/d.h2flow';
 
@@ -125,6 +126,7 @@ const buttonRoutes: [string, (interaction: ButtonInteraction) => Promise<unknown
   ['purge', purgeButton],
   [H2FLOW_ABOUT_ID, H2flowButton],
   [TEAM_ACCEPT_PREFIX, teamAcceptButton],
+  ['med~', mediationInteraction],
   ['modHistory', modHistoryButton],
   ['moderate', modModal],
   ['acknowledgeButton', acknowledgeButton],

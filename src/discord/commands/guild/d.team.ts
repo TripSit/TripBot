@@ -1,15 +1,14 @@
 import {
   ActionRowBuilder,
-  APIInteractionGuildMember,
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
   ChatInputCommandInteraction,
   EmbedBuilder,
-  GuildMember,
   MessageFlags,
   SlashCommandBuilder,
   SlashCommandSubcommandBuilder,
+  SlashCommandSubcommandGroupBuilder,
   time,
   TimestampStyles,
 } from 'discord.js';
@@ -17,10 +16,12 @@ import type { team_document_acceptances, team_document_type } from '@db/tripbot'
 import { SlashCommand } from '../../@types/commandDef';
 import commandContext from '../../utils/context';
 import { embedTemplate } from '../../utils/embedTemplate';
-import { TEAM_ROLES } from '../../utils/roleGroups';
 import { executeTeamRoster, rosterCommands } from '../../utils/teamRosterCommand';
+import { isTeamMember, PAGE_LENGTH, splitDocument } from '../../utils/teamShared';
 import { TEAM_DOCUMENTS } from '../../../global/utils/teamDocuments';
 import { acceptTeamDocument, getTeamAcceptance } from '../../../global/commands/g.team';
+import { DASHBOARD_GROUPS, OUTCOME_LABELS } from '../../../global/commands/g.mediation';
+import { mediationCommand } from '../../utils/mediation';
 import { comboFeedbackEnabled, setComboFeedbackEnabled } from '../../../global/commands/g.comboFeedback';
 
 const F = f(__filename);
@@ -42,41 +43,46 @@ const COMMANDS: Record<team_document_type, { subcommand: string; description: st
 };
 const DOCUMENT_TYPES = Object.keys(COMMANDS) as team_document_type[];
 
-// An embed description holds at most 4096 characters, and all embeds in one message 6000 together, so each page of
-// a document gets its own message, with room left for the title and footer.
-export const PAGE_LENGTH = 4000;
-const SEPARATORS = ['\n\n', '\n', ' '];
+export { PAGE_LENGTH, splitDocument };
 
 const ephemeralOption = (command: SlashCommandSubcommandBuilder) => command.addBooleanOption(option => option
   .setName('ephemeral')
   .setDescription('Set to False to show the response to everyone'));
 
 /**
- * Splits text into pages of at most `maxLength` characters, breaking between paragraphs where possible, then between
- * lines, then between words, and only cuts a word that is longer than a whole page.
+ * /team mediation. Its answers are always private, because they show case details, so unlike the other subcommands
+ * these have no `ephemeral` option.
  */
-export function splitDocument(text: string, maxLength = PAGE_LENGTH, separators = SEPARATORS): string[] {
-  if (text.length <= maxLength) return [text];
-  const [separator, ...finer] = separators;
-  if (separator === undefined) {
-    return Array.from(
-      { length: Math.ceil(text.length / maxLength) },
-      (_, i) => text.slice(i * maxLength, (i + 1) * maxLength),
-    );
-  }
-  const pages: string[] = [];
-  let page = '';
-  text.split(separator).flatMap(part => splitDocument(part, maxLength, finer)).forEach(part => {
-    if (page && page.length + separator.length + part.length > maxLength) {
-      pages.push(page);
-      page = part;
-    } else {
-      page = page ? `${page}${separator}${part}` : part;
-    }
-  });
-  pages.push(page);
-  return pages.map(entry => entry.trim()).filter(Boolean);
-}
+const mediationGroup = (group: SlashCommandSubcommandGroupBuilder) => group
+  .setName('mediation')
+  .setDescription('Team mediation: a private, human-led way to work through an interpersonal issue')
+  .addSubcommand(subcommand => subcommand
+    .setName('start')
+    .setDescription('Request mediation, or return to your draft request'))
+  .addSubcommand(subcommand => subcommand
+    .setName('status')
+    .setDescription('Your own mediation cases'))
+  .addSubcommand(subcommand => subcommand
+    .setName('manage')
+    .setDescription('Mediators: the case dashboard, or one case')
+    .addIntegerOption(option => option.setName('case').setDescription('Open this case number').setMinValue(1))
+    .addStringOption(option => option
+      .setName('status')
+      .setDescription('Only cases in this group')
+      .addChoices(DASHBOARD_GROUPS.map(entry => ({ name: entry.label, value: entry.key }))))
+    .addUserOption(option => option.setName('mediator').setDescription('Only cases this mediator leads'))
+    .addUserOption(option => option.setName('participant').setDescription('Only cases this person is part of'))
+    .addStringOption(option => option
+      .setName('outcome')
+      .setDescription('Only cases closed with this outcome')
+      .addChoices(Object.entries(OUTCOME_LABELS).map(([value, name]) => ({ name, value }))))
+    .addStringOption(option => option
+      .setName('since')
+      .setDescription('Only cases opened on or after this date (YYYY-MM-DD)')
+      .setMaxLength(10)))
+  .addSubcommand(subcommand => subcommand
+    .setName('panel')
+    .setDescription('Mediators: post the "I have a team issue" panel in this channel'));
 
 function documentEmbeds(type: team_document_type): EmbedBuilder[] {
   const { title, version, content } = TEAM_DOCUMENTS[type];
@@ -98,12 +104,6 @@ function acceptRow(type: team_document_type, userId: string): ActionRowBuilder<B
 function acceptedText(type: team_document_type, acceptance: team_document_acceptances): string {
   const when = time(acceptance.accepted_at, TimestampStyles.LongDate);
   return `✅ You accepted the ${TEAM_DOCUMENTS[type].title} (v${acceptance.document_version}) on ${when}.`;
-}
-
-function isTeamMember(member: GuildMember | APIInteractionGuildMember | null): boolean {
-  if (!member) return false;
-  const roles = Array.isArray(member.roles) ? member.roles : [...member.roles.cache.keys()];
-  return roles.some(role => TEAM_ROLES.includes(role));
 }
 
 /**
@@ -216,7 +216,7 @@ async function switchComboFeedback(interaction: ChatInputCommandInteraction): Pr
 export const dTeam: SlashCommand = {
   data: new SlashCommandBuilder()
     .setName('team')
-    .setDescription('TripSit team documents, roster and website switches')
+    .setDescription('TripSit team documents, roster, mediation and website switches')
     .setIntegrationTypes([0])
     .setContexts([0])
     .addSubcommand(subcommand => ephemeralOption(subcommand
@@ -232,10 +232,13 @@ export const dTeam: SlashCommand = {
         .setName('state')
         .setDescription('Leave empty to see whether it is on')
         .addChoices({ name: 'Off', value: 'off' }, { name: 'On', value: 'on' }))))
-    .addSubcommandGroup(rosterCommands),
+    .addSubcommandGroup(rosterCommands)
+    .addSubcommandGroup(mediationGroup),
   async execute(interaction) {
-    const roster = interaction.options.getSubcommandGroup(false) === 'roster';
+    const group = interaction.options.getSubcommandGroup(false);
+    const roster = group === 'roster';
     if (!roster) log.info(F, await commandContext(interaction));
+    if (group === 'mediation') return mediationCommand(interaction);
     const flags = (interaction.options.getBoolean('ephemeral') ?? true) ? MessageFlags.Ephemeral : undefined;
     await interaction.deferReply({ flags });
 

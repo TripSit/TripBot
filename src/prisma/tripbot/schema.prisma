@@ -849,3 +849,342 @@ model werewolf_night_actions {
 
   @@unique([game_id, day, action, actor_id], map: "werewolfnightactions_gameid_day_action_actorid_unique")
 }
+
+/// A team mediation case, opened from the "I have a team issue" panel or /team mediation start (docs/mediation.md).
+/// The workflow is in src/global/commands/g.mediation.ts: every status change is a compare-and-set on `status` that
+/// writes a mediation_events row in the same transaction, so a double click or a stale button cannot apply a step
+/// twice. Statements and evidence are private to their author and the case's mediators, notes are mediator-only, and
+/// documents and items are shared with the participants once published or recorded.
+model mediation_cases {
+  id                   String                   @id @default(uuid()) @db.Uuid
+  /// The number people see ("Case #12"), also used in the channel names (mediation-0012).
+  case_number          Int                      @unique @default(autoincrement())
+  guild_id             String
+  status               mediation_status         @default(DRAFT)
+  /// The status a paused case returns to when it resumes.
+  paused_from          mediation_status?
+  outcome              mediation_outcome?
+  /// Why the case was closed or escalated, as the mediator or a participant wrote it. Never shown to participants.
+  outcome_reason       String?
+  /// Null once the reporter deleted their data with /privacy delete.
+  reporter_id          String?
+  /// "<guild id>:<reporter id>" while the case is a draft, so a person has at most one draft per guild.
+  draft_key            String?                  @unique
+  mediator_id          String?
+  co_mediator_ids      String[]                 @default([])
+  /// The shared mediation channel, once created.
+  channel_id           String?                  @unique
+  /// What the mediator asked the reporter to add, while that request is open.
+  info_request         String?
+  created_at           DateTime                 @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime                 @default(now()) @updatedAt @db.Timestamptz(6)
+  submitted_at         DateTime?                @db.Timestamptz(6)
+  approved_at          DateTime?                @db.Timestamptz(6)
+  mediation_started_at DateTime?                @db.Timestamptz(6)
+  closed_at            DateTime?                @db.Timestamptz(6)
+  /// Set when retention removed the case content; the row and its events remain as an audit trail.
+  content_purged_at    DateTime?                @db.Timestamptz(6)
+  participants         mediation_participants[]
+  statements           mediation_statements[]
+  evidence             mediation_evidence[]
+  items                mediation_items[]
+  documents            mediation_documents[]
+  responses            mediation_responses[]
+  notes                mediation_notes[]
+  events               mediation_events[]
+  follow_ups           mediation_follow_ups[]
+
+  @@index([guild_id, status])
+  @@index([mediator_id])
+  @@index([reporter_id])
+}
+
+model mediation_participants {
+  id           String                  @id @default(uuid()) @db.Uuid
+  case_id      String                  @db.Uuid
+  /// Null once the participant deleted their data with /privacy delete.
+  discord_id   String?
+  role         mediation_role
+  status       mediation_participation @default(PENDING)
+  /// The participant's private intake channel: only they, the case's mediators and TripBot can see it.
+  channel_id   String?                 @unique
+  /// The participant's pinned control message in that channel, kept up to date as the case moves on.
+  message_id   String?
+  invited_at   DateTime?               @db.Timestamptz(6)
+  responded_at DateTime?               @db.Timestamptz(6)
+  submitted_at DateTime?               @db.Timestamptz(6)
+  withdrawn_at DateTime?               @db.Timestamptz(6)
+  created_at   DateTime                @default(now()) @db.Timestamptz(6)
+  case         mediation_cases         @relation(fields: [case_id], references: [id], onDelete: Cascade)
+  statements   mediation_statements[]
+  evidence     mediation_evidence[]
+  responses    mediation_responses[]
+  item_acks    mediation_item_acks[]
+
+  @@unique([case_id, discord_id])
+  @@index([discord_id])
+}
+
+/// A participant's own account. Editing a submitted statement starts a new version; earlier versions are kept.
+model mediation_statements {
+  id                 String                 @id @default(uuid()) @db.Uuid
+  case_id            String                 @db.Uuid
+  participant_id     String                 @db.Uuid
+  version            Int
+  /// What happened, in the participant's words.
+  account            String?
+  /// Reporter: how the situation affected them.
+  impact             String?
+  /// Respondent: corrections or disagreements with the concerns raised.
+  corrections        String?
+  /// Respondent: additional context.
+  context            String?
+  /// Respondent: concerns of their own.
+  concerns           String?
+  desired_resolution String?
+  /// When the participant confirmed this version; null while it is still a draft.
+  confirmed_at       DateTime?              @db.Timestamptz(6)
+  created_at         DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime               @default(now()) @updatedAt @db.Timestamptz(6)
+  case               mediation_cases        @relation(fields: [case_id], references: [id], onDelete: Cascade)
+  participant        mediation_participants @relation(fields: [participant_id], references: [id], onDelete: Cascade)
+
+  @@unique([participant_id, version])
+  @@index([case_id])
+}
+
+/// Material a participant submitted, private to them and the case's mediators. It is attributed to the participant
+/// and is never treated as verified fact. Message links are stored, never fetched. Files are re-posted by TripBot in
+/// the participant's private channel and referenced by message; TripBot does not keep a copy of the bytes.
+model mediation_evidence {
+  id             String                  @id @default(uuid()) @db.Uuid
+  case_id        String                  @db.Uuid
+  participant_id String                  @db.Uuid
+  kind           mediation_evidence_kind
+  description    String
+  /// TEXT: a written statement or pasted conversation log.
+  text           String?
+  /// LINK: a Discord message link in this server.
+  link           String?
+  /// FILE: the message in the participant's private channel that holds the file.
+  channel_id     String?
+  message_id     String?
+  file_name      String?
+  content_type   String?
+  size_bytes     Int?
+  /// Set when the participant removed it after the case was submitted; it stays on record but is no longer listed.
+  removed_at     DateTime?               @db.Timestamptz(6)
+  created_at     DateTime                @default(now()) @db.Timestamptz(6)
+  case           mediation_cases         @relation(fields: [case_id], references: [id], onDelete: Cascade)
+  participant    mediation_participants  @relation(fields: [participant_id], references: [id], onDelete: Cascade)
+
+  @@index([case_id])
+  @@index([participant_id])
+}
+
+/// A structured record the mediator keeps during shared mediation, posted in the shared channel.
+model mediation_items {
+  id              String                @id @default(uuid()) @db.Uuid
+  case_id         String                @db.Uuid
+  type            mediation_item_type
+  content         String
+  /// Participant ids (mediation_participants.id) who must acknowledge it: the responsible participant of a
+  /// commitment, or every active participant for an agreed fact or a resolved concern. Empty when none is needed.
+  participant_ids String[]              @default([])
+  position        Int
+  /// The record's message in the shared channel.
+  message_id      String?
+  created_by      String?
+  created_at      DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime              @default(now()) @updatedAt @db.Timestamptz(6)
+  removed_at      DateTime?             @db.Timestamptz(6)
+  case            mediation_cases       @relation(fields: [case_id], references: [id], onDelete: Cascade)
+  acks            mediation_item_acks[]
+
+  @@index([case_id])
+}
+
+/// A participant's explicit acknowledgment of a record. Editing the record deletes its acknowledgments.
+model mediation_item_acks {
+  id             String                 @id @default(uuid()) @db.Uuid
+  item_id        String                 @db.Uuid
+  participant_id String                 @db.Uuid
+  created_at     DateTime               @default(now()) @db.Timestamptz(6)
+  item           mediation_items        @relation(fields: [item_id], references: [id], onDelete: Cascade)
+  participant    mediation_participants @relation(fields: [participant_id], references: [id], onDelete: Cascade)
+
+  @@unique([item_id, participant_id])
+}
+
+/// A mediator-written document: the invitation summary shared with respondents, the shared case overview, or a
+/// resolution proposal. The mediator edits one DRAFT; publishing freezes it as the next version and supersedes the
+/// previous one, whose responses stay attached to it.
+model mediation_documents {
+  id           String                    @id @default(uuid()) @db.Uuid
+  case_id      String                    @db.Uuid
+  kind         mediation_document_kind
+  version      Int
+  status       mediation_document_status @default(DRAFT)
+  /// Section key to text.
+  content      Json
+  /// Sections that changed since the previous published version.
+  changed      String[]                  @default([])
+  /// The shared-channel message of a published resolution, updated as responses come in.
+  message_id   String?
+  created_by   String?
+  created_at   DateTime                  @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime                  @default(now()) @updatedAt @db.Timestamptz(6)
+  published_at DateTime?                 @db.Timestamptz(6)
+  finalized_at DateTime?                 @db.Timestamptz(6)
+  case         mediation_cases           @relation(fields: [case_id], references: [id], onDelete: Cascade)
+  responses    mediation_responses[]
+
+  @@unique([case_id, kind, version])
+}
+
+/// A participant's own decision on one published document version. A changed version needs a new response.
+model mediation_responses {
+  id             String                 @id @default(uuid()) @db.Uuid
+  case_id        String                 @db.Uuid
+  document_id    String                 @db.Uuid
+  participant_id String                 @db.Uuid
+  response       mediation_response
+  /// What the participant would like changed, or why they do not agree.
+  note           String?
+  created_at     DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at     DateTime               @default(now()) @updatedAt @db.Timestamptz(6)
+  case           mediation_cases        @relation(fields: [case_id], references: [id], onDelete: Cascade)
+  document       mediation_documents    @relation(fields: [document_id], references: [id], onDelete: Cascade)
+  participant    mediation_participants @relation(fields: [participant_id], references: [id], onDelete: Cascade)
+
+  @@unique([document_id, participant_id])
+  @@index([case_id])
+}
+
+/// Private mediator notes. Never shown to participants or included in their reports.
+model mediation_notes {
+  id         String          @id @default(uuid()) @db.Uuid
+  case_id    String          @db.Uuid
+  author_id  String?
+  content    String
+  created_at DateTime        @default(now()) @db.Timestamptz(6)
+  case       mediation_cases @relation(fields: [case_id], references: [id], onDelete: Cascade)
+
+  @@index([case_id])
+}
+
+/// Audit trail. Metadata holds codes, ids, counts and versions only, never case content.
+model mediation_events {
+  id          String            @id @default(uuid()) @db.Uuid
+  case_id     String            @db.Uuid
+  /// The Discord ID of the person who acted, or null for TripBot itself.
+  actor_id    String?
+  type        String
+  from_status mediation_status?
+  to_status   mediation_status?
+  metadata    Json?
+  created_at  DateTime          @default(now()) @db.Timestamptz(6)
+  case        mediation_cases   @relation(fields: [case_id], references: [id], onDelete: Cascade)
+
+  @@index([case_id, created_at])
+}
+
+/// A follow-up reminder the mediator scheduled when closing a case. It reminds; it never assesses anyone.
+model mediation_follow_ups {
+  id           String                       @id @default(uuid()) @db.Uuid
+  case_id      String                       @db.Uuid
+  mediator_id  String?
+  due_at       DateTime                     @db.Timestamptz(6)
+  status       mediation_follow_up_status   @default(SCHEDULED)
+  outcome      mediation_follow_up_outcome?
+  notified_at  DateTime?                    @db.Timestamptz(6)
+  completed_at DateTime?                    @db.Timestamptz(6)
+  created_at   DateTime                     @default(now()) @db.Timestamptz(6)
+  case         mediation_cases              @relation(fields: [case_id], references: [id], onDelete: Cascade)
+
+  @@index([status, due_at])
+  @@index([case_id])
+}
+
+enum mediation_status {
+  DRAFT
+  AWAITING_MEDIATOR_REVIEW
+  AWAITING_REPORTER_INFORMATION
+  AWAITING_RESPONDENT
+  READY_FOR_MEDIATION
+  IN_MEDIATION
+  PAUSED
+  PROPOSING_RESOLUTION
+  AWAITING_RESOLUTION_RESPONSES
+  ESCALATED
+  CLOSED
+}
+
+enum mediation_outcome {
+  RESOLVED
+  PARTIALLY_RESOLVED
+  UNRESOLVED
+  WITHDRAWN
+  DECLINED
+  ESCALATED
+}
+
+enum mediation_role {
+  REPORTER
+  RESPONDENT
+}
+
+enum mediation_participation {
+  PENDING
+  INVITED
+  ACCEPTED
+  SUBMITTED
+  DECLINED
+  WITHDRAWN
+}
+
+enum mediation_evidence_kind {
+  TEXT
+  LINK
+  FILE
+}
+
+enum mediation_item_type {
+  AGREED_FACT
+  DISPUTED_CLAIM
+  RESOLVED_CONCERN
+  UNRESOLVED_CONCERN
+  COMMITMENT
+}
+
+enum mediation_document_kind {
+  INVITATION
+  OVERVIEW
+  RESOLUTION
+}
+
+enum mediation_document_status {
+  DRAFT
+  PUBLISHED
+  SUPERSEDED
+  FINAL
+}
+
+enum mediation_response {
+  AGREE
+  CHANGES
+  DISAGREE
+}
+
+enum mediation_follow_up_status {
+  SCHEDULED
+  NOTIFIED
+  COMPLETED
+}
+
+enum mediation_follow_up_outcome {
+  FULFILLED
+  MORE_DISCUSSION
+  RESCHEDULED
+  NO_ACTION
+}
