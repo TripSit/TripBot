@@ -1467,11 +1467,11 @@ function parseId(customId: string): { key: string; caseId: string; args: string[
 /** Handles every team mediation button, select menu and form. Routed by the `med~` custom id prefix. */
 export async function mediationInteraction(interaction: MedInteraction): Promise<void> {
   const { key, caseId, args } = parseId(interaction.customId);
-  let updating = false;
+  const progress = { updating: false };
   try {
     const general = lookup(GENERAL, key);
     if (general) {
-      updating = Boolean(general.update);
+      progress.updating = Boolean(general.update);
       await acknowledge(interaction, general);
       await respond(interaction, await general.run(interaction, [caseId, ...args]));
       return;
@@ -1488,11 +1488,11 @@ export async function mediationInteraction(interaction: MedInteraction): Promise
       }
     }
     if (!handler.run) throw new MediationError(INVALID);
-    updating = Boolean(handler.update) && interaction.isMessageComponent();
+    progress.updating = Boolean(handler.update) && interaction.isMessageComponent();
     await acknowledge(interaction, handler);
     await respond(interaction, await handler.run(ctx));
   } catch (error) {
-    await fail(interaction, error, updating);
+    await fail(interaction, error, progress.updating);
   }
 }
 
