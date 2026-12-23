@@ -181,3 +181,10 @@ the TripSit Learn (Moodle) account that belongs to it, to see which courses they
 services, and Discord IDs are only sent to Keycloak, which already holds them from the member's own sign-in. Only the
 TripSit Learn username is stored, on the member's TripBot record, and `/learn unlink` removes it until they do either again.
 The lookup runs only for the member who asked, never for other members or in the background.
+
+## Website moderation log
+
+Moderators can read TripBot's existing moderation records on the website's `/team/moderation` page. TripBot checks their
+current Moderator role on every request and returns records for the TripSit server only: the action, the member, who
+took it, the internal note, the message sent to the member, and its dates. These are the records moderators already
+see in Discord. Nothing new is collected, the website stores none of it, and no outside service is involved.

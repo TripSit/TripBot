@@ -6,6 +6,7 @@ import users from './users/users.routes';
 import appeals from './appeals/appeals.routes';
 import bounty from './bounty/bounty.routes';
 import keycloak from './keycloak/keycloak.routes';
+import moderation from './moderation/moderation.routes';
 import team from './team/team.routes';
 
 const router = express.Router();
@@ -22,6 +23,7 @@ router.get('/', (req, res) => {
       '/appeals',
       '/bounty',
       '/keycloak',
+      '/moderation',
       '/team',
     ],
   });
@@ -33,6 +35,7 @@ router.use('/users', users);
 router.use('/appeals', appeals);
 router.use('/bounty', bounty);
 router.use('/keycloak', keycloak);
+router.use('/moderation', moderation);
 router.use('/team', team);
 
 export default router;
