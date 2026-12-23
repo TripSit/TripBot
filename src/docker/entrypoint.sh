@@ -31,5 +31,6 @@ else
       || echo "Command deploy failed - starting the bot anyway." >&2
   fi
 
-  pm2-runtime /workspaces/tripbot/build/src/start.js
+  # exec makes PM2 PID 1, so `docker stop` reaches the bot instead of timing out and killing it.
+  exec pm2-runtime /workspaces/tripbot/build/src/start.js
 fi

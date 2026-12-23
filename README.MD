@@ -136,7 +136,7 @@ src/api      : External API endpoints, see "API" below
 src/api/v1   : Legacy json endpoint
 src/api/v2   : New prisma postgres endpoint
 src/discord  : Discord specific code, see "How commands work" below
-src/docker   : Dockerfiles for the various containers
+src/docker   : Dockerfile.tripbot (production image), Dockerfile.dev (local development) and startup scripts
 src/global   : Global functions that are used by multiple commands. See "How commands work" below
 src/irc      : IRC specific code, see "How commands work" below.
 src/vitest   : Shared Vitest test infrastructure (tests themselves live in each layer's tests/ folder).
