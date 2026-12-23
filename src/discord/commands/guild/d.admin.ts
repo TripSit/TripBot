@@ -7,7 +7,7 @@ import {
   MessageFlags,
 } from 'discord.js';
 import axios, { AxiosError } from 'axios';
-import { createHmac } from 'crypto';
+import { createHmac } from 'node:crypto';
 import { stripIndents } from 'common-tags';
 import {
   experience_category, experience_type,

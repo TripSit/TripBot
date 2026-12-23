@@ -67,7 +67,7 @@ export const env = {
 
   // /admin rebuild: signs the request to the server's deploy hook, for these Discord user IDs only
   REDEPLOY_HOOK_SECRET: process.env.REDEPLOY_HOOK_SECRET,
-  REDEPLOY_USER_IDS: (process.env.REDEPLOY_USER_IDS || process.env.DISCORD_OWNER_ID || '')
+  REDEPLOY_USER_IDS: (process.env.REDEPLOY_USER_IDS ?? process.env.DISCORD_OWNER_ID ?? '')
     .split(',').map(id => id.trim()).filter(id => id.length > 0),
 
   TELEGRAM_TOKEN: process.env.TELEGRAM_TOKEN,

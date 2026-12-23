@@ -1,6 +1,6 @@
 /* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import axios from 'axios';
-import { createHmac } from 'crypto';
+import { createHmac } from 'node:crypto';
 import { ActivityType } from 'discord.js';
 import { dAdmin } from '../../commands/guild/d.admin';
 import { lastReply, slashStub } from '../../../vitest/utils/commandStubs';
