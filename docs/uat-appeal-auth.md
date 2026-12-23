@@ -11,13 +11,12 @@ The website's Drone repository needs `NEXT_PUBLIC_KEYCLOAK_URL` and
 `NEXT_PUBLIC_KEYCLOAK_CLIENT_ID`. These public settings are compiled into the
 browser bundle during the Docker build.
 
-TripBot's Drone repository needs `KEYCLOAK_URL` and
+TripBot's settings file on the UAT server needs `KEYCLOAK_URL` and
 `KEYCLOAK_BAN_APPEALS_CLIENT_ID`. The URL is the public identity provider origin,
 and the client ID must match the website's public client ID. A public client does
 not use a client secret for the authorization-code exchange.
 
-The UAT runner mounts its host-managed compose file as
-`docker-compose.host.yml`. Its `tripbot` service must pass these settings into
+The UAT server deploys TripBot with its own compose file. Its `tripbot` service must pass these settings into
 the running container, together with the website host used for the callback:
 
 ```yaml
@@ -28,8 +27,8 @@ environment:
 ```
 
 `DNS_DOMAIN` must be the UAT website host, without a scheme or path. TripBot
-constructs the callback as `https://${DNS_DOMAIN}/appeal`. Supplying a Drone
-variable alone is insufficient if the host compose file omits the matching
+constructs the callback as `https://${DNS_DOMAIN}/appeal`. Adding a value to
+the settings file is not enough if the server's compose file omits the matching
 environment entry.
 
 Do not copy local environment files into images to supply these values. Keep
