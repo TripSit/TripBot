@@ -397,6 +397,22 @@ export async function tripsitmeOwned(
   await interaction.editReply({ content: 'Thanks!' });
 }
 
+/** Adds a helper to a ticket's private discussion thread. Returns false if the thread has been deleted. */
+async function joinMetaThread(guild: Guild, threadId: string, helperId: string): Promise<boolean> {
+  try {
+    const thread = await guild.channels.fetch(threadId);
+    if (!thread?.isThread()) return false;
+    // Discord doesn't allow adding members while a thread is archived
+    if (thread.archived) await thread.setArchived(false);
+    await thread.members.add(helperId);
+    return true;
+  } catch (err) {
+    // Only a deleted thread may be replaced
+    if (err instanceof DiscordAPIError && err.code === RESTJSONErrorCodes.UnknownChannel) return false;
+    throw err;
+  }
+}
+
 export async function tripsitmeMeta(
   interaction:ButtonInteraction,
 ) {
@@ -418,6 +434,12 @@ export async function tripsitmeMeta(
     return;
   }
 
+  // Pressing the button gives access to the thread, so a team member can't use it on their own session
+  if (target.id === actor.id) {
+    await interaction.editReply({ content: "You can't open the discussion thread for your own session!" });
+    return;
+  }
+
   const userData = await getOrCreateUser(userId);
 
   // Ended sessions count too: the team may still be discussing them, and a thread linked to the ticket is deleted with it
@@ -435,17 +457,9 @@ export async function tripsitmeMeta(
   }
 
   // Replacing the link would leave the first thread behind when the ticket is deleted
-  if (ticketData.meta_thread_id) {
-    try {
-      const existingThread = await interaction.guild.channels.fetch(ticketData.meta_thread_id);
-      if (existingThread) {
-        await interaction.editReply({ content: `There's already a discussion thread for this session: <#${existingThread.id}>` });
-        return;
-      }
-    } catch (err) {
-      // Only a deleted thread may be replaced
-      if (!(err instanceof DiscordAPIError) || err.code !== RESTJSONErrorCodes.UnknownChannel) throw err;
-    }
+  if (ticketData.meta_thread_id && await joinMetaThread(interaction.guild, ticketData.meta_thread_id, actor.id)) {
+    await interaction.editReply({ content: `There's already a discussion thread for this session: <#${ticketData.meta_thread_id}>` });
+    return;
   }
 
   const channel = interaction.channel as TextChannel;
@@ -498,7 +512,9 @@ export async function tripsitmeMeta(
     },
   });
 
-  await interaction.editReply({ content: 'Donezo!' });
+  await metaChannel.members.add(actor.id);
+
+  await interaction.editReply({ content: `Donezo! <#${metaChannel.id}>` });
 }
 
 /**
