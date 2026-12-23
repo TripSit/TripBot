@@ -269,6 +269,15 @@ describe('ticket buttons', () => {
       expect(dbMock.user_tickets.update).not.toHaveBeenCalled();
     });
 
+    it('creates a new thread when the saved ID is not a thread', async () => {
+      dbMock.user_tickets.findFirst.mockResolvedValue(ticket({ meta_thread_id: 'th' }) as never);
+      const s = setup();
+      s.existing.isThread = () => false;
+      await tripsitmeMeta(s.interaction);
+      expect(s.existing.members.add).not.toHaveBeenCalled();
+      expect(s.created.members.add).toHaveBeenCalledWith('actor');
+    });
+
     it('un-archives an existing thread before adding the helper', async () => {
       dbMock.user_tickets.findFirst.mockResolvedValue(ticket({ meta_thread_id: 'th' }) as never);
       const s = setup();
