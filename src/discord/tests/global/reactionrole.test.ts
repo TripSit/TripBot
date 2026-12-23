@@ -281,6 +281,7 @@ describe('buttonReactionRole', () => {
       const meta = await joinFlow(e.CHANNEL_TRIPSITMETA);
       expect(meta.sent).toHaveLength(2);
       expect(String(meta.sent[1])).toContain('Some important information');
+      expect(String(meta.sent[1])).toContain('`/hr crisis`');
       const dev = await joinFlow(e.CHANNEL_DEVELOPMENT);
       expect(dev.sent).toHaveLength(2);
     });

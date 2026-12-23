@@ -96,6 +96,7 @@ async function click(customId: string, extra: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.stubGlobal('env', { ...env, DISCORD_GUILD_ID: GUILD });
+  vi.stubEnv('DISCORD_GUILD_ID', GUILD);
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(DEC_13);
   rows = [];
@@ -105,6 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   Object.assign(TEAM_DOCUMENTS.AGREEMENT, original.AGREEMENT);
   Object.assign(TEAM_DOCUMENTS.TERMS, original.TERMS);
 });
@@ -123,7 +125,7 @@ describe('/team definition', () => {
 
   it('has agreement and terms subcommands, each with an ephemeral option', () => {
     const subcommands = dTeam.data.toJSON().options as Array<{ name: string; options?: Array<{ name: string; required?: boolean }> }>;
-    const documents = subcommands.filter(sub => sub.name !== 'roster');
+    const documents = subcommands.filter(sub => !['roster', 'combo_feedback'].includes(sub.name));
     expect(documents.map(sub => sub.name)).toEqual(['agreement', 'terms']);
     documents.forEach(sub => expect(sub.options).toEqual([expect.objectContaining({ name: 'ephemeral', required: false })]));
   });
@@ -232,6 +234,39 @@ describe('/team agreement and /team terms', () => {
     const stub = command('agreement');
     expect(await dTeam.execute(stub as never)).toBe(false);
     expect(replyOf(stub.editReply).content).toBe('I could not check whether you have accepted this yet. Please try again soon.');
+  });
+});
+
+describe('/team combo_feedback', () => {
+  it.each([['off', false], ['on', true]])('saves %s and confirms it', async (state, enabled) => {
+    const stub = command('combo_feedback', { state });
+    expect(await dTeam.execute(stub as never)).toBe(true);
+    expect(dbMock.discord_guilds.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      update: { combo_feedback_enabled: enabled },
+    }));
+    expect(replyOf(stub.editReply).content).toContain(`now **${state}**`);
+  });
+
+  it('only reports the state when none is given', async () => {
+    dbMock.discord_guilds.findUnique.mockResolvedValueOnce({ combo_feedback_enabled: false } as never);
+    const stub = command('combo_feedback');
+    expect(await dTeam.execute(stub as never)).toBe(true);
+    expect(replyOf(stub.editReply).content).toContain('is **off**');
+    expect(dbMock.discord_guilds.upsert).not.toHaveBeenCalled();
+  });
+
+  it('refuses people without a team role', async () => {
+    const stub = command('combo_feedback', { state: 'off' });
+    stub.member = { roles: { cache: new Map() } } as never;
+    expect(await dTeam.execute(stub as never)).toBe(false);
+    expect(dbMock.discord_guilds.upsert).not.toHaveBeenCalled();
+  });
+
+  it('does not claim success when the change cannot be saved', async () => {
+    dbMock.discord_guilds.upsert.mockRejectedValueOnce(new Error('database down'));
+    const stub = command('combo_feedback', { state: 'off' });
+    expect(await dTeam.execute(stub as never)).toBe(false);
+    expect(replyOf(stub.editReply).content).toContain('could not be confirmed');
   });
 });
 
