@@ -25,9 +25,8 @@ services:
     <<: *common-keys-apps
     build:
       context: ./
-      dockerfile: ./src/docker/Dockerfile.tripbot
-      # Only will build development stage from our dockerfile
-      target: development
+      dockerfile: ./src/docker/Dockerfile.dev
+    init: true # Forwards the stop signal, so stopping the container doesn't wait 10s for a kill
     container_name: tripbot
     depends_on:
       - tripbot_database

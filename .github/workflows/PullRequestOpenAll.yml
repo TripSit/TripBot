@@ -223,8 +223,9 @@ jobs:
           push: false
           load: true
           tags: tripbot:ci
+          # Read-only: no other branch can read a cache saved by a PR, and saving them pushed the repository past
+          # its 10 GB limit, which evicts useful caches. PushToUat.yml saves the one every PR reads.
           cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: Smoke-test PM2 runtime as the image user
         run: |
           docker run --rm --network none --entrypoint node \

@@ -27,3 +27,13 @@ npm-debug.log*
 .vscode
 .idea
 .claude
+
+# Not needed by any image. Leaving them out keeps the upload small and the layer cache valid when they change.
+.worktrees
+.github
+.husky
+docs
+scripts
+src/vitest
+src/**/tests
+**/*.test.ts

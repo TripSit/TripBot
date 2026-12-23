@@ -1,62 +1,66 @@
 # syntax=docker/dockerfile:1
 
-# Keep native dependencies on the same Node major, Debian release, and libc in every stage.
-FROM node:22-bookworm AS dependencies
+# Production image only; local development uses Dockerfile.dev.
+# UAT builds with Docker's classic builder: no BuildKit-only syntax (RUN --mount, COPY --chmod), and every stage in
+# this file is built on each deploy, so keep stages production does not need out of it.
+
+# One base for every stage, so native dependencies always match the runtime's Node major, Debian release and libc.
+# Prisma picks its engine binary by the installed OpenSSL, so it must be here before `npm ci`.
+FROM node:22-bookworm-slim AS base
 WORKDIR /workspaces/tripbot
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM base AS dependencies
 COPY package.json package-lock.json ./
 RUN HUSKY=0 npm ci --no-audit --no-fund
 
-FROM dependencies AS development
-ENV NODE_ENV=development
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends tmux \
-    && rm -rf /var/lib/apt/lists/*
-COPY .devcontainer/.tmux.conf /root/.tmux.conf
-COPY . .
-RUN npm run db:generate
-
-# Production does not depend on the development image or its tools.
 FROM dependencies AS build
-COPY . .
-RUN npm run db:generate \
-    && npx tsc \
+# Generate the clients before copying the source, so they are only rebuilt when a schema changes.
+COPY prisma.config.mjs ./
+COPY src/prisma/tripbot/schema.prisma ./src/prisma/tripbot/schema.prisma
+COPY src/prisma/moodle/schema.prisma ./src/prisma/moodle/schema.prisma
+RUN npm run db:generate
+COPY tsconfig.json ./
+COPY assets/data ./assets/data
+COPY src ./src
+# --rootDir keeps the output under build/src. The deleted client files are types and edge/browser builds, which only
+# the compiler needs.
+RUN npx tsc --rootDir . \
     && npx tsc-alias \
-    && npx tsc --project tsconfig.prisma.json \
-    && rm -f build/prisma.config.js build/prisma.config.js.map
+    && rm -rf build/assets \
+    && find src/prisma/*/generated -type f \( -name '*.d.ts' -o -name '*.wasm' -o -name 'edge.js' \) -delete
 
-# Prune the installed tree, preserving native install artifacts and the lockfile's versions.
+# Prune the installed tree, preserving native install artifacts and the lockfile's versions. Then drop files Node never
+# loads: types, source maps, and Prisma's per-database query compilers (the generated clients carry their own copy).
 FROM dependencies AS production-dependencies
-RUN npm prune --omit=dev --ignore-scripts --no-audit --no-fund
+RUN npm prune --omit=dev --ignore-scripts --no-audit --no-fund \
+    && find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \
+      -o -path '*/@prisma/client/runtime/query_compiler_*' \) -delete
 
-FROM node:22-bookworm-slim AS production
+FROM base AS production
 ENV NODE_ENV=production
 ENV PM2_HOME=/home/node/.pm2
-WORKDIR /workspaces/tripbot
-# Prisma requires OpenSSL; keep package metadata and npm's cache out of the image.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssl \
-    && rm -rf /var/lib/apt/lists/* \
-    && npm install -g pm2@7.1.2 --no-audit --no-fund \
-    && npm cache clean --force
+RUN npm install -g pm2@7.1.2 --no-audit --no-fund \
+    && npm cache clean --force \
+    && mkdir -p build /home/node/.pm2 \
+    && chown node:node /home/node/.pm2
 
 COPY --from=production-dependencies /workspaces/tripbot/node_modules ./node_modules
-COPY --from=build /workspaces/tripbot/build ./build
-COPY --from=build /workspaces/tripbot/package.json /workspaces/tripbot/package-lock.json ./
+COPY package.json package-lock.json tsconfig.json prisma.config.mjs ./
 # Clients are generated outside node_modules. Only schemas and migrations need source paths at runtime.
 COPY --from=build /workspaces/tripbot/src/prisma/tripbot/generated ./src/prisma/tripbot/generated
 COPY --from=build /workspaces/tripbot/src/prisma/moodle/generated ./src/prisma/moodle/generated
 COPY src/prisma/tripbot/schema.prisma ./src/prisma/tripbot/schema.prisma
 COPY src/prisma/moodle/schema.prisma ./src/prisma/moodle/schema.prisma
 COPY src/prisma/tripbot/migrations ./src/prisma/tripbot/migrations
-COPY prisma.config.mjs ./prisma.config.mjs
-COPY tsconfig.json ./tsconfig.json
 # Runtime data refreshes write to build/assets/data.
 COPY --chown=node:node assets ./build/assets
+# entrypoint.sh is executable in git, and COPY keeps its mode.
 COPY src/docker/entrypoint.sh ./entrypoint.sh
 COPY src/docker/readiness.js ./readiness.js
-RUN chmod 755 ./entrypoint.sh \
-    && mkdir -p /home/node/.pm2 \
-    && chown node:node /home/node/.pm2
+COPY --from=build /workspaces/tripbot/build ./build
 USER node
 HEALTHCHECK --interval=5s --timeout=5s --start-period=15s --retries=3 \
     CMD ["node", "/workspaces/tripbot/readiness.js"]

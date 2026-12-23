@@ -3,6 +3,7 @@
 // Loads and exercises the native modules from inside the built image, because a binary built for another libc or
 // architecture installs fine and only fails when it is first required (this is how a musl/glibc mix-up crash-looped UAT).
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { createRequire } = require('node:module');
 
 const appRequire = createRequire('/workspaces/tripbot/package.json');
@@ -22,6 +23,19 @@ async function main() {
   // The generated Prisma clients live outside node_modules and must be present and loadable
   assert.ok(appRequire('/workspaces/tripbot/src/prisma/tripbot/generated').PrismaClient, 'TripBot Prisma client missing');
   assert.ok(appRequire('/workspaces/tripbot/src/prisma/moodle/generated').PrismaClient, 'Moodle Prisma client missing');
+
+  // The image build deletes files Prisma should not need. Getting as far as a refused connection proves that the query
+  // compiler, the migration CLI and its engine binary all still load.
+  const url = 'postgres://smoke:smoke@127.0.0.1:1/smoke';
+  const { PrismaClient } = appRequire('/workspaces/tripbot/src/prisma/tripbot/generated');
+  const { PrismaPg } = appRequire('@prisma/adapter-pg');
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+  await assert.rejects(prisma.users.findFirst(), /ECONNREFUSED|Can't reach database server/);
+
+  const migrate = spawnSync('npx', ['prisma', 'migrate', 'status'], {
+    cwd: '/workspaces/tripbot', env: { ...process.env, PRISMA_DB_URL: url }, encoding: 'utf8', timeout: 30_000,
+  });
+  assert.match(`${migrate.stdout}${migrate.stderr}`, /P1001/, 'Prisma migration CLI did not load');
 
   process.stdout.write('NATIVE_SMOKE_OK\n');
 }
