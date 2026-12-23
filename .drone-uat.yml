@@ -11,85 +11,60 @@ kind: pipeline
 type: docker
 name: Deploy TripBot UAT
 
+clone:
+  disable: true
+
 node:
   env: uat
+  role: tripbot-deploy
 
 steps:
   - name: Rebuild TripBot UAT
-    image: docker
-    commands:
-      - apk update
-      - apk upgrade
-      - apk add --no-cache git
-      - cat docker-compose.host.yml
-      - docker compose -f docker-compose.host.yml --project-name tripbot up tripbot -d --force-recreate --build --no-deps
-      - sh src/docker/wait-for-ready.sh
+    # The server rebuilds and restarts this itself; this step only asks it to. The image is built on that server.
+    # The runner gives jobs no host files, Docker access or bot secrets.
+    image: local/tripsit-uat-deploy-client:1
+    pull: never
     environment:
-      NODE_ENV:
-        from_secret: NODE_ENV
-      DOCKER_HOST:
-        from_secret: DOCKER_HOST
-      DOCKER_BUILDKIT:
-        from_secret: DOCKER_BUILDKIT
-      DISCORD_CLIENT_ID:
-        from_secret: DISCORD_CLIENT_ID
-      DISCORD_CLIENT_TOKEN:
-        from_secret: DISCORD_CLIENT_TOKEN
-      DISCORD_GUILD_ID:
-        from_secret: DISCORD_GUILD_ID
-      DISCORD_OWNER_ID:
-        from_secret: DISCORD_OWNER_ID
-      DRONE_TOKEN:
-        from_secret: DRONE_TOKEN
-      DISCORD_CLIENT_SECRET:
-        from_secret: DISCORD_CLIENT_SECRET
-      DISCORD_CLIENT_REDIRECT_URI:
-        from_secret: DISCORD_CLIENT_REDIRECT_URI
-      GITHUB_TOKEN:
-        from_secret: GITHUB_TOKEN
-      RAPID_TOKEN:
-        from_secret: RAPID_TOKEN
-      IMGUR_ID:
-        from_secret: IMGUR_ID
-      IMGUR_SECRET:
-        from_secret: IMGUR_SECRET
-      YOUTUBE_TOKEN:
-        from_secret: YOUTUBE_TOKEN
-      MATRIX_BOT_PASSWORD:
-        from_secret: MATRIX_BOT_PASSWORD
-      MOODLE_TOKEN:
-        from_secret: MOODLE_TOKEN
-      GEMINI_KEY:
-        from_secret: GEMINI_KEY
-      REVOLT_BOT_TOKEN:
-        from_secret: REVOLT_BOT_TOKEN
-      WOLFRAM_TOKEN:
-        from_secret: WOLFRAM_TOKEN
-      IMDB_TOKEN:
-        from_secret: IMDB_TOKEN
-      MODERATE_HATESPEECH_TOKEN:
-        from_secret: MODERATE_HATESPEECH_TOKEN
-      TRIPBOT_API_URL:
-        from_secret: TRIPBOT_API_URL
-      TRIPBOT_API_TOKEN:
-        from_secret: TRIPBOT_API_TOKEN
-      KEYCLOAK_BASE_URL:
-        from_secret: KEYCLOAK_BASE_URL
-      KEYCLOAK_URL:
-        from_secret: KEYCLOAK_URL
-      KEYCLOAK_BAN_APPEALS_CLIENT_ID:
-        from_secret: KEYCLOAK_BAN_APPEALS_CLIENT_ID
-      KEYCLOAK_REALM:
-        from_secret: KEYCLOAK_REALM
-      KEYCLOAK_CLIENT_ID:
-        from_secret: KEYCLOAK_CLIENT_ID
-      KEYCLOAK_CLIENT_SECRET:
-        from_secret: KEYCLOAK_CLIENT_SECRET
+      DEPLOY_HOOK_SECRET:
+        from_secret: TRIPBOT_UAT_DEPLOY_HOOK_SECRET
+    commands:
+      - |
+        set -eu
+        [ "$DRONE_COMMIT_BRANCH" = uat ] || { echo "Refusing non-uat deployment" >&2; exit 1; }
+        case "$DRONE_BUILD_EVENT" in push|custom) ;; *) echo "Refusing unsupported UAT deployment event" >&2; exit 1 ;; esac
+        # The deployer runs one TripBot deployment at a time and waits only about a minute for the one before it.
+        # Its "busy" answer means it started nothing, so that answer alone is retried: 6 attempts, 30 s apart.
+        # Every other failure stops here, since the server may still be running it.
+        BUSY='DEPLOY_RESULT=failure (deployer busy; no deployment started)'
+        for ATTEMPT in 1 2 3 4 5 6; do
+          BODY=$(printf '{"target":"tripbot","build":"%s","sha":"%s","ts":"%s"}' "$DRONE_BUILD_NUMBER" "$DRONE_COMMIT_SHA" "$(date +%s)")
+          SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$DEPLOY_HOOK_SECRET" | sed 's/^.* //')
+          if HTTP_STATUS=$(curl -sS --connect-timeout 10 --max-time 3000 --retry 0 \
+            -o deploy.log -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            -H "X-Signature: sha256=$SIG" --data-binary "$BODY" http://tripbot-deployer:9000/hooks/deploy-tripbot); then
+            :
+          else
+            RC=$?
+            echo "Deploy request failed (curl exit $RC); server may still be running it. No retry performed." >&2
+            exit "$RC"
+          fi
+          cat deploy.log
+          grep -qxF "$BUSY" deploy.log || break
+          if [ "$ATTEMPT" = 6 ]; then
+            echo "Deployer still busy after 6 attempts; giving up." >&2
+            break
+          fi
+          echo "Deployer busy (attempt $ATTEMPT of 6); retrying in 30 s." >&2
+          sleep 30
+        done
+        [ "$HTTP_STATUS" = 200 ] || { echo "Deploy hook HTTP $HTTP_STATUS" >&2; exit 1; }
+        grep -qx 'DEPLOY_RESULT=success' deploy.log
+        grep -qx "DEPLOY_COMMIT=$DRONE_COMMIT_SHA" deploy.log
 
   - name: discord notification
-    image: appleboy/drone-discord
     when:
       status: [success, failure]
+    image: appleboy/drone-discord:1.5.2@sha256:c850372e85a4b86465e8fa89876fe86263f7b1979f1f0c8d51243b78b792155c
     settings:
       webhook_id:
         from_secret: WEBHOOK_ID
@@ -124,6 +99,6 @@ trigger:
   - push
 ---
 kind: signature
-hmac: 9ced47eddaf3d752739b466e6f9e53f41c6c6b487dd9223cacd2e557f5c8a1cb
+hmac: 4880957b0dd69f0d31a9746ba396b06ceea1bdfca875b3867363917f389b36cb
 
 ...

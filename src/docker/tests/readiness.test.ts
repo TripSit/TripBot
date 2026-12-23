@@ -72,13 +72,18 @@ it('uses valid POSIX shell syntax', () => {
   expect(() => execFileSync('sh', ['-n', script])).not.toThrow();
 });
 
-it('gates only UAT after the rebuild and notifies failures', () => {
+it('asks the UAT server to deploy and notifies failures', () => {
   // Each Drone server reads its own file: drone.tripsit.me .drone.yml, drone.tripsit.io .drone-uat.yml.
-  const production = readFileSync('.drone.yml', 'utf8');
+  // The server's deployer rebuilds TripBot and waits for the health check, so no job needs Docker access.
   const uat = readFileSync(uatPipeline, 'utf8');
-  expect(production).not.toContain('sh src/docker/wait-for-ready.sh');
-  expect(uat).toContain('--build --no-deps\n      - sh src/docker/wait-for-ready.sh');
+  expect(uat).toContain('http://tripbot-deployer:9000/hooks/deploy-tripbot');
+  expect(uat).toContain("grep -qx 'DEPLOY_RESULT=success' deploy.log");
   expect(uat).toContain('when:\n      status: [success, failure]');
+  expect(uat).not.toMatch(/DOCKER_HOST|docker compose|image: docker\b/);
+  // The signing key and the two Discord webhook values, and none of the bot's own secrets.
+  expect(uat.match(/(?<=from_secret: )\w+/g)).toEqual([
+    'TRIPBOT_UAT_DEPLOY_HOOK_SECRET', 'WEBHOOK_ID', 'WEBHOOK_TOKEN',
+  ]);
 });
 
 // `drone sign` appends this block. Checking the HMAC itself needs Drone's repository key, so only Drone can do that.
