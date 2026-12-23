@@ -6,7 +6,8 @@ import {
   ActivityType,
   MessageFlags,
 } from 'discord.js';
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
+import { createHmac } from 'node:crypto';
 import { stripIndents } from 'common-tags';
 import {
   experience_category, experience_type,
@@ -36,22 +37,42 @@ async function restart(
 async function rebuild(
   interaction: ChatInputCommandInteraction,
 ):Promise<void> {
-  log.info(F, 'Rebuilding');
-  await interaction.editReply('Rebuilding');
-  const channelTripbot = interaction.guild?.channels.cache.get(env.CHANNEL_BOTLOG) as TextChannel;
-  if (channelTripbot) {
-    await channelTripbot.send(`${interaction.member as GuildMember} triggered a rebuild <@${env.DISCORD_OWNER_ID}>.`);
+  if (!env.REDEPLOY_USER_IDS.includes(interaction.user.id)) {
+    await interaction.editReply('You are not allowed to redeploy the bot.');
+    return;
+  }
+  if (!env.REDEPLOY_HOOK_SECRET) {
+    await interaction.editReply('Redeploying is not set up for this bot.');
+    return;
   }
 
-  axios.post('https://drone.tripsit.me/api/repos/TripSit/TripBot/builds', {}, {
-    headers: { Authorization: `Bearer ${env.DRONE_TOKEN}` },
-  })
-    .then(response => {
-      log.debug(F, `Build triggered successfully ${JSON.stringify(response.data, null, 2)}`);
-    })
-    .catch(error => {
-      log.error(F, `Error triggering build ${JSON.stringify(error, null, 2)}`);
+  log.info(F, 'Requesting a redeploy');
+  // The server deploys its own current main and ignores everything else we could ask for. It uses the interaction
+  // token to post the outcome here, because by then this process has been replaced.
+  const body = JSON.stringify({
+    ts: `${Math.floor(Date.now() / 1000)}`,
+    app: interaction.applicationId,
+    token: interaction.token,
+  });
+  const signature = createHmac('sha256', env.REDEPLOY_HOOK_SECRET).update(body).digest('hex');
+  try {
+    await axios.post('http://deployer:9000/hooks/redeploy-tripbot', body, {
+      headers: { 'Content-Type': 'application/json', 'X-Signature': `sha256=${signature}` },
+      timeout: 45_000,
     });
+  } catch (error) {
+    // Never log the whole error: it holds the signed request and the interaction token.
+    const { message, response } = error as AxiosError;
+    const reason = /DEPLOY_RESULT=failure \((.*)\)/.exec(`${response?.data}`)?.[1] ?? message;
+    log.error(F, `Redeploy request failed: ${reason}`);
+    await interaction.editReply(`Redeploy not started: ${reason}`);
+    return;
+  }
+  await interaction.editReply('Redeploying the latest main. I will restart in a few minutes and report back here.');
+  const channelTripbot = interaction.guild?.channels.cache.get(env.CHANNEL_BOTLOG) as TextChannel;
+  if (channelTripbot) {
+    await channelTripbot.send(`${interaction.member as GuildMember} triggered a redeploy <@${env.DISCORD_OWNER_ID}>.`);
+  }
 }
 
 async function deploy(
@@ -218,7 +239,7 @@ export const dAdmin: SlashCommand = {
     //   .setDescription('Restart the bot'))
     .addSubcommand(subcommand => subcommand
       .setName('rebuild')
-      .setDescription('Rebuild the bot'))
+      .setDescription('Redeploy the bot from the latest main'))
     .addSubcommand(subcommand => subcommand
       .setName('deploy')
       .setDescription('Deploy commands'))

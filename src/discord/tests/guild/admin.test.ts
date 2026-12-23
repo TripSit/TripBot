@@ -1,5 +1,6 @@
 /* eslint-disable @stylistic/max-len, sonarjs/no-duplicate-string */
 import axios from 'axios';
+import { createHmac } from 'node:crypto';
 import { ActivityType } from 'discord.js';
 import { dAdmin } from '../../commands/guild/d.admin';
 import { lastReply, slashStub } from '../../../vitest/utils/commandStubs';
@@ -25,17 +26,56 @@ describe('admin', () => {
     expect(await dAdmin.execute(slashStub({ guild: null }) as never)).toBe(false);
   });
 
-  it('rebuild triggers a Drone build and tolerates failures', async () => {
-    const log1 = botlog();
-    mocks.post.mockResolvedValueOnce({ data: {} });
-    const stub = slashStub({ subcommand: 'rebuild', guild: guildWith(log1) });
-    expect(await dAdmin.execute(stub as never)).toBe(true);
-    await flushPromises();
-    expect(log1.send).toHaveBeenCalled();
-    expect(mocks.post).toHaveBeenCalledWith(expect.stringContaining('drone'), {}, expect.anything());
-    mocks.post.mockRejectedValueOnce(new Error('403'));
-    await dAdmin.execute(slashStub({ subcommand: 'rebuild', guild: guildWith(null) }) as never);
-    await flushPromises();
+  describe('rebuild', () => {
+    const rebuildStub = (chan: unknown, userId = 'deployer') => Object.assign(slashStub({
+      subcommand: 'rebuild', guild: guildWith(chan), user: { id: userId },
+    }), { applicationId: '123', token: 'interaction-token' });
+
+    beforeEach(() => {
+      mocks.post.mockReset();
+      vi.stubGlobal('env', { ...env, REDEPLOY_HOOK_SECRET: 'test-key', REDEPLOY_USER_IDS: ['deployer'] });
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('sends a signed request that names no code to deploy', async () => {
+      mocks.post.mockResolvedValueOnce({ data: 'DEPLOY_RESULT=accepted' });
+      const chan = botlog();
+      const stub = rebuildStub(chan);
+      expect(await dAdmin.execute(stub as never)).toBe(true);
+      const [url, body, config] = mocks.post.mock.calls[0];
+      expect(url).toBe('http://deployer:9000/hooks/redeploy-tripbot');
+      expect(JSON.parse(body)).toEqual({ ts: expect.stringMatching(/^\d{10}$/), app: '123', token: 'interaction-token' });
+      expect(config.headers['X-Signature']).toBe(`sha256=${createHmac('sha256', 'test-key').update(body).digest('hex')}`);
+      expect(content(stub)).toContain('Redeploying the latest main');
+      expect(chan.send).toHaveBeenCalled();
+    });
+
+    it('refuses anyone who is not on the list', async () => {
+      const stub = rebuildStub(botlog(), 'someone-else');
+      await dAdmin.execute(stub as never);
+      expect(mocks.post).not.toHaveBeenCalled();
+      expect(content(stub)).toContain('not allowed');
+    });
+
+    it('does nothing without a key', async () => {
+      vi.stubGlobal('env', { ...env, REDEPLOY_HOOK_SECRET: undefined });
+      const stub = rebuildStub(botlog());
+      await dAdmin.execute(stub as never);
+      expect(mocks.post).not.toHaveBeenCalled();
+      expect(content(stub)).toContain('not set up');
+    });
+
+    it.each([
+      ['the server reason', Object.assign(new Error('500'), { response: { data: 'DEPLOY_RESULT=failure (cooldown: try again in 9 min)' } }), 'cooldown: try again in 9 min'],
+      ['the network error', new Error('connect ECONNREFUSED'), 'connect ECONNREFUSED'],
+    ])('reports %s when it is not started', async (_, error, reason) => {
+      mocks.post.mockRejectedValueOnce(error);
+      const chan = botlog();
+      const stub = rebuildStub(chan);
+      await dAdmin.execute(stub as never);
+      expect(content(stub)).toBe(`Redeploy not started: ${reason}`);
+      expect(chan.send).not.toHaveBeenCalled();
+    });
   });
 
   it('deploy reports the command counts', async () => {
