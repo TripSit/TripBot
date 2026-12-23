@@ -12,6 +12,7 @@ import {
   TextChannel,
 } from 'discord.js';
 import type { mediation_participants } from '@db/tripbot';
+import orDefault from '../../global/utils/orDefault';
 import {
   ACTIVE_STATUSES, CaseData, MediationError, caseLabel, caseStaff, loadCase,
 } from '../../global/commands/g.mediation';
@@ -178,7 +179,7 @@ export async function openChannel(guild: Guild, data: CaseData, slot: Slot) {
   const channel = await guild.channels.create({
     name: channelName(data, slot),
     type: ChannelType.GuildText,
-    parent: env.CATEGORY_MEDIATION || null,
+    parent: orDefault(env.CATEGORY_MEDIATION, null),
     topic: CHANNEL_TOPIC,
     permissionOverwrites: desired,
     reason: `${caseLabel(data.case.case_number)} mediation channel`,

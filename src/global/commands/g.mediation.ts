@@ -1413,7 +1413,8 @@ export async function purgeExpiredCases(
   retentionDays: number,
   deleteChannels: DeleteCaseChannels,
 ): Promise<number[]> {
-  if (!(retentionDays > 0)) return [];
+  // An invalid setting (NaN) also keeps everything.
+  if (Number.isNaN(retentionDays) || retentionDays <= 0) return [];
   const cutoff = new Date(now.getTime() - retentionDays * DAY_MS);
   const cases = await withParticipants(await db.mediation_cases.findMany({
     where: { status: 'CLOSED', closed_at: { lte: cutoff }, content_purged_at: null },

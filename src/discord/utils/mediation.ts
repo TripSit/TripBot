@@ -65,6 +65,7 @@ import {
   submitConfirmView,
   truncate,
 } from './mediationViews';
+import orDefault from '../../global/utils/orDefault';
 import { isTeamMember } from './teamShared';
 
 const F = f(__filename);
@@ -166,8 +167,8 @@ async function fail(interaction: AnyInteraction, error: unknown, updating: boole
   }
 }
 
-async function acknowledge(interaction: MedInteraction, updating: boolean): Promise<void> {
-  if (updating && interaction.isMessageComponent()) await interaction.deferUpdate();
+async function acknowledge(interaction: MedInteraction, handler: { update?: boolean }): Promise<void> {
+  if (handler.update && interaction.isMessageComponent()) await interaction.deferUpdate();
   else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 }
 
@@ -253,7 +254,7 @@ async function alertMediators(guild: Guild, data: CaseData, text: string, pingId
   const staffIds = med.caseStaff(data);
   const fallback = [med.pickMediator(data)].filter((id): id is string => Boolean(id));
   const ids = pingIds ?? (staffIds.length > 0 ? staffIds : fallback);
-  return notify(guild, env.CHANNEL_MEDIATION || null, data, ids, text, [controlsButton(data.case.id)]);
+  return notify(guild, orDefault(env.CHANNEL_MEDIATION, null), data, ids, text, [controlsButton(data.case.id)]);
 }
 
 /** Tells the case's mediators something in a participant's private channel, where they can reply to them. */
@@ -455,7 +456,7 @@ async function announceRequest(guild: Guild, data: CaseData, reporter: mediation
     return;
   }
   // Every configured mediator is involved in this dispute: leadership has to arrange someone else.
-  await notify(guild, env.CHANNEL_MEDIATION_LEADERSHIP || null, data, [], 'A mediation request was submitted, but '
+  await notify(guild, orDefault(env.CHANNEL_MEDIATION_LEADERSHIP, null), data, [], 'A mediation request was submitted, but '
     + 'every configured mediator is involved in it. Please arrange an uninvolved mediator.');
 }
 
@@ -878,7 +879,7 @@ async function redirectToLeadership(ctx: Ctx): Promise<Reply> {
   if (!(await med.escalate(ctx.data, ctx.userId, value(ctx, 'text')))) throw new MediationError(STALE);
   const data = await reload(ctx.data);
   const synced = await syncChannels(ctx.guild, data.case.id);
-  const told = await notify(ctx.guild, env.CHANNEL_MEDIATION_LEADERSHIP || null, data, [], `<@${ctx.userId}> referred `
+  const told = await notify(ctx.guild, orDefault(env.CHANNEL_MEDIATION_LEADERSHIP, null), data, [], `<@${ctx.userId}> referred `
     + 'this mediation case to leadership review and will share the details directly.');
   const text = 'Your mediator referred this case to leadership review. This is not a finding about anyone; leadership '
     + 'will follow up through the usual team processes.';
@@ -1471,7 +1472,7 @@ export async function mediationInteraction(interaction: MedInteraction): Promise
     const general = lookup(GENERAL, key);
     if (general) {
       updating = Boolean(general.update);
-      await acknowledge(interaction, updating);
+      await acknowledge(interaction, general);
       await respond(interaction, await general.run(interaction, [caseId, ...args]));
       return;
     }
@@ -1488,7 +1489,7 @@ export async function mediationInteraction(interaction: MedInteraction): Promise
     }
     if (!handler.run) throw new MediationError(INVALID);
     updating = Boolean(handler.update) && interaction.isMessageComponent();
-    await acknowledge(interaction, updating);
+    await acknowledge(interaction, handler);
     await respond(interaction, await handler.run(ctx));
   } catch (error) {
     await fail(interaction, error, updating);
@@ -1584,7 +1585,7 @@ async function remindFollowUp(followUp: Awaited<ReturnType<typeof med.dueFollowU
     ? followUp.mediator_id
     : med.pickMediator(data);
   const ids = mediator ? [mediator] : [];
-  const channelId = env.CHANNEL_MEDIATION || data.case.channel_id;
+  const channelId = orDefault(env.CHANNEL_MEDIATION, data.case.channel_id);
   // Not marked as sent unless it was: an undelivered reminder is tried again next hour.
   if (await notify(guild, channelId, data, ids, FOLLOW_UP_TEXT, [controlsButton(data.case.id)])) {
     await med.markFollowUpNotified(followUp);

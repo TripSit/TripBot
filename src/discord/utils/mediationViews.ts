@@ -42,6 +42,7 @@ import {
   renderDocument,
 } from '../../global/commands/g.mediation';
 import { TEAM_DOCUMENTS } from '../../global/utils/teamDocuments';
+import orDefault from '../../global/utils/orDefault';
 import { splitDocument } from './teamShared';
 
 /*
@@ -226,7 +227,7 @@ export function statementView(
   }
   ROLE_FIELDS[participant.role].forEach(field => view.addFields({
     name: FIELD_LABELS[field],
-    value: truncate(statement?.[field]?.trim() || '*Not written yet*', FIELD_MAX),
+    value: truncate(orDefault(statement?.[field]?.trim(), '*Not written yet*'), FIELD_MAX),
   }));
   view.addFields({ name: 'Supporting evidence', value: evidenceSummary(evidence, data.case.guild_id) });
   if (statement) {
@@ -267,7 +268,7 @@ export function statementText(participant: mediation_participants, statements: m
   if (statements.length === 0) return `${mentionOf(participant)} has not written a statement.`;
   return statements.map(statement => {
     const fields = ROLE_FIELDS[participant.role]
-      .map(field => `__${FIELD_LABELS[field]}__\n${statement[field]?.trim() || '*Not written*'}`)
+      .map(field => `__${FIELD_LABELS[field]}__\n${orDefault(statement[field]?.trim(), '*Not written*')}`)
       .join('\n\n');
     const state = statement.confirmed_at ? 'submitted' : 'draft, not submitted';
     return `**${mentionOf(participant)} · version ${statement.version} (${state})**\n${fields}`;
