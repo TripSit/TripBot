@@ -420,14 +420,32 @@ export async function tripsitmeMeta(
 
   const userData = await getOrCreateUser(userId);
 
-  const ticketData = await getOpenTicket(userData.id);
+  // Ended sessions count too: the team may still be discussing them, and a thread linked to the ticket is deleted with it
+  const ticketData = await db.user_tickets.findFirst({
+    where: { user_id: userData.id, status: { not: 'DELETED' } },
+    orderBy: { created_at: 'desc' },
+  });
 
   if (!ticketData) {
-    const rejectMessage = `Hey ${(interaction.member as GuildMember).displayName}, ${target.displayName} does not have an open session!`;
+    const rejectMessage = `Hey ${(interaction.member as GuildMember).displayName}, ${target.displayName}'s session has already been deleted!`;
     const embed = embedTemplate().setColor(Colors.DarkBlue);
     embed.setDescription(rejectMessage);
     await interaction.editReply({ embeds: [embed] });
     return;
+  }
+
+  // Replacing the link would leave the first thread behind when the ticket is deleted
+  if (ticketData.meta_thread_id) {
+    try {
+      const existingThread = await interaction.guild.channels.fetch(ticketData.meta_thread_id);
+      if (existingThread) {
+        await interaction.editReply({ content: `There's already a discussion thread for this session: <#${existingThread.id}>` });
+        return;
+      }
+    } catch (err) {
+      // Only a deleted thread may be replaced
+      if (!(err instanceof DiscordAPIError) || err.code !== RESTJSONErrorCodes.UnknownChannel) throw err;
+    }
   }
 
   const channel = interaction.channel as TextChannel;

@@ -227,40 +227,42 @@ model team_rosters {
 }
 
 model discord_guilds {
-  id                   String           @id
-  is_banned            Boolean          @default(false)
-  last_drama_at        DateTime?        @db.Timestamptz(6)
-  drama_reason         String?
-  max_online_members   Int?
-  channel_sanctuary    String?
-  channel_general      String?
-  channel_tripsit      String?
-  channel_tripsitmeta  String?
-  channel_applications String?
-  channel_moderators   String?
-  channel_mod_log      String?
-  channel_helpdesk     String?
-  channel_trust        String?
-  role_needshelp       String?
-  role_tripsitter      String?
-  role_helper          String?
-  role_techhelp        String?
-  role_moderator       String?
-  removed_at           DateTime?        @db.Timestamptz(6)
-  joined_at            DateTime         @default(now()) @db.Timestamptz(6)
-  created_at           DateTime         @default(now()) @db.Timestamptz(6)
-  partner              Boolean          @default(false)
-  supporter            Boolean          @default(false)
-  cooperative          Boolean          @default(false)
-  premium_role_ids     String?
-  trust_score_limit    Int              @default(5)
-  trust_score_total    Int              @default(0)
-  trust_score_count    Int              @default(0)
-  appeals              appeals[]
-  counting             counting[]
-  reaction_roles       reaction_roles[]
-  user_actions         user_actions[]
-  members              members[]
+  id                     String           @id
+  is_banned              Boolean          @default(false)
+  last_drama_at          DateTime?        @db.Timestamptz(6)
+  drama_reason           String?
+  max_online_members     Int?
+  channel_sanctuary      String?
+  channel_general        String?
+  channel_tripsit        String?
+  channel_tripsitmeta    String?
+  channel_applications   String?
+  channel_moderators     String?
+  channel_mod_log        String?
+  channel_helpdesk       String?
+  channel_trust          String?
+  role_needshelp         String?
+  role_tripsitter        String?
+  role_helper            String?
+  role_techhelp          String?
+  role_moderator         String?
+  removed_at             DateTime?        @db.Timestamptz(6)
+  joined_at              DateTime         @default(now()) @db.Timestamptz(6)
+  created_at             DateTime         @default(now()) @db.Timestamptz(6)
+  partner                Boolean          @default(false)
+  supporter              Boolean          @default(false)
+  cooperative            Boolean          @default(false)
+  premium_role_ids       String?
+  trust_score_limit      Int              @default(5)
+  trust_score_total      Int              @default(0)
+  trust_score_count      Int              @default(0)
+  /// Off switch for the website's combo chart feedback form, set with /team combo_feedback.
+  combo_feedback_enabled Boolean          @default(true)
+  appeals                appeals[]
+  counting               counting[]
+  reaction_roles         reaction_roles[]
+  user_actions           user_actions[]
+  members                members[]
 }
 
 model drug_articles {

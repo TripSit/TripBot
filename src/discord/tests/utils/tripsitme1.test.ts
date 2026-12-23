@@ -1,5 +1,5 @@
 /* eslint-disable sonarjs/no-duplicate-string */
-import { TextChannel } from 'discord.js';
+import { DiscordAPIError, TextChannel } from 'discord.js';
 import {
   needsHelpMode, tripsitmeBackup, tripsitmeMeta, tripsitmeOwned,
 } from '../../utils/tripsitme';
@@ -223,15 +223,15 @@ describe('ticket buttons', () => {
       expect(noMember.raw.editReply).toHaveBeenCalledWith('This must be performed by a member!');
     });
 
-    it('explains when there is no open session', async () => {
-      mocks.getOpenTicket.mockResolvedValue(null);
+    it('explains when the session has been deleted', async () => {
+      dbMock.user_tickets.findFirst.mockResolvedValue(null);
       const s = setup();
       await tripsitmeMeta(s.interaction);
-      expect(JSON.stringify(s.raw.editReply.mock.calls[0][0])).toContain('does not have an open session');
+      expect(JSON.stringify(s.raw.editReply.mock.calls[0][0])).toContain('session has already been deleted');
     });
 
     it('creates a private discussion thread and records it on the ticket', async () => {
-      mocks.getOpenTicket.mockResolvedValue(ticket());
+      dbMock.user_tickets.findFirst.mockResolvedValue(ticket() as never);
       const s = setup();
       await tripsitmeMeta(s.interaction);
       expect(s.channelProps.threads.create).toHaveBeenCalledWith(expect.objectContaining({ invitable: false }));
@@ -241,6 +241,41 @@ describe('ticket buttons', () => {
       expect(JSON.stringify(components)).toContain('tripsitmeBackup~target');
       expect(JSON.stringify(components)).not.toContain('tripsitmeMeta~');
       expect(s.raw.editReply).toHaveBeenLastCalledWith({ content: 'Donezo!' });
+    });
+
+    it('uses the newest ticket that is not deleted, so ended sessions still get a linked thread', async () => {
+      dbMock.user_tickets.findFirst.mockResolvedValue(ticket({ status: 'RESOLVED' }) as never);
+      const s = setup();
+      await tripsitmeMeta(s.interaction);
+      expect(dbMock.user_tickets.findFirst).toHaveBeenCalledWith({
+        where: { user_id: 'uid', status: { not: 'DELETED' } },
+        orderBy: { created_at: 'desc' },
+      });
+      expect(dbMock.user_tickets.update).toHaveBeenCalledWith({ where: { id: 't1' }, data: { meta_thread_id: 'new-meta' } });
+    });
+
+    it('links to an existing discussion thread instead of replacing it', async () => {
+      dbMock.user_tickets.findFirst.mockResolvedValue(ticket({ meta_thread_id: 'th' }) as never);
+      const s = setup();
+      await tripsitmeMeta(s.interaction);
+      expect(s.raw.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('<#th>') });
+      expect(s.channelProps.threads.create).not.toHaveBeenCalled();
+      expect(dbMock.user_tickets.update).not.toHaveBeenCalled();
+    });
+
+    it('replaces a discussion thread only when Discord says it is gone', async () => {
+      dbMock.user_tickets.findFirst.mockResolvedValue(ticket({ meta_thread_id: 'th' }) as never);
+      const gone = setup();
+      gone.raw.guild?.channels.fetch.mockRejectedValue(
+        new DiscordAPIError({ code: 10003, message: 'Unknown Channel' }, 10003, 404, 'GET', '', {}),
+      );
+      await tripsitmeMeta(gone.interaction);
+      expect(gone.channelProps.threads.create).toHaveBeenCalled();
+
+      dbMock.user_tickets.findFirst.mockResolvedValue(ticket({ meta_thread_id: 'th' }) as never);
+      const failed = setup({ threadFetch: 'fail' });
+      await expect(tripsitmeMeta(failed.interaction)).rejects.toThrow('Unknown');
+      expect(failed.channelProps.threads.create).not.toHaveBeenCalled();
     });
   });
 
