@@ -42,7 +42,7 @@ RUN npm prune --omit=dev --ignore-scripts --no-audit --no-fund \
 FROM base AS production
 ENV NODE_ENV=production
 ENV PM2_HOME=/home/node/.pm2
-RUN npm install -g pm2@7.1.2 --no-audit --no-fund \
+RUN npm install -g pm2@7.1.2 --ignore-scripts --no-audit --no-fund \
     && npm cache clean --force \
     && mkdir -p build /home/node/.pm2 \
     && chown node:node /home/node/.pm2
