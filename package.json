@@ -105,7 +105,7 @@
     "node-os-utils": "^3.1.0",
     "octokit": "^5.0.5",
     "pg": "^8.19.0",
-    "prisma": "^8.0.0-rc.46",
+    "prisma": "^7.9.1",
     "rss-parser": "^3.13.0",
     "source-map-support": "^0.5.21",
     "tripsit_drug_db": "github:tripsit/drugs",
@@ -150,6 +150,7 @@
   },
   "overrides": {
     "effect": "^3.22.5",
+    "mysql2": "^3.26.1",
     "eslint-config-airbnb-extended": {
       "eslint": "$eslint"
     }
