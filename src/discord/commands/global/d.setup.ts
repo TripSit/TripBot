@@ -164,9 +164,6 @@ async function tripsit(
   const titleText = '**Need to talk with a TripSitter? Click the button below!**';
   const footerText = '🛑 Please do not message anyone directly! 🛑';
   const modalText = stripIndents`
-    **Need mental health support?**
-    Check out [Huddle Humans](https://discord.gg/mentalhealth), a mental health universe!
-
     **Want professional mental health advisors?**
     The [Warmline Directory](https://warmline.org/warmdir.html#directory) provides non-crisis mental health support and guidance from trained volunteers (US Only).
 
@@ -768,26 +765,30 @@ export async function helperButton(
           `;
         await metaChannel.send(intro);
 
-        await metaChannel.send(stripIndents`
-          Some important information for you ${target}!
-          ### For a refresher on tripsitting please see the following resources:
+        await metaChannel.send({
+          content: stripIndents`
+          ## Welcome to the team, ${target}!
+          Here's what to know before your first session.
+          ### 💜 What we do
+          - We give harm reduction facts and *mild* mental health support.
+          - We do **not** give medical advice, diagnose, or treat.
+          - Not sure about something? Giving no information is better than giving the wrong information!
+          ### 🆘 When to get help
+          - **Overwhelmed?** Ask for backup in this channel.
+          - **Suicide or self-harm?** No one here is qualified to handle this. Share \`/hr crisis\` and ask for backup.
+          - **Medical emergency?** Tell them to contact their local emergency services.
+          - **Underage user?** Ping a Moderator. You can finish the session if you're comfortable. They can use the web-chat anonymously, but can't socialize here.
+          - **Needs someone to talk to?** Share \`/hr warmline\` for non-crisis support lines.
+          ### 📚 Brush up on tripsitting
+          - [TripSit Learning Portal](https://learn.tripsit.me)
+          - [TripSit's How To Tripsit Online](https://wiki.tripsit.me/wiki/How_To_Tripsit_Online)
+          - [Bluelight's Support Staff Guide](https://docs.google.com/document/d/1vE3jl9imdT3o62nNGn19k5HZVOkECF3jhjra8GkgvwE)
+          - The pinned messages in this channel
 
-          - [TripSit Learning Portal](https://learn.tripsit.me>)
-          - [BlueLight's How To Tripsit](https://docs.google.com/document/d/1vE3jl9imdT3o62nNGn19k5HZVOkECF3jhjra8GkgvwE)
-          - [TripSit's How to Tripsit](https://wiki.tripsit.me/wiki/How_To_Tripsit_Online)
-          - Check the pins in this channel!
-          ### If you're overwhelmed, ask for backup:
-          - Giving no information is better than giving the wrong information!
-          ### If someone is underage you can ping a Moderator and finish the session if you're comfortable:
-          - Underage users can use the web-chat anonymously but are not allowed to socialize, a Moderator will take care of this.
-          ### We are NOT here to give medical advice, diagnose, or treat; or handle suicidal or self-harm situations:
-          - We're here to give harm reduction facts and *mild* mental health support, no one here is qualified to handle suicide or self-harm.
-          - If it seems like someone could use mental health services you can refer them to one of the servers below.
-          **Huddle Humans** - [Mental health support](https://discord.gg/mentalhealth)
-          **HealthyGamer** - [Mental health with a gaming twist](https://discord.com/invite/H3yRwc7)
-    
-          **If you have any questions, please reach out!**
-        `);
+          **Questions? Just ask here!**
+        `,
+          flags: ['SuppressEmbeds'],
+        });
       }
       if (i.guild.id === env.DISCORD_GUILD_ID) {
         const channelTripsitters = await i.guild?.channels.fetch(env.CHANNEL_TRIPSITTERS) as TextChannel;

@@ -281,11 +281,7 @@ async function postIntroduction(
   -- Underage users can use the web-chat anonymously but are not allowed to socialize.
   - We're here to give harm reduction facts and mild mental health support.
   - We are NOT here to give medical advice, diagnose, or treat; or handle suicidal or self-harm situations.
-  - If it seems like someone could use mental health services you can refer them to:
-  Huddle Humans - Mental health support
-  <https://discord.gg/mentalhealth>
-  HealthyGamer - Mental health with a gaming twist
-  <https://discord.com/invite/H3yRwc7>
+  - If it seems like someone could use mental health services you can share \`/hr warmline\` or \`/hr crisis\`.
 
   **If you have any questions, please reach out!**`;
     await send(followup);

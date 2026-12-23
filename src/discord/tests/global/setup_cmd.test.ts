@@ -445,8 +445,8 @@ describe('helperButton', () => {
   });
 
   it('collects an application for new helpers and announces them', async () => {
-    const sent: string[] = [];
-    const meta = { id: 'meta', send: vi.fn((m: string) => { sent.push(m); }) };
+    const sent: unknown[] = [];
+    const meta = { id: 'meta', send: vi.fn((m: unknown) => { sent.push(m); }) };
     const tripsitters = { send: vi.fn() };
     const guild = {
       id: e.DISCORD_GUILD_ID,
@@ -463,6 +463,11 @@ describe('helperButton', () => {
     expect(b.showModal).toHaveBeenCalled();
     expect(db.users.upsert).toHaveBeenCalled();
     expect(sent).toHaveLength(2);
+    const welcome = sent[1] as { content: string; flags: string[] };
+    expect(welcome.flags).toEqual(['SuppressEmbeds']);
+    expect(welcome.content).toContain('[TripSit Learning Portal](https://learn.tripsit.me)');
+    expect(welcome.content).toContain('`/hr crisis`');
+    expect(welcome.content.length).toBeLessThanOrEqual(2000);
     expect(tripsitters.send).toHaveBeenCalled();
 
     // a modal for a different interaction, and one for a guild without tripsit config
