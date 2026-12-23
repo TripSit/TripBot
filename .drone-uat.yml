@@ -1,7 +1,11 @@
+---
 # UAT-only config: drone.tripsit.io reads this file (its repository setting
 # "Configuration" is .drone-uat.yml) and drone.tripsit.me reads .drone.yml.
 # Keep each server's pipelines in its own file: Drone creates a build for any
 # pipeline whose branch and event match, before it looks at `trigger: instance`.
+#
+# This file is signed. After any edit, comments included, sign it again with:
+#   drone sign --save TripSit/TripBot .drone-uat.yml
 
 kind: pipeline
 type: docker
@@ -118,3 +122,8 @@ trigger:
   event:
   - custom
   - push
+---
+kind: signature
+hmac: 9ced47eddaf3d752739b466e6f9e53f41c6c6b487dd9223cacd2e557f5c8a1cb
+
+...

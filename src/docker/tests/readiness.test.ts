@@ -7,6 +7,7 @@ import path from 'node:path';
 
 const script = path.resolve('src/docker/wait-for-ready.sh');
 const probe = readFileSync('src/docker/readiness.js', 'utf8');
+const uatPipeline = '.drone-uat.yml';
 
 function runProbe(failures: number, mode = 'starting') {
   const dir = mkdtempSync(path.join(tmpdir(), 'tripbot-readiness-test-'));
@@ -74,19 +75,26 @@ it('uses valid POSIX shell syntax', () => {
 it('gates only UAT after the rebuild and notifies failures', () => {
   // Each Drone server reads its own file: drone.tripsit.me .drone.yml, drone.tripsit.io .drone-uat.yml.
   const production = readFileSync('.drone.yml', 'utf8');
-  const uat = readFileSync('.drone-uat.yml', 'utf8');
+  const uat = readFileSync(uatPipeline, 'utf8');
   expect(production).not.toContain('sh src/docker/wait-for-ready.sh');
   expect(uat).toContain('--build --no-deps\n      - sh src/docker/wait-for-ready.sh');
   expect(uat).toContain('when:\n      status: [success, failure]');
+});
+
+// `drone sign` appends this block. Checking the HMAC itself needs Drone's repository key, so only Drone can do that.
+const droneSignature = /\n---\nkind: signature\nhmac: [0-9a-f]{64}\n\n\.\.\.\n$/;
+
+it('keeps the UAT pipeline signed', () => {
+  expect(readFileSync(uatPipeline, 'utf8')).toMatch(droneSignature);
 });
 
 // Both Drone servers receive every push, and Drone creates a build for any pipeline whose branch and event match
 // before it checks `trigger: instance`. A pipeline for the other server's branch left builds that never ran.
 it.each([
   ['.drone.yml', 'main', 'uat'],
-  ['.drone-uat.yml', 'uat', 'main'],
+  [uatPipeline, 'uat', 'main'],
 ])('keeps %s to one pipeline that triggers on %s only', (file, branch, otherBranch) => {
-  const config = readFileSync(file, 'utf8');
+  const config = readFileSync(file, 'utf8').replace(droneSignature, '\n');
   expect(config).not.toContain('\n---\n');
   expect(config).toContain(`trigger:\n  branch:\n  - ${branch}\n`);
   expect(config).not.toContain(`  - ${otherBranch}\n`);
