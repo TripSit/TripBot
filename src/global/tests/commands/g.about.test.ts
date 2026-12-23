@@ -50,6 +50,16 @@ describe('About', () => {
     expect(About.privacy).not.toContain('never sell or share');
   });
 
+  it('describes what team mediation stores, who can see it and how long it is kept', () => {
+    expect(About.privacy).toContain('Team mediation (/team mediation');
+    expect(About.privacy).toContain('visible only to them and the case\'s mediators');
+    expect(About.privacy).toContain('Discord server administrators can technically see every channel');
+    expect(About.privacy).toContain('Message links are stored but never opened by TripBot');
+    expect(About.privacy).toContain('until a mediator invites them');
+    expect(About.privacy).toContain('One year after a case closes');
+    expect(About.privacy).toContain('your own team mediation statements, evidence, answers and private mediation channels');
+  });
+
   it('has setup guides for each guild system', () => {
     [About.applicationsDesc, About.techhelpDesc, About.ticketboothDesc, About.tripsitSessionsDesc].forEach(desc => {
       expect(desc).toContain('How do I set it up?');

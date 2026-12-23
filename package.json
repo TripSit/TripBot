@@ -150,6 +150,7 @@
   },
   "overrides": {
     "effect": "^3.22.5",
+    "mysql2": "^3.26.1",
     "eslint-config-airbnb-extended": {
       "eslint": "$eslint"
     }

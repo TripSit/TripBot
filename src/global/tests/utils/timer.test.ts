@@ -14,9 +14,11 @@ const mocks = vi.hoisted(() => ({
   parseURL: vi.fn(),
   remindTicket: vi.fn(async (): Promise<void> => undefined),
   werewolfAdvance: vi.fn(async (): Promise<void> => undefined),
+  mediationTimer: vi.fn(async (): Promise<void> => undefined),
 }));
 
 vi.mock('../../utils/updateDb', () => ({ default: mocks.updateDb }));
+vi.mock('../../../discord/utils/mediation', () => ({ mediationTimer: mocks.mediationTimer }));
 vi.mock('../../../discord/utils/tripsitResponseReminder', async importOriginal => ({
   ...(await importOriginal<object>()), remindUnansweredTripSitTicket: mocks.remindTicket,
 }));
@@ -36,7 +38,7 @@ let scheduled: Scheduled[] = [];
 
 // Timer order inside runTimer
 const T = {
-  reminders: 0, tickets: 1, mindsets: 2, rss: 3, voice: 4, moodle: 5, updateDb: 6, bans: 7, monthly: 8, birthdays: 9, retention: 10, werewolf: 11,
+  reminders: 0, tickets: 1, mindsets: 2, rss: 3, voice: 4, moodle: 5, updateDb: 6, bans: 7, monthly: 8, birthdays: 9, retention: 10, werewolf: 11, mediation: 12,
 };
 
 const flush = async () => {
@@ -116,9 +118,9 @@ describe('runTimer', () => {
   it('sets presence and schedules every job', async () => {
     await runTimer();
     expect(client().user.setActivity).toHaveBeenCalled();
-    expect(scheduled).toHaveLength(12);
+    expect(scheduled).toHaveLength(13);
     expect(scheduled.map(s => s.ms)).toEqual([
-      5000, 10000, 5000, 5000, 5000, 5000, 48 * 3600000, 10000, 3600000, 3600000, 3600000, 5000,
+      5000, 10000, 5000, 5000, 5000, 5000, 48 * 3600000, 10000, 3600000, 3600000, 3600000, 5000, 3600000,
     ]);
   });
 
@@ -126,16 +128,22 @@ describe('runTimer', () => {
     e.NODE_ENV = 'production';
     await runTimer();
     expect(scheduled.map(s => s.ms)).toEqual([
-      10000, 60000, 60000, 30000, 60000, 60000, 24 * 3600000, 3600000, 3600000, 3600000, 3600000, 10000,
+      10000, 60000, 60000, 30000, 60000, 60000, 24 * 3600000, 3600000, 3600000, 3600000, 3600000, 10000, 3600000,
     ]);
+  });
+
+  it('runs team mediation upkeep hourly', async () => {
+    const { run } = await start();
+    await run('mediation');
+    expect(mocks.mediationTimer).toHaveBeenCalledOnce();
   });
 
   it('re-arms a job after it finishes', async () => {
     dbMock.user_reminders.findMany.mockResolvedValue([]);
     const { initial } = await (async () => { await runTimer(); return { initial: scheduled.slice() }; })();
     await initial[T.reminders].fn();
-    expect(scheduled).toHaveLength(13);
-    expect(scheduled[12].ms).toBe(5000);
+    expect(scheduled).toHaveLength(14);
+    expect(scheduled[13].ms).toBe(5000);
   });
 
   it('re-arms a failed job and succeeds on its next run', async () => {
@@ -143,10 +151,10 @@ describe('runTimer', () => {
       .mockResolvedValue([]);
     const { initial } = await start();
     await expect(initial[T.reminders].fn()).resolves.toBeUndefined();
-    expect(scheduled).toHaveLength(13);
-    await scheduled[12].fn();
-    expect(dbMock.user_reminders.findMany).toHaveBeenCalledTimes(2);
     expect(scheduled).toHaveLength(14);
+    await scheduled[13].fn();
+    expect(dbMock.user_reminders.findMany).toHaveBeenCalledTimes(2);
+    expect(scheduled).toHaveLength(15);
   });
 
   it('runs the retention purge on its schedule', async () => {
@@ -244,12 +252,12 @@ describe('reminders', () => {
     const pending = initial[T.reminders].fn();
     await flush();
     expect(sendBot).toHaveBeenCalledTimes(1);
-    expect(scheduled).toHaveLength(12);
+    expect(scheduled).toHaveLength(13);
     expect(dbMock.user_reminders.delete).not.toHaveBeenCalled();
 
     finishSend();
     await pending;
-    expect(scheduled).toHaveLength(13);
+    expect(scheduled).toHaveLength(14);
     expect(dbMock.user_reminders.delete).toHaveBeenCalledWith({ where: { id: 'r2' } });
   });
 
@@ -321,10 +329,10 @@ describe('tickets', () => {
     const pending = initial[T.tickets].fn();
     await flush();
     expect(mocks.remindTicket).toHaveBeenCalledWith(open);
-    expect(scheduled).toHaveLength(12);
+    expect(scheduled).toHaveLength(13);
     finish();
     await pending;
-    expect(scheduled).toHaveLength(13);
+    expect(scheduled).toHaveLength(14);
   });
 
   it('archives expired tickets with sane defaults, archives the thread and restores roles', async () => {
@@ -353,12 +361,12 @@ describe('tickets', () => {
     const pending = initial[T.tickets].fn();
     await flush();
     expect(member.roles.add).toHaveBeenCalledTimes(2);
-    expect(scheduled).toHaveLength(12);
+    expect(scheduled).toHaveLength(13);
     expect(dbMock.users.update).not.toHaveBeenCalled();
 
     finishRoles();
     await pending;
-    expect(scheduled).toHaveLength(13);
+    expect(scheduled).toHaveLength(14);
     expect(dbMock.users.update).toHaveBeenCalled();
   });
 
@@ -1329,7 +1337,7 @@ describe('birthdays', () => {
     dbMock.users.findMany.mockRejectedValue(new Error('db down'));
     const { initial } = await start();
     await expect(initial[T.birthdays].fn()).resolves.toBeUndefined();
-    expect(scheduled).toHaveLength(13);
+    expect(scheduled).toHaveLength(14);
   });
 });
 
@@ -1371,7 +1379,7 @@ describe('werewolf', () => {
     await run('werewolf');
 
     expect(mocks.werewolfAdvance).toHaveBeenCalledTimes(1);
-    expect(scheduled).toHaveLength(13);
+    expect(scheduled).toHaveLength(14);
   });
 
   it('does nothing when no game is due', async () => {

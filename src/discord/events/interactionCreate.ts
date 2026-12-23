@@ -14,6 +14,7 @@ import { botBannedUsers } from '../utils/populateBotBans';
 import { getOrCreateUser } from '../../global/utils/dbRecords';
 import { touchLastSeen } from '../../global/utils/lastSeen';
 import { dataSensitiveCommands } from '../utils/commandStats';
+import { mediationInteraction } from '../utils/mediation';
 
 const F = f(__filename);  // eslint-disable-line
 
@@ -93,6 +94,13 @@ export const interactionCreate: InteractionCreateEvent = {
 
     if (interaction.type === InteractionType.MessageComponent) {
       routeComponent(interaction);
+      return;
+    }
+
+    // Most forms are awaited by the command that opened them; team mediation forms are routed here, so they keep
+    // working after a restart.
+    if (interaction.type === InteractionType.ModalSubmit && interaction.customId.startsWith('med~')) {
+      await mediationInteraction(interaction);
     }
   },
 };

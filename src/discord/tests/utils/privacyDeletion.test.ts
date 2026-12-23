@@ -1,4 +1,6 @@
-import { Collection, DiscordAPIError, RESTJSONErrorCodes } from 'discord.js';
+import {
+  ChannelType, Collection, DiscordAPIError, RESTJSONErrorCodes,
+} from 'discord.js';
 import { deleteDiscordPrivacyData, deleteStaleModThread } from '../../utils/privacyDeletion';
 
 const DELETION_REASON = 'User requested deletion of their TripBot data';
@@ -9,6 +11,7 @@ const DISCORD_URL = 'https://discord.invalid';
 const USER_ID = 'user-1';
 const LOG_CHANNELS = new Set([env.CHANNEL_BOTERRORS, env.CHANNEL_BOTLOG, env.CHANNEL_MODLOG, env.CHANNEL_QUOTE_LOG]);
 const REQUESTER_ID = '123456789012345678';
+const INTAKE_NAME = 'mediation-0001-intake';
 
 describe('deleteDiscordPrivacyData', () => {
   const removeRole = vi.fn();
@@ -183,6 +186,39 @@ describe('deleteDiscordPrivacyData', () => {
     await deleteDiscordPrivacyData(REQUESTER_ID, [], [], [MODERATION_LOG]);
     expect(fetchChannel).toHaveBeenCalledWith(MODERATION_LOG);
     expect(deleteMessage).toHaveBeenCalledWith();
+  });
+
+  it('deletes the person\'s private mediation channels, skipping ones already gone', async () => {
+    const code = RESTJSONErrorCodes.UnknownChannel;
+    const deleteChannel = vi.fn();
+    const mediation = { type: ChannelType.GuildText, name: INTAKE_NAME, delete: deleteChannel };
+    fetchChannel.mockImplementation(async (id: string) => {
+      if (LOG_CHANNELS.has(id)) return emptyLogChannel();
+      if (id === 'gone') throw new DiscordAPIError({ message: 'Unknown', code }, code, 404, 'GET', DISCORD_URL, {});
+      return id === 'missing' ? null : mediation;
+    });
+    await deleteDiscordPrivacyData(USER_ID, [], [], [], ['intake', 'missing', 'gone']);
+    expect(deleteChannel).toHaveBeenCalledTimes(1);
+    expect(deleteChannel).toHaveBeenCalledWith(DELETION_REASON);
+    expect(removeRole).toHaveBeenCalled();
+  });
+
+  it.each([
+    { type: ChannelType.GuildText, name: 'general' },
+    { type: ChannelType.GuildVoice, name: INTAKE_NAME },
+  ])('refuses to delete a channel that is not a mediation channel (%o)', async channel => {
+    fetchChannel.mockImplementation(async (id: string) => (LOG_CHANNELS.has(id) ? emptyLogChannel() : channel));
+    await expect(deleteDiscordPrivacyData(USER_ID, [], [], [], ['other'])).rejects.toThrow('is not a mediation channel');
+    expect(removeRole).not.toHaveBeenCalled();
+  });
+
+  it('keeps a mediation channel deletion that failed retryable', async () => {
+    const mediation = {
+      type: ChannelType.GuildText, name: 'mediation-0001', delete: vi.fn().mockRejectedValue(new Error(MISSING_PERMISSIONS)),
+    };
+    fetchChannel.mockImplementation(async (id: string) => (LOG_CHANNELS.has(id) ? emptyLogChannel() : mediation));
+    await expect(deleteDiscordPrivacyData(USER_ID, [], [], [], ['shared'])).rejects.toThrow(MISSING_PERMISSIONS);
+    expect(removeRole).not.toHaveBeenCalled();
   });
 });
 
