@@ -1,0 +1,199 @@
+{
+  "AR": {
+    "Source": "https://www.argentina.gob.ar/tema/emergencias",
+    "Ambulance": {
+      "All": [
+        "107",
+        "911"
+      ]
+    },
+    "Fire": {
+      "All": [
+        "100"
+      ]
+    },
+    "Police": {
+      "All": [
+        "911"
+      ]
+    },
+    "Dispatch": {
+      "All": []
+    }
+  },
+  "CU": {
+    "Source": "https://www.itu.int/dms_pub/itu-t/oth/02/02/T02020000330003PDFS.pdf",
+    "Ambulance": {
+      "All": [
+        "104"
+      ]
+    },
+    "Fire": {
+      "All": [
+        "105"
+      ]
+    },
+    "Police": {
+      "All": [
+        "106"
+      ]
+    },
+    "Dispatch": {
+      "All": []
+    }
+  },
+  "EC": {
+    "Source": "https://www.ecu911.gob.ec/",
+    "Ambulance": {
+      "All": []
+    },
+    "Fire": {
+      "All": []
+    },
+    "Police": {
+      "All": []
+    },
+    "Dispatch": {
+      "All": [
+        "911"
+      ]
+    }
+  },
+  "HN": {
+    "Source": "https://www.laprensa.hn/honduras/a-partir-del-1-de-agosto-el-911-sera-el-unico-numero-FELP982117",
+    "Ambulance": {
+      "All": []
+    },
+    "Fire": {
+      "All": []
+    },
+    "Police": {
+      "All": []
+    },
+    "Dispatch": {
+      "All": [
+        "911"
+      ]
+    }
+  },
+  "ML": {
+    "Source": "https://voyage.gc.ca/assistance/ambassades-consulats/mali",
+    "Ambulance": {
+      "All": [
+        "15"
+      ]
+    },
+    "Fire": {
+      "All": [
+        "18"
+      ]
+    },
+    "Police": {
+      "All": [
+        "17"
+      ]
+    },
+    "Dispatch": {
+      "All": []
+    }
+  },
+  "MX": {
+    "Source": "https://www.gob.mx/911",
+    "Ambulance": {
+      "All": []
+    },
+    "Fire": {
+      "All": []
+    },
+    "Police": {
+      "All": []
+    },
+    "Dispatch": {
+      "All": [
+        "911"
+      ]
+    }
+  },
+  "PE": {
+    "Source": "https://www.gob.pe/547",
+    "Ambulance": {
+      "All": [
+        "106"
+      ]
+    },
+    "Fire": {
+      "All": [
+        "116"
+      ]
+    },
+    "Police": {
+      "All": [
+        "105"
+      ]
+    },
+    "Dispatch": {
+      "All": []
+    }
+  },
+  "PY": {
+    "Source": "https://www.bacn.gov.py/leyes-paraguayas/3143/ley-n-4739-crea-el-sistema-911-de-atencion-despacho-y-seguimiento-de-comunicaciones-de-emergencias-br",
+    "Ambulance": {
+      "All": []
+    },
+    "Fire": {
+      "All": []
+    },
+    "Police": {
+      "All": []
+    },
+    "Dispatch": {
+      "All": [
+        "911"
+      ]
+    }
+  },
+  "SV": {
+    "Source": "https://help.unhcr.org/elsalvador/donde-encontrar-ayuda/numeros-de-telefonos-de-emergencia/",
+    "Ambulance": {
+      "All": [
+        "132"
+      ]
+    },
+    "Fire": {
+      "All": [
+        "913"
+      ]
+    },
+    "Police": {
+      "All": [
+        "911"
+      ]
+    },
+    "Dispatch": {
+      "All": []
+    }
+  },
+  "UY": {
+    "Source": "https://travel.gc.ca/assistance/embassies-consulates/uruguay",
+    "Ambulance": {
+      "All": [
+        "105"
+      ]
+    },
+    "Fire": {
+      "All": [
+        "104"
+      ]
+    },
+    "Police": {
+      "All": [
+        "911"
+      ]
+    },
+    "Dispatch": {
+      "All": [
+        "911"
+      ]
+    }
+  }
+}
