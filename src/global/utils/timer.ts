@@ -562,7 +562,7 @@ function isEligibleForVoiceExp(member: GuildMember, channelMemberCount: number):
     voice.serverMute,
     voice.suppress,
     voice.channel?.type === ChannelType.GuildStageVoice,
-    member.roles.cache.has(env.ROLE_NEEDS_HELP),
+    member.roles.cache.has(env.ROLE_NEEDSHELP),
   ].some(Boolean);
   if (ineligible) {
     return false;
@@ -708,13 +708,11 @@ async function checkMoodle() { // eslint-disable-line
             }
 
             // Completions are not announced in a server channel: only the member is told, by DM below.
-            if (!member.roles.cache.has(env.ROLE_NEEDS_HELP)) {
-              await member.roles.add(role);
-              log.info(F, `Gave ${member.user.username} the ${role.name} role`);
-            } else {
-              log.info(F, `Skipped giving ${member.user.username} the ${role.name} because they have the Needs Help role`);
-              return;
-            }
+            // Wait until Needs Help is removed, then give the role and the DM together. Not logged: this repeats on
+            // every poll and would record who is asking for help.
+            if (member.roles.cache.has(env.ROLE_NEEDSHELP)) return;
+            await member.roles.add(role);
+            log.info(F, `Gave ${member.user.username} the ${role.name} role`);
 
             // eslint-disable @stylistic/max-len
             try {

@@ -33,6 +33,11 @@ vi.mock('../../../discord/utils/werewolf', () => ({ werewolfAdvancePhase: mocks.
 const e = env as unknown as Record<string, string>;
 const originalEnv = e.NODE_ENV;
 
+// `env` is untyped, so a misspelled key is undefined on both sides of a role check and the tests would still pass.
+it.each(['ROLE_NEEDSHELP', 'ROLE_TS100'])('has a configured ID for %s', key => {
+  expect(e[key]).toMatch(/^\d+$/);
+});
+
 type Scheduled = { fn: () => Promise<void>; ms: number };
 let scheduled: Scheduled[] = [];
 
@@ -853,7 +858,7 @@ describe('voice experience', () => {
       suppress: !!o.suppress,
       channel: { type: o.stage ? ChannelType.GuildStageVoice : ChannelType.GuildVoice },
     },
-    roles: { cache: new Set(o.needsHelp ? [e.ROLE_NEEDS_HELP] : []) },
+    roles: { cache: new Set(o.needsHelp ? [e.ROLE_NEEDSHELP] : []) },
   });
 
   function setup(channels: object[]) {
@@ -920,7 +925,7 @@ describe('moodle', () => {
       args?.where?.moodle_id ? (opts.users ?? [moodleUser]) : []
     )) as never);
     const { guild, member } = makeGuild();
-    if (opts.needsHelp) member.roles.cache.add(e.ROLE_NEEDS_HELP);
+    if (opts.needsHelp) member.roles.cache.add(e.ROLE_NEEDSHELP);
     if (opts.hasRole) member.roles.cache.add(e.ROLE_TS100);
     const content = { send: vi.fn() };
     guild.channels.fetch = vi.fn(async (id: string) => (id === e.CHANNEL_CONTENT && opts.contentChannel === false ? null : content)) as never;
@@ -957,7 +962,7 @@ describe('moodle', () => {
     expect(member.roles.add).not.toHaveBeenCalled();
     expect(member.user.send).not.toHaveBeenCalled();
 
-    member.roles.cache.delete(e.ROLE_NEEDS_HELP);
+    member.roles.cache.delete(e.ROLE_NEEDSHELP);
     await run('moodle');
     expect(member.roles.add).toHaveBeenCalledTimes(1);
     expect(member.user.send).toHaveBeenCalledTimes(1);
