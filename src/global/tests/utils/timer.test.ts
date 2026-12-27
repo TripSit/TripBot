@@ -948,13 +948,19 @@ describe('moodle', () => {
     expect(member.roles.add).toHaveBeenCalled();
   });
 
-  it('does not give the role to members who need help', async () => {
+  it('skips role and completion DM while a member needs help, then rewards once removed', async () => {
     mocks.profile.mockResolvedValue({ completedCourses: [COURSE] });
     const { member } = setup({ needsHelp: true });
     const { run } = await start();
     await run('moodle');
+    await run('moodle');
     expect(member.roles.add).not.toHaveBeenCalled();
-    expect(member.user.send).toHaveBeenCalled();
+    expect(member.user.send).not.toHaveBeenCalled();
+
+    member.roles.cache.delete(e.ROLE_NEEDS_HELP);
+    await run('moodle');
+    expect(member.roles.add).toHaveBeenCalledTimes(1);
+    expect(member.user.send).toHaveBeenCalledTimes(1);
   });
 
   it('does nothing for members who already have the role', async () => {

@@ -713,6 +713,7 @@ async function checkMoodle() { // eslint-disable-line
               log.info(F, `Gave ${member.user.username} the ${role.name} role`);
             } else {
               log.info(F, `Skipped giving ${member.user.username} the ${role.name} because they have the Needs Help role`);
+              return;
             }
 
             // eslint-disable @stylistic/max-len
