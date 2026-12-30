@@ -329,9 +329,20 @@ describe('privacy delete', () => {
       {
         id: 'guest-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-guest', first_message_channel_id: null,
       },
+      {
+        id: 'orphan-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-orphan', first_message_channel_id: null,
+      },
+      {
+        id: 'no-meta-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-nometa', first_message_channel_id: null,
+      },
     ] as never);
-    dbMock.webchat_sessions.findUnique.mockResolvedValueOnce({ guild_id: 'g-guest' } as never);
-    dbMock.discord_guilds.upsert.mockResolvedValueOnce({ channel_tripsitmeta: 'meta-guest' } as never);
+    dbMock.webchat_sessions.findUnique
+      .mockResolvedValueOnce({ guild_id: 'g-guest' } as never)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ guild_id: 'g-nometa' } as never);
+    dbMock.discord_guilds.upsert
+      .mockResolvedValueOnce({ channel_tripsitmeta: 'meta-guest' } as never)
+      .mockResolvedValueOnce({ channel_tripsitmeta: null } as never);
     const cleanup = vi.fn().mockResolvedValue(undefined);
     await privacy('delete', '1', cleanup);
     expect(cleanup).toHaveBeenCalledWith('1', [], [], [], [], [

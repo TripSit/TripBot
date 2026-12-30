@@ -21,6 +21,7 @@ const ticket = (over: Partial<user_tickets> = {}): user_tickets => ({
   thread_id: 'help',
   meta_thread_id: null,
   first_message_id: 'first',
+  first_message_channel_id: null,
   type: 'TRIPSIT',
   status: 'OPEN',
   closed_by: null,
