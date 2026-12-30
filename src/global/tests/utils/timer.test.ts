@@ -297,6 +297,7 @@ describe('tickets', () => {
     description: null,
     type: null,
     first_message_id: null,
+    first_message_channel_id: null,
     ...over,
   });
 
@@ -494,22 +495,57 @@ describe('tickets', () => {
         thread_id: null,
         meta_thread_id: null,
         first_message_id: null,
+        first_message_channel_id: null,
         closed_by: null,
         reopened_by: null,
       },
     });
   });
 
-  it.each(['thread_id', 'meta_thread_id', 'first_message_id'])('retries legacy deleted ticket cleanup with a retained %s', async field => {
+  it('deletes a Discord-member intake announcement before clearing ticket references', async () => {
     dbMock.user_tickets.findMany.mockResolvedValue([ticket({
-      status: 'DELETED', thread_id: null, meta_thread_id: null, first_message_id: null, [field]: 'legacy',
+      status: 'ARCHIVED',
+      deleted_at: past(),
+      thread_id: 'ticket-thread',
+      meta_thread_id: 'meta-thread',
+      first_message_id: 'member-announcement',
+      first_message_channel_id: 'meta-channel',
+    })] as never);
+    const ticketThread = { isThread: () => true, delete: vi.fn() };
+    const metaThread = { isThread: () => true, delete: vi.fn() };
+    const deleteAnnouncement = vi.fn();
+    const metaChannel = {
+      isTextBased: () => true, isDMBased: () => false, messages: { delete: deleteAnnouncement },
+    };
+    client().channels.fetch = vi.fn(async (id: string) => {
+      if (id === 'meta-channel') return metaChannel;
+      return id === 'ticket-thread' ? ticketThread : metaThread;
+    }) as never;
+    const { run } = await start();
+    await run('tickets');
+    expect(deleteAnnouncement).toHaveBeenCalledWith('member-announcement');
+    expect(dbMock.webchat_sessions.findUnique).not.toHaveBeenCalled();
+    expect(ticketThread.delete).toHaveBeenCalled();
+    expect(metaThread.delete).toHaveBeenCalled();
+    expect(dbMock.user_tickets.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        status: 'DELETED',
+        first_message_id: null,
+        first_message_channel_id: null,
+      }),
+    }));
+  });
+
+  it.each(['thread_id', 'meta_thread_id', 'first_message_id', 'first_message_channel_id'])('retries legacy deleted ticket cleanup with a retained %s', async field => {
+    dbMock.user_tickets.findMany.mockResolvedValue([ticket({
+      status: 'DELETED', thread_id: null, meta_thread_id: null, first_message_id: null, first_message_channel_id: null, [field]: 'legacy',
     })] as never);
     client().channels.fetch = vi.fn(async () => null);
     const { run } = await start();
     await run('tickets');
     expect(dbMock.user_tickets.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
-        status: 'DELETED', thread_id: null, meta_thread_id: null, first_message_id: null,
+        status: 'DELETED', thread_id: null, meta_thread_id: null, first_message_id: null, first_message_channel_id: null,
       }),
     }));
   });
@@ -591,6 +627,7 @@ describe('tickets', () => {
         thread_id: null,
         meta_thread_id: null,
         first_message_id: null,
+        first_message_channel_id: null,
         closed_by: null,
         reopened_by: null,
       },

@@ -4,6 +4,8 @@ import {
   ChannelType, DiscordAPIError, RESTJSONErrorCodes, SnowflakeUtil, TextChannel,
 } from 'discord.js';
 import type { Channel, Message } from 'discord.js';
+import type { TicketAnnouncementTarget } from '../../global/commands/g.privacy';
+import { deleteAnnouncementMessage } from './guestRetention';
 
 const DELETION_REASON = 'User requested deletion of their TripBot data';
 
@@ -157,6 +159,12 @@ async function revokeIrcBridgeRole(discordId: string): Promise<void> {
   }
 }
 
+async function deleteTicketAnnouncements(targets: TicketAnnouncementTarget[]): Promise<void> {
+  for (const target of targets) { // eslint-disable-line no-restricted-syntax
+    await deleteAnnouncementMessage(target.channelId, target.messageId, target.guildId);
+  }
+}
+
 /** Deletes bot-managed user data from Discord and revokes IRC bridge consent during data deletion. */
 export async function deleteDiscordPrivacyData(
   discordId: string,
@@ -164,6 +172,7 @@ export async function deleteDiscordPrivacyData(
   bestOfMessageIds: string[],
   moderationLogChannelIds: string[] = [],
   mediationChannelIds: string[] = [],
+  ticketAnnouncements: TicketAnnouncementTarget[] = [],
 ): Promise<void> {
   const logChannelIds = new Set([
     env.CHANNEL_BOTERRORS, env.CHANNEL_BOTLOG, env.CHANNEL_MODLOG, env.CHANNEL_QUOTE_LOG, ...moderationLogChannelIds,
@@ -172,6 +181,7 @@ export async function deleteDiscordPrivacyData(
     await deleteLogMessages(channelId, discordId); // eslint-disable-line no-await-in-loop
   }
   await deleteBestOfMessages(bestOfMessageIds);
+  await deleteTicketAnnouncements(ticketAnnouncements);
   await deleteThreads(channelIds);
   await deleteMediationChannels(mediationChannelIds);
   await revokeIrcBridgeRole(discordId);

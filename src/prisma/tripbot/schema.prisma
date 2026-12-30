@@ -432,6 +432,7 @@ model user_tickets {
   thread_id                              String?
   meta_thread_id                         String?
   first_message_id                       String?
+  first_message_channel_id               String?
   type                                   ticket_type
   status                                 ticket_status     @default(OPEN)
   closed_by                              String?           @db.Uuid

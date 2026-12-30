@@ -1380,7 +1380,8 @@ export async function createTripSitThread(
     thread_id: threadHelpUser.id,
     type: 'TRIPSIT',
     status: 'OPEN',
-    first_message_id: subject.guest ? announcement.id : '',
+    first_message_id: announcement.id,
+    first_message_channel_id: channelTripsitmeta.id,
     archived_at: archiveTime,
     deleted_at: deleteTime,
   } as user_tickets;
@@ -1391,6 +1392,7 @@ export async function createTripSitThread(
     type: newTicketData.type,
     status: newTicketData.status,
     first_message_id: newTicketData.first_message_id,
+    first_message_channel_id: newTicketData.first_message_channel_id,
     archived_at: newTicketData.archived_at,
     deleted_at: newTicketData.deleted_at,
     ...tripSitReminderState('TRIPSIT', 'OPEN', threadHelpUser.createdAt ?? undefined),

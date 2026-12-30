@@ -32,7 +32,13 @@ it('skips missing configuration or a destination outside the guild', async () =>
   await deleteGuestAnnouncement(ticket as never); expect(remove).not.toHaveBeenCalled();
   expect(fetchChannel).toHaveBeenCalledTimes(1);
 });
-it.each([10003, 10008])('treats already-removed messages/channels as deleted: %s', async code => {
+it('deletes a recorded announcement directly using first_message_channel_id without needing a webchat session', async () => {
+  await deleteGuestAnnouncement({ id: 'member-ticket', first_message_id: 'member-msg', first_message_channel_id: 'member-meta' } as never);
+  expect(dbMock.webchat_sessions.findUnique).not.toHaveBeenCalled();
+  expect(fetchChannel).toHaveBeenCalledWith('member-meta');
+  expect(remove).toHaveBeenCalledWith('member-msg');
+});
+it.each([10003, 10004, 10008])('treats already-removed messages/channels/guilds as deleted: %s', async code => {
   fetchChannel.mockRejectedValueOnce({ code });
   await expect(deleteGuestAnnouncement(ticket as never)).resolves.toBeUndefined();
 });

@@ -1,7 +1,7 @@
 /* eslint-disable @stylistic/max-len */
 import type { user_action_type } from '@db/tripbot';
 import { stripIndents } from 'common-tags';
-import { getOrCreateUser } from '../utils/dbRecords';
+import { getOrCreateGuild, getOrCreateUser } from '../utils/dbRecords';
 import { deleteMediationData, mediationChannelIds, mediationPrivacyCounts } from './g.mediation';
 
 const F = f(__filename);
@@ -64,13 +64,51 @@ type RecordCounts = {
 };
 /** Returns the Discord IDs currently banned from a guild, or null when the complete list cannot be read. */
 export type FetchGuildBanIds = (guildId: string) => Promise<Set<string> | null>;
+export type TicketAnnouncementTarget = {
+  channelId: string;
+  messageId: string;
+  guildId?: string;
+};
 export type DeleteDiscordData = (
   discordId: string,
   channelIds: string[],
   bestOfMessageIds: string[],
   moderationLogChannelIds: string[],
   privateChannelIds: string[],
+  ticketAnnouncements?: TicketAnnouncementTarget[],
 ) => Promise<void>;
+
+type TicketAnnouncementRow = {
+  id: string;
+  first_message_id: string | null;
+  first_message_channel_id: string | null;
+};
+
+/** Collects parent-channel intake announcement targets for deletion, falling back to webchat_sessions for legacy guest rows. */
+async function resolveTicketAnnouncements(tickets: TicketAnnouncementRow[]): Promise<TicketAnnouncementTarget[]> {
+  const seen = new Set<string>();
+  const targets: TicketAnnouncementTarget[] = [];
+  const add = (target: TicketAnnouncementTarget) => {
+    const key = `${target.channelId}:${target.messageId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    targets.push(target);
+  };
+  for (const ticket of tickets) { // eslint-disable-line no-restricted-syntax
+    if (!ticket.first_message_id) continue; // eslint-disable-line no-continue
+    if (ticket.first_message_channel_id) {
+      add({ channelId: ticket.first_message_channel_id, messageId: ticket.first_message_id });
+      continue; // eslint-disable-line no-continue
+    }
+    const session = await db.webchat_sessions.findUnique({ where: { ticket_id: ticket.id } }); // eslint-disable-line no-await-in-loop
+    if (!session) continue; // eslint-disable-line no-continue
+    const config = await getOrCreateGuild(session.guild_id); // eslint-disable-line no-await-in-loop
+    if (config.channel_tripsitmeta) {
+      add({ channelId: config.channel_tripsitmeta, messageId: ticket.first_message_id, guildId: session.guild_id });
+    }
+  }
+  return targets;
+}
 
 /** Deletes a moderator thread that has had no activity since `cutoff`. Resolves true once the thread is gone. */
 export type DeleteStaleModThread = (threadId: string, cutoff: Date) => Promise<boolean>;
@@ -250,7 +288,9 @@ export async function privacy(
   });
   const userTickets = await db.user_tickets.findMany({
     where: { user_id: userData.id },
-    select: { thread_id: true, meta_thread_id: true },
+    select: {
+      id: true, thread_id: true, meta_thread_id: true, first_message_id: true, first_message_channel_id: true,
+    },
   });
   const userAppeals = await db.appeals.findMany({ where: { user_id: userData.id }, select: { id: true } });
   const userBestOf = userData.discord_id ? await db.best_of.findMany({
@@ -293,6 +333,7 @@ export async function privacy(
       userData.mod_thread_id,
       ...userTickets.flatMap(ticket => [ticket.thread_id, ticket.meta_thread_id]),
     ].filter((id): id is string => Boolean(id)))];
+    const ticketAnnouncements = await resolveTicketAnnouncements(userTickets);
     const mediationChannels = discordId ? await mediationChannelIds(discordId) : [];
     if (deleteDiscordData) {
       const moderationLogChannels = await db.discord_guilds.findMany({
@@ -308,8 +349,11 @@ export async function privacy(
         userBestOf.map(entry => entry.message_id),
         moderationLogChannelIds,
         mediationChannels,
+        ticketAnnouncements,
       );
-    } else if (discordChannelIds.length + mediationChannels.length > 0) throw new Error('Discord thread cleanup is required before deleting user data');
+    } else if (discordChannelIds.length + mediationChannels.length + ticketAnnouncements.length > 0) {
+      throw new Error('Discord thread cleanup is required before deleting user data');
+    }
     // Keep the data deletion and all dependent-record cleanup atomic.
     await db.$transaction(async tx => {
       await deleteUserRecords(tx, userData, discordId);

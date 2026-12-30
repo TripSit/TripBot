@@ -45,7 +45,7 @@ describe('tripSitMe', () => {
     const thread = {
       id: 'thread1', name: 'thread', createdAt: new Date('2030-01-01T12:00:00Z'), send: vi.fn(async () => message), toString: (): string => '<#thread1>',
     };
-    const metaSend = vi.fn();
+    const metaSend = vi.fn().mockResolvedValue({ id: 'announcement' });
     const tripsit = { id: 'ts-chan', threads: { create: vi.fn(async () => thread) } };
     const target = {
       id: 'm1',
@@ -138,6 +138,8 @@ describe('tripSitMe', () => {
     expect(dbMock.user_tickets.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         thread_id: 'thread1',
+        first_message_id: 'announcement',
+        first_message_channel_id: 'meta',
         type: 'TRIPSIT',
         status: 'OPEN',
         archived_at: expiry.archivedAt,
@@ -263,7 +265,7 @@ describe('tripsitmeButton', () => {
       id: 'thread1', name: 'thread', send: vi.fn(async () => ({ pin: vi.fn() })), toString: (): string => '<#thread1>',
     };
     const tripsit = { id: 'ts-chan', name: 'tripsit', threads: { create: vi.fn(async () => thread) } };
-    const meta = { id: 'meta', name: 'meta', send: vi.fn() };
+    const meta = { id: 'meta', name: 'meta', send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
     const existingThread = {
       id: 'old-thread', name: 'old', toString: (): string => '<#old>', send: vi.fn(),
     };
@@ -402,7 +404,7 @@ describe('tripsitmeButton', () => {
 it('creates guest support through the shared helper flow, alerts only configured roles, and keeps intake out of staff announcements', async () => {
   const thread = { id: 'guest-thread', createdAt: new Date(), send: vi.fn().mockResolvedValue({ pin: vi.fn().mockRejectedValue(new Error('Pin unavailable')) }) };
   const parent = { threads: { create: vi.fn(async () => thread) } };
-  const meta = { send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
+  const meta = { id: 'meta', send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
   await createTripSitThread(
     {} as never,
     { role_tripsitter: 'team-role', role_helper: 'helper-role' } as never,
@@ -448,12 +450,14 @@ it('creates guest support through the shared helper flow, alerts only configured
     ['webchatAttention~web:session', 'webchatBan~web:session', 'webchatPause~web:session'],
   ]);
   expect(dbMock.users.upsert).not.toHaveBeenCalled();
-  expect(dbMock.user_tickets.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ first_message_id: 'announcement' }) }));
+  expect(dbMock.user_tickets.update).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ first_message_id: 'announcement', first_message_channel_id: 'meta' }),
+  }));
 });
 
 it('alerts only Tripsitters for a team member’s test, and marks it TEST for the team', async () => {
   const send = vi.fn().mockResolvedValue({ pin: vi.fn() });
-  const meta = { send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
+  const meta = { id: 'meta', send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
   await createTripSitThread(
     {} as never,
     { role_tripsitter: 'team', role_helper: 'helper' } as never,
@@ -482,7 +486,7 @@ it.each([
   try {
     const send = vi.fn().mockResolvedValue({ pin: vi.fn() });
     const thread = { id: 'context-thread', createdAt: new Date(), send };
-    const meta = { send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
+    const meta = { id: 'meta', send: vi.fn().mockResolvedValue({ id: 'announcement' }) };
     await createTripSitThread(
       {} as never,
       { role_tripsitter: 'team', role_helper: 'helper' } as never,

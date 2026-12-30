@@ -257,6 +257,7 @@ async function deleteTicket(ticket: TicketRow): Promise<void> {
       thread_id: null,
       meta_thread_id: null,
       first_message_id: null,
+      first_message_channel_id: null,
       closed_by: null,
       reopened_by: null,
     },
@@ -265,7 +266,10 @@ async function deleteTicket(ticket: TicketRow): Promise<void> {
 
 async function processTicket(ticket: TicketRow): Promise<void> {
   // Retry cleanup of legacy deleted rows that still contain Discord references.
-  if (ticket.status === 'DELETED' && (ticket.thread_id || ticket.meta_thread_id || ticket.first_message_id)) {
+  if (
+    ticket.status === 'DELETED'
+    && (ticket.thread_id || ticket.meta_thread_id || ticket.first_message_id || ticket.first_message_channel_id)
+  ) {
     await deleteTicket(ticket);
     return;
   }
