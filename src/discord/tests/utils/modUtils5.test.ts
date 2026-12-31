@@ -28,6 +28,7 @@ type Opts = {
   submitId?: string;
   submitFails?: boolean | string;
   editFails?: boolean;
+  strictFields?: boolean;
 };
 
 function setup(command: string, opts: Opts = {}) {
@@ -63,11 +64,21 @@ function setup(command: string, opts: Opts = {}) {
   const modalValues: Record<string, string> = {
     internalNote: 'reason', description: 'text', appealDescription: 'appeal text', duration: '', ban_duration: '', days: '',
   };
+  const shownModals: unknown[] = [];
   const submit = {
     customId: `modModal~${command}~${opts.submitId ?? 'int1'}`,
     deferReply: vi.fn(),
     editReply: vi.fn(),
-    fields: { getTextInputValue: vi.fn((k: string) => modalValues[k] ?? '') },
+    fields: {
+      getTextInputValue: vi.fn((k: string) => {
+        // Behave like discord.js: a field the shown modal does not have throws.
+        if (opts.strictFields) {
+          const shown = JSON.stringify(shownModals[0] ?? '');
+          if (!shown.includes(`"custom_id":"${k}"`)) throw new Error(`Modal field not found: ${k}`);
+        }
+        return modalValues[k] ?? '';
+      }),
+    },
   };
   const guild = {
     id: 'g1',
@@ -90,7 +101,7 @@ function setup(command: string, opts: Opts = {}) {
     deferReply: vi.fn(),
     editReply: vi.fn(),
     followUp: vi.fn(),
-    showModal: vi.fn(),
+    showModal: vi.fn((modal: unknown) => { shownModals.push(modal); }),
     isChatInputCommand: () => false,
     isButton: () => true,
     isUserContextMenuCommand: () => false,
@@ -119,6 +130,8 @@ function setup(command: string, opts: Opts = {}) {
 }
 
 const RULE_PICKER = '"custom_id":"rule"';
+const DAYS_INPUT = '"custom_id":"days"';
+const BAN_DURATION_INPUT = '"custom_id":"ban_duration"';
 const modalJson = (s: ReturnType<typeof setup>) => JSON.stringify(s.raw.showModal.mock.calls[0][0]);
 
 beforeEach(() => {
@@ -272,6 +285,18 @@ describe('modModal: building the modal', () => {
     expect(modalJson(reject)).toContain('unfortunately denied');
   });
 
+  it('adds the delete-days input to the underban and ban-evasion modals', async () => {
+    const underban = setup('UNDERBAN', { submitFails: 'x' });
+    await modModal(underban.interaction);
+    expect(modalJson(underban)).toContain(DAYS_INPUT);
+    expect(modalJson(underban)).not.toContain(BAN_DURATION_INPUT);
+    expect(modalJson(underban)).toContain('How far back should messages be removed?');
+    const evasion = setup('BAN_EVASION', { submitFails: 'x' });
+    await modModal(evasion.interaction);
+    expect(modalJson(evasion)).toContain(DAYS_INPUT);
+    expect(modalJson(evasion)).not.toContain(BAN_DURATION_INPUT);
+  });
+
   it('prefills vendor/bot bans', async () => {
     const s = setup('FULL_BAN', { variant: 'vendorbot', submitFails: 'x' });
     await modModal(s.interaction);
@@ -327,6 +352,18 @@ describe('modModal: submissions', () => {
     await modModal(s.interaction);
     expect(JSON.stringify(s.submit.editReply.mock.calls.at(-1)?.[0])).toContain('was warned');
     expect(s.raw.message.edit).toHaveBeenCalled();
+  });
+
+  it('completes an underban submit using the inputs its modal shows', async () => {
+    const s = setup('UNDERBAN', { strictFields: true });
+    s.raw.guild.bans.create.mockResolvedValue(s.target);
+    await modModal(s.interaction);
+    expect(s.raw.guild.bans.create).toHaveBeenCalledWith(
+      ID,
+      expect.objectContaining({ deleteMessageSeconds: 0, reason: 'reason' }),
+    );
+    expect(dbMock.user_actions.create).toHaveBeenCalledWith({ data: expect.objectContaining({ type: 'UNDERBAN' }) });
+    expect(JSON.stringify(s.submit.editReply.mock.calls.at(-1)?.[0])).toContain('Target was banned for being underage!');
   });
 
   it('only collects the submit of its own modal, so another moderator\'s modal is never consumed', async () => {

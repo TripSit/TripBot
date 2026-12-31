@@ -2327,7 +2327,8 @@ export async function modModal(
       .setRequired(false)
       .setCustomId('duration')));
   }
-  if (isFullBan(command)) {
+  // Every ban command removes messages with the same 'days' input, but only a full ban can have a duration.
+  if (isBan(command)) {
     modal.addLabelComponents(new LabelBuilder().setLabel('How far back should messages be removed?').setTextInputComponent(new TextInputBuilder()
 
       .setStyle(TextInputStyle.Short)
@@ -2335,6 +2336,8 @@ export async function modModal(
       .setValue(modalDays)
       .setRequired(false)
       .setCustomId('days')));
+  }
+  if (isFullBan(command)) {
     modal.addLabelComponents(new LabelBuilder().setLabel('How long should they be banned for?').setTextInputComponent(new TextInputBuilder()
 
       .setStyle(TextInputStyle.Short)
