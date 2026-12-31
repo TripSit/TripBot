@@ -82,7 +82,7 @@
     "@prisma/adapter-pg": "^7.4.2",
     "@prisma/client": "^7.4.2",
     "argon2": "^0.45.2",
-    "axios": "^1.19.0",
+    "axios": "^1.23.0",
     "body-parser": "^2.3.0",
     "common-tags": "^1.8.2",
     "convert-units": "^2.3.4",
