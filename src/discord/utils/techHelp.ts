@@ -42,6 +42,13 @@ interface TripsitIssue {
 // Issue types only TripSit's own guild offers, since only it has these teams. They ping the team that handles them
 // instead of the guild's tech help role. Order is panel order.
 export const tripsitIssueTypes: Record<string, TripsitIssue> = {
+  voice: {
+    name: 'Voice issue',
+    blurb: 'voice concerns and help with Campfire Tents',
+    role: 'ROLE_MODERATOR',
+    style: ButtonStyle.Primary,
+    placeholder: 'Which voice channel was affected, what happened, and what help do you need?',
+  },
   moderation: {
     name: 'Moderation issue',
     blurb: 'questions or concerns about a moderation action',
@@ -124,7 +131,7 @@ function ticketName(issueType: string): string {
   return getTripsitIssue(issueType)?.name ?? `${issueType} issue`;
 }
 
-// Discord allows five buttons per row; four keeps the TripSit panel's three rows even.
+// Keep rows balanced while leaving room below Discord's five-button limit.
 const BUTTONS_PER_ROW = 4;
 
 export function techHelpButtonRows(includeTripsitIssues: boolean): ActionRowBuilder<ButtonBuilder>[] {
@@ -146,8 +153,12 @@ export function techHelpButtonRows(includeTripsitIssues: boolean): ActionRowBuil
       .setStyle(ButtonStyle.Secondary),
   ];
   const rows: ActionRowBuilder<ButtonBuilder>[] = [];
-  for (let start = 0; start < buttons.length; start += BUTTONS_PER_ROW) {
-    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(start, start + BUTTONS_PER_ROW)));
+  let start = 0;
+  const rowCount = Math.ceil(buttons.length / BUTTONS_PER_ROW);
+  for (let row = 0; row < rowCount; row += 1) {
+    const size = Math.ceil((buttons.length - start) / (rowCount - row));
+    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(start, start + size)));
+    start += size;
   }
   return rows;
 }
@@ -173,6 +184,29 @@ export async function techHelpClick(interaction:ButtonInteraction) {
 
   const issueType = interaction.customId.split('~')[1];
   const tripsitIssue = getTripsitIssue(issueType);
+
+  if (issueType === 'voice' && interaction.customId.split('~')[2] !== 'continue') {
+    await interaction.reply({
+      flags: MessageFlags.Ephemeral,
+      content: '**Voice issues can be difficult for moderators to investigate** because voice conversations '
+        + 'generally leave no message record. We encourage Tent hosts to manage their own channels first. '
+        + 'If someone is causing problems in your Campfire Tent, the host can use '
+        + '`/tent ban target:@user` to disconnect them and prevent them from viewing or joining that tent. '
+        + 'Using it again unbans them. Hosts can also use `/tent lock` to restrict new joins, '
+        + '`/tent add target:@user` to allow someone in, and `/tent limit` or `/tent level` to set restrictions. '
+        + 'The host can transfer control with `/tent host target:@user`. '
+        + 'These controls require host or moderator permissions.\n\n'
+        + 'Please contact moderators when the issue is serious, extends beyond your Tent, '
+        + 'or cannot be resolved using your Tent controls.',
+      components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId('techHelpClick~voice~continue')
+          .setLabel('Contact moderators')
+          .setStyle(ButtonStyle.Primary),
+      )],
+    });
+    return;
+  }
 
   const guildData = await getOrCreateGuild(interaction.guild?.id);
 

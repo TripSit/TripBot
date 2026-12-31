@@ -75,6 +75,28 @@ describe('techHelpClick', () => {
     expect(mocks.guildOnly).toHaveBeenCalledWith(interaction, { ephemeral: true });
   });
 
+  it('offers private tent guidance before opening a voice report', async () => {
+    const { interaction, raw } = setup({ issue: 'voice' });
+    await techHelpClick(interaction);
+    expect(raw.reply).toHaveBeenCalledWith(expect.objectContaining({
+      flags: 64,
+      content: expect.stringContaining('difficult for moderators to investigate'),
+      components: expect.any(Array),
+    }));
+    expect(JSON.stringify(raw.reply.mock.calls[0][0])).toContain('techHelpClick~voice~continue');
+    expect(JSON.stringify(raw.reply.mock.calls[0][0])).toContain('/tent ban');
+    expect(raw.showModal).not.toHaveBeenCalled();
+  });
+
+  it('opens the moderator form after continuing from voice guidance', async () => {
+    guildRow(null);
+    const { interaction, raw, thread } = setup({ issue: 'voice~continue' });
+    await techHelpClick(interaction);
+    expect(raw.showModal).toHaveBeenCalled();
+    await flushPromises();
+    expect(thread.send).toHaveBeenCalled();
+  });
+
   it('tells users when the tech role is missing', async () => {
     guildRow(null);
     const none = setup();
@@ -192,9 +214,9 @@ describe('techHelpButtonRows', () => {
     expect(customIds(techHelpButtonRows(false))).toEqual([['techHelpClick~discord', 'techHelpClick~other']]);
   });
 
-  it('lays the TripSit buttons out in rows of four, Discord first and something-else last', () => {
+  it('balances the TripSit buttons, Discord first and something-else last', () => {
     const rows = customIds(techHelpButtonRows(true));
-    expect(rows.map(row => row.length)).toEqual([4, 4, 4]);
+    expect(rows.map(row => row.length)).toEqual([4, 3, 3, 3]);
     expect(rows.flat()).toEqual([
       'techHelpClick~discord',
       ...Object.keys(tripsitIssueTypes).map(issue => `techHelpClick~${issue}`),
