@@ -203,7 +203,7 @@ describe('privacy delete', () => {
     dbMock.user_tickets.count.mockResolvedValueOnce(2);
     const deleteDiscordData = vi.fn().mockResolvedValue(undefined);
     const out = await privacy('delete', '1', deleteDiscordData);
-    expect(deleteDiscordData).toHaveBeenCalledWith('1', ['mod-thread', 'ticket', 'meta'], [], ['mod-log'], []);
+    expect(deleteDiscordData).toHaveBeenCalledWith('1', ['mod-thread', 'ticket', 'meta'], [], ['mod-log'], [], []);
     // Each attribution is cleared separately, so other people's attribution on the same ticket is kept
     expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({ where: { closed_by: 'u' }, data: { closed_by: null } });
     expect(dbMock.user_tickets.updateMany).toHaveBeenCalledWith({
@@ -227,7 +227,7 @@ describe('privacy delete', () => {
     dbMock.appeals.findMany.mockResolvedValueOnce([{ id: 'appeal' }] as never);
     const cleanup = vi.fn().mockResolvedValue(undefined);
     expect(await privacy('delete', '1', cleanup)).toContain('1 saved messages');
-    expect(cleanup).toHaveBeenCalledWith('1', [], ['source'], [], []);
+    expect(cleanup).toHaveBeenCalledWith('1', [], ['source'], [], [], []);
   });
 
   it('does not delete database records if Discord thread cleanup fails', async () => {
@@ -300,7 +300,7 @@ describe('privacy delete', () => {
     dbMock.mediation_participants.findMany.mockResolvedValueOnce([{ channel_id: 'intake' }, { channel_id: null }] as never);
     const cleanup = vi.fn().mockResolvedValue(undefined);
     const out = await privacy('delete', '1', cleanup);
-    expect(cleanup).toHaveBeenCalledWith('1', [], [], [], ['intake']);
+    expect(cleanup).toHaveBeenCalledWith('1', [], [], [], ['intake'], []);
     expect(dbMock.mediation_statements.deleteMany).toHaveBeenCalledWith({ where: { participant: { discord_id: '1' } } });
     expect(dbMock.mediation_participants.updateMany).toHaveBeenCalledWith({
       where: { discord_id: '1' },
@@ -314,6 +314,61 @@ describe('privacy delete', () => {
     seed({ id: 'u', discord_id: '1' });
     dbMock.mediation_participants.findMany.mockResolvedValueOnce([{ channel_id: 'intake' }] as never);
     await expect(privacy('delete', '1')).rejects.toThrow('Discord thread cleanup is required');
+    expect(dbMock.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('deletes recorded member and legacy guest intake announcements before removing ticket rows', async () => {
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.user_tickets.findMany.mockResolvedValueOnce([
+      {
+        id: 'member-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-1', first_message_channel_id: 'meta-1',
+      },
+      {
+        id: 'dup-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-1', first_message_channel_id: 'meta-1',
+      },
+      {
+        id: 'guest-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-guest', first_message_channel_id: null,
+      },
+      {
+        id: 'orphan-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-orphan', first_message_channel_id: null,
+      },
+      {
+        id: 'no-meta-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-nometa', first_message_channel_id: null,
+      },
+    ] as never);
+    dbMock.webchat_sessions.findUnique
+      .mockResolvedValueOnce({ guild_id: 'g-guest' } as never)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ guild_id: 'g-nometa' } as never);
+    dbMock.discord_guilds.upsert
+      .mockResolvedValueOnce({ channel_tripsitmeta: 'meta-guest' } as never)
+      .mockResolvedValueOnce({ channel_tripsitmeta: null } as never);
+    const cleanup = vi.fn().mockResolvedValue(undefined);
+    await privacy('delete', '1', cleanup);
+    expect(cleanup).toHaveBeenCalledWith('1', [], [], [], [], [
+      { channelId: 'meta-1', messageId: 'msg-1' },
+      { channelId: 'meta-guest', messageId: 'msg-guest', guildId: 'g-guest' },
+    ]);
+  });
+
+  it('requires Discord cleanup and aborts database deletion when only intake announcements remain', async () => {
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.user_tickets.findMany.mockResolvedValueOnce([
+      {
+        id: 'member-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-1', first_message_channel_id: 'meta-1',
+      },
+    ] as never);
+    await expect(privacy('delete', '1')).rejects.toThrow('Discord thread cleanup is required');
+    expect(dbMock.$transaction).not.toHaveBeenCalled();
+
+    seed({ id: 'u', discord_id: '1' });
+    dbMock.user_tickets.findMany.mockResolvedValueOnce([
+      {
+        id: 'member-t', thread_id: null, meta_thread_id: null, first_message_id: 'msg-1', first_message_channel_id: 'meta-1',
+      },
+    ] as never);
+    await expect(privacy('delete', '1', vi.fn().mockRejectedValue(new Error('missing permissions'))))
+      .rejects.toThrow('missing permissions');
     expect(dbMock.$transaction).not.toHaveBeenCalled();
   });
 

@@ -220,6 +220,41 @@ describe('deleteDiscordPrivacyData', () => {
     await expect(deleteDiscordPrivacyData(USER_ID, [], [], [], ['shared'])).rejects.toThrow(MISSING_PERMISSIONS);
     expect(removeRole).not.toHaveBeenCalled();
   });
+
+  it('deletes recorded support intake announcements and skips already-removed ones', async () => {
+    const deleteMessage = vi.fn();
+    const metaChannel = {
+      isTextBased: () => true, isDMBased: () => false, guildId: 'g1', messages: { delete: deleteMessage },
+    };
+    const unknownMsg = RESTJSONErrorCodes.UnknownMessage;
+    fetchChannel.mockImplementation(async (id: string) => {
+      if (LOG_CHANNELS.has(id)) return emptyLogChannel();
+      if (id === 'gone-meta') throw apiError(RESTJSONErrorCodes.UnknownChannel);
+      return metaChannel;
+    });
+    deleteMessage.mockResolvedValueOnce(undefined).mockRejectedValueOnce(apiError(unknownMsg));
+    await deleteDiscordPrivacyData(USER_ID, [], [], [], [], [
+      { channelId: 'meta-1', messageId: 'msg-1' },
+      { channelId: 'meta-1', messageId: 'msg-gone' },
+      { channelId: 'gone-meta', messageId: 'msg-2' },
+    ]);
+    expect(deleteMessage).toHaveBeenCalledWith('msg-1');
+    expect(deleteMessage).toHaveBeenCalledWith('msg-gone');
+    expect(removeRole).toHaveBeenCalled();
+  });
+
+  it('keeps failed support intake announcement deletion retryable', async () => {
+    const deleteMessage = vi.fn().mockRejectedValue(new Error(MISSING_PERMISSIONS));
+    fetchChannel.mockImplementation(async (id: string) => (LOG_CHANNELS.has(id)
+      ? emptyLogChannel()
+      : {
+        isTextBased: () => true, isDMBased: () => false, guildId: 'g1', messages: { delete: deleteMessage },
+      }));
+    await expect(deleteDiscordPrivacyData(USER_ID, [], [], [], [], [
+      { channelId: 'meta-1', messageId: 'msg-1' },
+    ])).rejects.toThrow(MISSING_PERMISSIONS);
+    expect(removeRole).not.toHaveBeenCalled();
+  });
 });
 
 describe('deleteStaleModThread', () => {
