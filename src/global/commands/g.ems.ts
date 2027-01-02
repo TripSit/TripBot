@@ -1,6 +1,7 @@
 import axios from 'axios';
 import fs from 'node:fs';
 import path from 'node:path';
+import EMSCORRECTIONS from '../../../assets/data/ems_corrections.json';
 import EMSLINES from '../../../assets/data/ems_lines.json';
 import SUICIDELINES from '../../../assets/data/suicide_hotlines.json';
 
@@ -13,8 +14,21 @@ let lastAttempt: Date | undefined;
 
 const F = f(__filename);
 
+const corrections = new Map(Object.entries(EMSCORRECTIONS));
+
+// The upstream dataset has wrong numbers for some countries, and a refresh would overwrite fixes made to the bundled
+// copy, so sourced corrections are applied on top of both.
+function applyCorrections(countries: any[]): any[] {
+  return countries.map(country => {
+    const correction = corrections.get(country.Country.ISOCode);
+    if (!correction) return country;
+    const { Source, ...numbers } = correction;
+    return { ...country, ...numbers };
+  });
+}
+
 // Lookups read this snapshot. It starts as the bundled data and is replaced only by a validated refresh.
-let snapshot: any[] = Object.values(EMSLINES);
+let snapshot: any[] = applyCorrections(Object.values(EMSLINES));
 
 function isCountryList(data: unknown): data is any[] {
   return Array.isArray(data) && data.length > 0
@@ -45,7 +59,7 @@ async function refreshSnapshot(now: Date): Promise<void> {
       return;
     }
 
-    snapshot = updatedData;
+    snapshot = applyCorrections(updatedData);
     lastRefresh = now;
     log.debug(F, 'Refreshed EMS lines');
 

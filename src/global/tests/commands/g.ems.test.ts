@@ -80,6 +80,35 @@ describe('ems', () => {
     }
   });
 
+  it('corrects wrong upstream numbers in the bundled data', async () => {
+    vi.mocked(axios.get).mockRejectedValue(new Error('upstream down'));
+    const ems = await loadEms();
+    const [argentina] = await ems('argentina');
+    expect(argentina.Ambulance.All).toEqual(['107', '911']);
+    expect(argentina.Fire.All).toEqual(['100']);
+    expect(argentina.Suicide).toBe('135');
+    const [peru] = await ems('peru');
+    expect(peru.Ambulance.All).toEqual(['106']);
+    expect(peru.Dispatch.All).toEqual([]);
+  });
+
+  it('keeps the corrections after a refresh', async () => {
+    vi.mocked(axios.get).mockResolvedValue({
+      status: 200,
+      statusText: 'OK',
+      data: {
+        SV: { Country: { Name: 'El Salvador', ISOCode: 'SV' }, Dispatch: { All: ['999'] } },
+        CA: { Country: { Name: 'Canada', ISOCode: 'CA' }, Dispatch: { All: ['911'] } },
+      },
+    });
+    const ems = await loadEms();
+    const [salvador] = await ems('el salvador');
+    expect(salvador.Ambulance.All).toEqual(['132']);
+    expect(salvador.Dispatch.All).toEqual([]);
+    const [canada] = await ems('canada');
+    expect(canada.Dispatch.All).toEqual(['911']);
+  });
+
   it('retries a failed refresh after an hour and recovers', async () => {
     vi.mocked(axios.get).mockRejectedValueOnce(new Error('down'));
     const ems = await loadEms();
