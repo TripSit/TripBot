@@ -24,6 +24,20 @@ const reportLimiter = new ReportLimiter();
 const REPORT_TIMEOUT_MS = 10_000;
 // Embed descriptions are capped at 4096 characters; leave room for the code fence and command context
 const MAX_REPORTED_STACK = 3500;
+const TRUNCATION_NOTE = '\n... (truncated, see the bot logs)';
+
+function truncateStack(errorStack: string): string {
+  if (errorStack.length <= MAX_REPORTED_STACK) return errorStack;
+  const causeIndex = errorStack.lastIndexOf('\nCause: ');
+  if (causeIndex > 0) {
+    const causeSuffix = errorStack.slice(causeIndex);
+    // Network errors put the real reason in the trailing Cause line; keep it when it fits.
+    if (causeSuffix.length < MAX_REPORTED_STACK) {
+      return `${errorStack.slice(0, MAX_REPORTED_STACK - causeSuffix.length)}${TRUNCATION_NOTE}${causeSuffix}`;
+    }
+  }
+  return `${errorStack.slice(0, MAX_REPORTED_STACK)}${TRUNCATION_NOTE}`;
+}
 
 /** Posts to the bot-errors channel. Throws on failure; the caller catches. */
 async function reportToChannel(
@@ -44,9 +58,7 @@ async function reportToChannel(
   // Get the role we want to ping
   const guild = await discordClient.guilds.fetch(env.DISCORD_GUILD_ID);
   const role = await guild.roles.fetch(env.ROLE_TRIPBOTDEV);
-  const reportedStack = errorStack.length > MAX_REPORTED_STACK
-    ? `${errorStack.slice(0, MAX_REPORTED_STACK)}\n... (truncated, see the bot logs)`
-    : errorStack;
+  const reportedStack = truncateStack(errorStack);
   let message = `\`\`\`${reportedStack}\`\`\``;
   if (interaction && commandName) {
     const context = dataSensitiveCommands.includes(commandName) ? '' : await commandContext(interaction);
@@ -106,7 +118,7 @@ async function answerInteraction(interaction: ErrorInteraction, embed: EmbedBuil
     ? `There was an error while executing this command!
 
     The developers have been alerted, you can try again with new parameters maybe?`
-    : errorStack;
+    : truncateStack(errorStack);
 
   embed.setDescription(errorMessage);
 

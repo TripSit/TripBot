@@ -95,6 +95,71 @@ describe('handleError details and process listeners', () => {
     expect(embed.description).toContain('Cause: inner cause');
   });
 
+  const truncationSuffix = '\n... (truncated, see the bot logs)';
+
+  it('truncates oversized stacks in development replies so the embed stays under Discord’s limit', async () => {
+    env.NODE_ENV = 'development';
+    const interaction = { replied: false, deferred: true, editReply: vi.fn().mockResolvedValue(undefined) };
+    const failure = new Error('oversized dev failure');
+    const longStack = `Error: oversized dev failure\n${'x'.repeat(5000)}`;
+    failure.stack = longStack;
+    await handleError(failure, 'ping', interaction as never);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    const embed = (interaction.editReply.mock.calls[0][0] as { embeds: Array<{ data: { description: string } }> }).embeds[0].data;
+    expect(embed.description.length).toBeLessThanOrEqual(4096);
+    expect(embed.description).toBe(`${longStack.slice(0, 3500)}${truncationSuffix}`);
+  });
+
+  it('preserves a trailing cause line when truncating an oversized development stack', async () => {
+    env.NODE_ENV = 'development';
+    const interaction = { replied: false, deferred: true, editReply: vi.fn().mockResolvedValue(undefined) };
+    const failure = new Error('outer stack failure', { cause: new Error('root network error') });
+    failure.stack = `Error: outer stack failure\n${'x'.repeat(5000)}`;
+    await handleError(failure, 'ping', interaction as never);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    const embed = (interaction.editReply.mock.calls[0][0] as { embeds: Array<{ data: { description: string } }> }).embeds[0].data;
+    expect(embed.description.length).toBeLessThanOrEqual(4096);
+    expect(embed.description).toContain(truncationSuffix.trim());
+    expect(embed.description.endsWith('\nCause: root network error')).toBe(true);
+  });
+
+  it('falls back to head truncation when the trailing cause line itself exceeds the limit', async () => {
+    env.NODE_ENV = 'development';
+    const interaction = { replied: false, deferred: true, editReply: vi.fn().mockResolvedValue(undefined) };
+    const causeText = 'z'.repeat(4000);
+    const failure = new Error('outer cause failure', { cause: new Error(causeText) });
+    failure.stack = 'Error: outer cause failure';
+    const fullStack = `${failure.stack}\nCause: ${causeText}`;
+    await handleError(failure, 'ping', interaction as never);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    const embed = (interaction.editReply.mock.calls[0][0] as { embeds: Array<{ data: { description: string } }> }).embeds[0].data;
+    expect(embed.description.length).toBeLessThanOrEqual(4096);
+    expect(embed.description).toBe(`${fullStack.slice(0, 3500)}${truncationSuffix}`);
+  });
+
+  it('keeps stacks within the limit untruncated in development replies', async () => {
+    env.NODE_ENV = 'development';
+    const interaction = { replied: false, deferred: true, editReply: vi.fn().mockResolvedValue(undefined) };
+    const failure = new Error('short dev failure');
+    failure.stack = 'Error: short dev failure';
+    await handleError(failure, 'ping', interaction as never);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    const embed = (interaction.editReply.mock.calls[0][0] as { embeds: Array<{ data: { description: string } }> }).embeds[0].data;
+    expect(embed.description).toBe('Error: short dev failure');
+  });
+
+  it('keeps the fixed message in production even for an oversized stack', async () => {
+    global.discordClient = { isReady: () => false } as never;
+    const interaction = { replied: false, deferred: true, editReply: vi.fn().mockResolvedValue(undefined) };
+    const failure = new Error('oversized prod failure');
+    failure.stack = `Error: oversized prod failure\n${'y'.repeat(5000)}`;
+    await handleError(failure, 'ping', interaction as never);
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    const embed = (interaction.editReply.mock.calls[0][0] as { embeds: Array<{ data: { description: string } }> }).embeds[0].data;
+    expect(embed.description).toContain('There was an error while executing this command!');
+    expect(embed.description).not.toContain('yyyy');
+  });
+
   it('reports non-Error values as JSON, including API errors', async () => {
     env.NODE_ENV = 'development';
     const interaction = { replied: false, deferred: true, editReply: vi.fn().mockResolvedValue(undefined) };
